@@ -4,6 +4,7 @@
   const MAX_REQUESTS = 6;
   const MAX_CACHED_REGIONS = 64;
   const PROGRESS_DELAY_MS = 350;
+  const MANIFEST_POLL_MS = 30_000;
   const REGION_CACHE_DATABASE = "stemcraft-pl3xmap-regions";
   const REGION_CACHE_STORE = "regions";
   let regionCacheDatabase;
@@ -468,6 +469,7 @@
       if (!this.visible()) return;
       this.manifestRequest?.abort();
       const controller = this.manifestRequest = new AbortController();
+      let nextRefreshDelay = MANIFEST_POLL_MS;
       this.manifestLoading = true;
       this.updateProgress();
       try {
@@ -485,13 +487,14 @@
       } catch (error) {
         if (error.name === "AbortError" || controller.signal.aborted || !this.visible()) return;
         if (error.status !== 404 && error.status !== 503) this.warn(error);
-        clearTimeout(this.pollTimer);
-        this.pollTimer = setTimeout(() => this.refresh(), error.status === 404 || error.status === 503 ? 2000 : 5000);
+        nextRefreshDelay = error.status === 404 || error.status === 503 ? 2000 : 5000;
       } finally {
         if (this.manifestRequest === controller) {
           this.manifestRequest = undefined;
           this.manifestLoading = false;
           this.updateProgress();
+          clearTimeout(this.pollTimer);
+          if (this.visible()) this.pollTimer = setTimeout(() => this.refresh(), nextRefreshDelay);
         }
       }
     }

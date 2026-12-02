@@ -70,6 +70,11 @@ tps-bar:
     low: "<gradient:#ff5555:#aa0000><text></gradient>"
   tick-interval: 20
 
+regions:
+  enabled: true
+  # Player-created region selections are capped to keep accidental oversized selections manageable.
+  max-region-volume: 100000
+
 named-regions:
   enabled: true
   worlds:
@@ -155,7 +160,7 @@ named-regions:
     # Extra themed roots add at least 800 distinct possibilities per type with the bundled forms.
     # A missing section is installed on startup without replacing existing sources/forms/pools.
     # Other structure types use default. Set a type to [] to disable its additional roots.
-    # Saved names stay unchanged until /namedregion regenerate <id|*> is run.
+    # Saved names stay unchanged until /area regenerate <id|*> is run.
     additional-sources:
       desert: [Duneglass, Suncinder, Sandwhisper, Miragecrest, Scorpionveil, Amberdune, Cactusreach, Dustglimmer, Sunbrass, Siroccowind]
       forest: [Briarshade, Oakveil, Fernhollow, Maplewhisper, Dewgrove, Mossbloom, Willowglade, Birchhaven, Beechshadow, Aspenleaf]

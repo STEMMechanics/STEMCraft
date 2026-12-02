@@ -36,11 +36,10 @@ final class NamedRegionMapTiles implements NamedMapTilePublisher {
     private final boolean permanentLabels;
     private final Consumer<Runnable> async;
     private final Logger logger;
-    private final String revision = UUID.randomUUID().toString().replace("-", "");
     private final Queue<Target> queue = new ConcurrentLinkedQueue<>();
     private final Set<Target> queued = new HashSet<>();
     private final Set<Target> inProgress = new HashSet<>();
-    private final Map<Target, String> published = new HashMap<>();
+    private final Set<Target> refreshPending = new HashSet<>();
     private boolean workerScheduled;
     private volatile boolean closed;
 
@@ -64,8 +63,14 @@ final class NamedRegionMapTiles implements NamedMapTilePublisher {
         Target target = new Target(world, directory.toAbsolutePath().normalize());
         boolean schedule = false;
         synchronized (this) {
-            if (closed || Objects.equals(published.get(target), revision)
-                || inProgress.contains(target) || !queued.add(target)) return;
+            if (closed) return;
+            if (inProgress.contains(target)) {
+                // The current build may have read its source before this change. Queue one
+                // follow-up build so repeated changes collapse into the latest snapshot.
+                refreshPending.add(target);
+                return;
+            }
+            if (!queued.add(target)) return;
             queue.add(target);
             if (!workerScheduled) {
                 workerScheduled = true;
@@ -80,6 +85,7 @@ final class NamedRegionMapTiles implements NamedMapTilePublisher {
                 workerScheduled = false;
                 queued.clear();
                 queue.clear();
+                refreshPending.clear();
             }
             logger.log(Level.WARNING, "Could not schedule named-region polygon snapshot generation", exception);
         }
@@ -99,14 +105,15 @@ final class NamedRegionMapTiles implements NamedMapTilePublisher {
             }
             try {
                 publish(target);
-                synchronized (this) {
-                    if (!closed) published.put(target, revision);
-                }
             } catch (IOException | RuntimeException exception) {
                 logger.log(Level.WARNING,
                     "Could not publish full named-region polygons for " + target.world(), exception);
             } finally {
-                synchronized (this) { inProgress.remove(target); }
+                synchronized (this) {
+                    inProgress.remove(target);
+                    if (!closed && refreshPending.remove(target) && queued.add(target))
+                        queue.add(target);
+                }
             }
         }
         synchronized (this) {
@@ -114,11 +121,13 @@ final class NamedRegionMapTiles implements NamedMapTilePublisher {
             queue.clear();
             queued.clear();
             inProgress.clear();
+            refreshPending.clear();
         }
     }
 
     private void publish(Target target) throws IOException {
         if (!active()) return;
+        String revision = UUID.randomUUID().toString().replace("-", "");
         clearLegacyTileLayout(target.directory());
         Path snapshots = target.directory().resolve("snapshots");
         Path snapshot = snapshots.resolve(revision);
@@ -154,7 +163,7 @@ final class NamedRegionMapTiles implements NamedMapTilePublisher {
         if (!active()) return;
         write(snapshot.resolve("index.json"), Map.of("revision", revision, "regions", indexRegions));
         // Switch the browser to this completed snapshot only after all full polygons are written.
-        write(target.directory().resolve("metadata.json"), metadata("snapshots/" + revision));
+        write(target.directory().resolve("metadata.json"), metadata(revision, "snapshots/" + revision));
         try {
             removeOldSnapshots(snapshots, revision);
         } catch (IOException exception) {
@@ -180,7 +189,7 @@ final class NamedRegionMapTiles implements NamedMapTilePublisher {
         List<Integer> toList() { return List.of(minX, minZ, maxX, maxZ); }
     }
 
-    private Map<String, Object> metadata(String snapshot) {
+    private Map<String, Object> metadata(String revision, String snapshot) {
         return Map.of("revision", revision, "sampleBlocks", SAMPLE_BLOCKS,
             "styles", styles, "permanentLabels", permanentLabels, "snapshot", snapshot);
     }
@@ -258,5 +267,6 @@ final class NamedRegionMapTiles implements NamedMapTilePublisher {
         queue.clear();
         queued.clear();
         inProgress.clear();
+        refreshPending.clear();
     }
 }

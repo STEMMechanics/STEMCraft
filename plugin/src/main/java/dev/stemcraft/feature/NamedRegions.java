@@ -7,12 +7,16 @@ import dev.stemcraft.api.command.CommandContext;
 import dev.stemcraft.api.config.ConfigSection;
 import dev.stemcraft.api.service.coordinatebar.CoordinateBarSection;
 import dev.stemcraft.api.util.TextUtil;
+import dev.stemcraft.api.util.chatmenu.ChatMenuUtil;
 import dev.stemcraft.config.BundledConfigDefaults;
 import dev.stemcraft.integration.pl3xmap.NamedMapArea;
 import dev.stemcraft.integration.pl3xmap.Pl3xMapNamedRegions;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
+import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.title.Title;
 import org.bukkit.*;
 import org.bukkit.block.Biome;
@@ -31,6 +35,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.text.Normalizer;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -44,6 +49,14 @@ public final class NamedRegions extends BaseFeature {
     private static final List<String> DEFAULT_MAP_PALETTE=List.of(
         "#4054A0FF","#405BCB8A","#40F2C14E","#40E87979",
         "#40B983E3","#404CC9C0","#40ED8F4A","#4088B04B"
+    );
+    private static final Set<String> AREA_TYPES=Set.of(
+        "badlands","desert","forest","jungle","mountains","mushroom-fields","ocean",
+        "plains","savanna","snow","swamp","taiga",
+        "ancient-city","bastion-remnant","buried-treasure","desert-pyramid","end-city",
+        "fortress","igloo","jungle-pyramid","mansion","mineshaft","monument",
+        "nether-fossil","ocean-ruins","pillager-outpost","ruined-portal","shipwreck",
+        "stronghold","swamp-hut","trail-ruins","trial-chambers","village"
     );
 
     static record Area(
@@ -172,6 +185,8 @@ public final class NamedRegions extends BaseFeature {
     }
 
     private final Map<String,Area> areas=new ConcurrentHashMap<>();
+    private final Map<String,String> areaSlugs=new ConcurrentHashMap<>();
+    private final Map<String,String> areaSlugsById=new ConcurrentHashMap<>();
     private final StructureIndex structureIndex=new StructureIndex();
     private final Set<String> activeNames=ConcurrentHashMap.newKeySet();
     private final Map<String,Long> retiredNames=new ConcurrentHashMap<>();
@@ -244,22 +259,26 @@ public final class NamedRegions extends BaseFeature {
             playerArea.remove(playerId);
             areaLookupCache.remove(playerId);
         });
-        api.tabComplete().register("named-area",(player, args, currentArgument)->new ArrayList<>(areas.keySet()));
+        api.tabComplete().register("named-area",(player, args, currentArgument)->areaCommandSuggestions());
 
-        api.commands().create("namedregion")
-            .usage("/namedregion <info|list|find|nearby|teleport|rename|retired|fallbacks|release|regenerate>")
-            .description("Inspect or rename generated regions.")
+        api.commands().create("area")
+            .aliases("namedregion")
+            .usage("/area <info [id|~]|list|find|nearby|teleport <id>|rename <id|~> [name]|retired|fallbacks|release|regenerate>")
+            .description("Inspect or rename automatically named areas.")
             .access(dev.stemcraft.permission.PlayerCommandAccess::namedRegion)
             .tabCompletion("info")
+            .tabCompletion("info","{named-area}")
             .tabCompletion("list")
             .tabCompletion("find")
             .tabCompletion("nearby")
+            .tabCompletion("rename", "~")
             .tabCompletion("teleport","{named-area}")
             .tabCompletion("rename","{named-area}")
             .tabCompletion("retired")
             .tabCompletion("fallbacks")
             .tabCompletion("fallbacks","*")
             .tabCompletion("release","*")
+            .tabCompletion("regenerate","{named-area}")
             .tabCompletion("regenerate","*")
             .executor((unused,cmd,ctx)->executeCommand(ctx))
             .register(STEMCraft.getPlugin());
@@ -308,6 +327,8 @@ public final class NamedRegions extends BaseFeature {
         backfillTask=null;
         regenerationTask=null;
         areas.clear();
+        areaSlugs.clear();
+        areaSlugsById.clear();
         structureIndex.clear();
         activeNames.clear();
         retiredNames.clear();
@@ -363,6 +384,29 @@ public final class NamedRegions extends BaseFeature {
             )
             """);
 
+        api.database().execute("""
+            CREATE TABLE IF NOT EXISTS named_area_slugs (
+                area_id TEXT PRIMARY KEY,
+                slug TEXT NOT NULL UNIQUE
+            )
+            """);
+        api.database().execute("""
+            CREATE TABLE IF NOT EXISTS named_area_flags (
+                area_id TEXT NOT NULL,
+                flag TEXT NOT NULL,
+                value TEXT NOT NULL,
+                PRIMARY KEY(area_id,flag)
+            )
+            """);
+        api.database().execute("""
+            CREATE TABLE IF NOT EXISTS named_area_type_flags (
+                area_type TEXT NOT NULL,
+                flag TEXT NOT NULL,
+                value TEXT NOT NULL,
+                PRIMARY KEY(area_type,flag)
+            )
+            """);
+
         /*
          * Keep the legacy table available only until schema v6 runs. Existing v5 databases
          * need it as the migration source; v6+ databases must not recreate it.
@@ -397,10 +441,13 @@ public final class NamedRegions extends BaseFeature {
 
     private void loadAreas() {
         areas.clear();
+        areaSlugs.clear();
+        areaSlugsById.clear();
         structureIndex.clear();
         activeNames.clear();
         retiredNames.clear();
         areaLookupCache.clear();
+        api.database().execute("DELETE FROM named_area_flags WHERE area_id NOT IN (SELECT id FROM named_areas)");
 
         api.database().queryEach(
             "SELECT id,world_name,kind,type,name,min_x,min_y,min_z,max_x,max_y,max_z,"
@@ -413,6 +460,8 @@ public final class NamedRegions extends BaseFeature {
             }
         );
 
+        loadAreaSlugs();
+
         for(Area area:areas.values()) structureIndex.add(area);
 
         long now=System.currentTimeMillis();
@@ -423,16 +472,133 @@ public final class NamedRegions extends BaseFeature {
         );
     }
 
+    private void loadAreaSlugs() {
+        api.database().execute("DELETE FROM named_area_slugs WHERE area_id NOT IN (SELECT id FROM named_areas)");
+        api.database().queryEach("SELECT area_id,slug FROM named_area_slugs", null, rs -> {
+            String areaId=rs.getString("area_id");
+            if(areas.containsKey(areaId)) {
+                String slug=rs.getString("slug");
+                areaSlugs.put(slug,areaId);
+                areaSlugsById.put(areaId,slug);
+            }
+        });
+        Set<String> assignedAreas=new HashSet<>(areaSlugsById.keySet());
+        areas.values().stream().sorted(Comparator.comparing(Area::id))
+            .filter(area->!assignedAreas.contains(area.id))
+            .forEach(this::persistAreaSlug);
+    }
+
+    private void persistAreaSlug(Area area) {
+        String base=slugify(area.name);
+        if(base.isBlank()) base="area";
+        if(base.length()>64) base=base.substring(0,64).replaceAll("-+$","");
+        String slug=base;
+        String existing=areaSlugs.get(slug);
+        if(existing!=null&&!existing.equals(area.id)) {
+            String idPart=area.id.substring(area.id.lastIndexOf(':')+1).replace("-","");
+            slug=base+"-"+idPart.substring(0,Math.min(8,idPart.length()));
+            int suffix=2;
+            while(areaSlugs.containsKey(slug)&&!area.id.equals(areaSlugs.get(slug)))
+                slug=base+"-"+idPart.substring(0,Math.min(8,idPart.length()))+"-"+suffix++;
+        }
+
+        String previousSlug=areaSlugsById.get(area.id);
+        if(slug.equals(previousSlug)) return;
+        if(previousSlug!=null) areaSlugs.remove(previousSlug);
+        api.database().update("DELETE FROM named_area_slugs WHERE area_id=?",ps->ps.setString(1,area.id));
+        String finalSlug=slug;
+        api.database().update("INSERT OR REPLACE INTO named_area_slugs(area_id,slug) VALUES(?,?)",ps->{
+            ps.setString(1,area.id);
+            ps.setString(2,finalSlug);
+        });
+        areaSlugs.put(finalSlug,area.id);
+        areaSlugsById.put(area.id,finalSlug);
+    }
+
+    private String slugify(String name) {
+        String value=Normalizer.normalize(name==null?"":name,Normalizer.Form.NFKD)
+            .replace("'","").toLowerCase(Locale.ROOT);
+        value=value.replaceAll("\\p{M}+","");
+        value=value.replaceAll("[^a-z0-9]+","-").replaceAll("^-|-$","");
+        return value;
+    }
+
+    String normalizeAreaType(String type) {
+        return normaliseType(type==null?"":type.trim());
+    }
+
+    boolean hasAreaType(String type) {
+        return type!=null&&(AREA_TYPES.contains(type)||areas.values().stream().anyMatch(area->area.type.equals(type)));
+    }
+
+    Area findAreaById(String requested) {
+        if(requested==null||requested.isBlank()) return null;
+        String id=requested.trim().toLowerCase(Locale.ROOT);
+        Area area=areas.get(id);
+        if(area!=null) return area;
+        if(id.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")) {
+            for(String prefix:List.of(REGION,STRUCTURE)) {
+                String prefixed=prefix+":"+id;
+                area=areas.get(prefixed);
+                if(area!=null) return area;
+                if(regionStorage!=null) {
+                    area=areas.get(regionStorage.resolve(prefixed));
+                    if(area!=null) return area;
+                }
+            }
+        }
+        String canonical=regionStorage==null?id:regionStorage.resolve(id);
+        return areas.get(canonical);
+    }
+
+    Area findAreaBySlug(String slug) {
+        if(slug==null) return null;
+        String id=areaSlugs.get(slugify(slug.trim()));
+        return id==null?null:findAreaById(id);
+    }
+
+    Area findAreaReference(String value) {
+        Area byId=findAreaById(value);
+        return byId!=null?byId:findAreaBySlug(value);
+    }
+
+    List<String> regionTargetSuggestions() {
+        List<String> suggestions=new ArrayList<>();
+        areaSlugs.entrySet().stream().sorted(Map.Entry.comparingByKey()).limit(450).forEach(entry->{
+            suggestions.add("area:"+entry.getKey());
+            suggestions.add("area:id:"+entry.getValue().substring(entry.getValue().lastIndexOf(':')+1));
+        });
+        java.util.stream.Stream.concat(AREA_TYPES.stream(),areas.values().stream().map(Area::type)).distinct().sorted()
+            .forEach(type->suggestions.add("area:type:"+type));
+        return suggestions.stream().distinct().sorted().limit(1000).toList();
+    }
+
+    private List<String> areaCommandSuggestions() {
+        List<String> suggestions=areaSlugs.keySet().stream().sorted().limit(500).collect(java.util.stream.Collectors.toCollection(ArrayList::new));
+        areas.keySet().stream().sorted().limit(500)
+            .map(id->id.substring(id.lastIndexOf(':')+1))
+            .forEach(suggestions::add);
+        return suggestions.stream().distinct().sorted().limit(1000).toList();
+    }
+
+    String areaSlug(String areaId) {
+        return areaSlugsById.get(areaId);
+    }
+
     private void replaceArea(Area area) {
         Area previous=areas.put(area.id,area);
         if(previous!=null&&STRUCTURE.equals(previous.kind)) structureIndex.remove(previous.id);
         structureIndex.add(area);
+        persistAreaSlug(area);
         areaLookupCache.clear();
     }
 
     private void removeArea(String id) {
         Area previous=areas.remove(id);
         if(previous!=null&&STRUCTURE.equals(previous.kind)) structureIndex.remove(previous.id);
+        String slug=areaSlugsById.remove(id);
+        if(slug!=null) areaSlugs.remove(slug,id);
+        api.database().update("DELETE FROM named_area_slugs WHERE area_id=?",ps->ps.setString(1,id));
         areaLookupCache.clear();
     }
 
@@ -775,6 +941,7 @@ public final class NamedRegions extends BaseFeature {
              * UPDATE named_region_cells SET region_id=... WHERE region_id=...
              */
             regionStorage.alias(loser.id,winnerId);
+            mergeAreaFlags(loser.id,winnerId);
 
             api.database().update(
                 "DELETE FROM named_areas WHERE id=?",
@@ -788,6 +955,22 @@ public final class NamedRegions extends BaseFeature {
         }
 
         return winner;
+    }
+
+    private void mergeAreaFlags(String loserId,String winnerId) {
+        api.database().update("""
+            INSERT OR IGNORE INTO named_area_flags(area_id,flag,value)
+            SELECT ?,flag,value FROM named_area_flags WHERE area_id=?
+            """,ps->{
+            ps.setString(1,winnerId);
+            ps.setString(2,loserId);
+        });
+        api.database().update("DELETE FROM named_area_flags WHERE area_id=?",ps->ps.setString(1,loserId));
+        RegionsFeature feature=STEMCraft.getPlugin().feature(RegionsFeature.class);
+        if(feature!=null) {
+            feature.reloadAreaFlags();
+            feature.refreshOnlineContexts();
+        }
     }
 
     private void retire(Area area,String reason) {
@@ -928,8 +1111,8 @@ public final class NamedRegions extends BaseFeature {
             announce(event.getPlayer(),area);
     }
 
-    private @Nullable Area areaAt(Location location) {
-        if(location==null||location.getWorld()==null) return null;
+    @Nullable Area areaAt(Location location) {
+        if(regionStorage==null||location==null||location.getWorld()==null) return null;
 
         Area structure=structureIndex.candidates(
                 location.getWorld().getName(),location.getBlockX(),location.getBlockZ())
@@ -951,6 +1134,29 @@ public final class NamedRegions extends BaseFeature {
 
         if(id!=null) id=resolveRegion(id);
         return id==null?null:areas.get(id);
+    }
+
+    List<Area> areasAt(Location location) {
+        if(regionStorage==null||location==null||location.getWorld()==null) return List.of();
+        Map<String,Area> found=new LinkedHashMap<>();
+        structureIndex.candidates(
+                location.getWorld().getName(),location.getBlockX(),location.getBlockZ())
+            .stream()
+            .map(areas::get)
+            .filter(Objects::nonNull)
+            .filter(area->area.contains(location))
+            .sorted(Comparator.comparingLong(Area::createdAt).thenComparing(Area::id))
+            .forEach(area->found.put(area.id,area));
+        String biomeId=regionStorage.cell(
+            location.getWorld().getName(),
+            Math.floorDiv(location.getBlockX(),SAMPLE_SIZE),
+            Math.floorDiv(location.getBlockZ(),SAMPLE_SIZE)
+        );
+        if(biomeId!=null) {
+            Area biome=areas.get(resolveRegion(biomeId));
+            if(biome!=null) found.put(biome.id,biome);
+        }
+        return List.copyOf(found.values());
     }
 
     private @Nullable Area areaForPlayer(Player player) {
@@ -1312,10 +1518,16 @@ public final class NamedRegions extends BaseFeature {
 
         switch(action) {
             case "info" -> {
-                ctx.checkNotConsole();
-                Area area=areaAt(ctx.asPlayer().getLocation());
+                String requested=ctx.getArg(1,"~");
+                Area area;
+                if("~".equals(requested)) {
+                    ctx.checkNotConsole("This command can only be run by a player.");
+                    area=areaAt(ctx.asPlayer().getLocation());
+                } else {
+                    area=findAreaReference(requested);
+                }
                 if(area==null) ctx.returnInfo("No named region here.");
-                else describe(ctx,area);
+                else showInfoMenu(ctx,area);
             }
             case "list" -> showList(
                 ctx,
@@ -1327,7 +1539,7 @@ public final class NamedRegions extends BaseFeature {
             case "find" -> {
                 String query=ctx.getArgsAsString(1,"").trim().toLowerCase(Locale.ROOT);
                 if(query.isEmpty()) {
-                    ctx.returnError("Use /namedregion find <name>.");
+                    ctx.returnError("Use /area find <name>.");
                     return;
                 }
 
@@ -1364,7 +1576,7 @@ public final class NamedRegions extends BaseFeature {
                     ctx.returnInfo("No active or retired names match "+query+".");
             }
             case "nearby" -> {
-                ctx.checkNotConsole();
+                ctx.checkNotConsole("This command can only be run by a player.");
                 Location location=ctx.asPlayer().getLocation();
 
                 showList(
@@ -1378,8 +1590,8 @@ public final class NamedRegions extends BaseFeature {
                 );
             }
             case "teleport" -> {
-                ctx.checkNotConsole();
-                Area area=areas.get(ctx.getArg(1,""));
+                ctx.checkNotConsole("This command can only be run by a player.");
+                Area area=findAreaReference(ctx.getArg(1,""));
 
                 if(area==null) {
                     ctx.returnError("Unknown region ID.");
@@ -1402,12 +1614,13 @@ public final class NamedRegions extends BaseFeature {
                 ctx.returnSuccess("Teleported to "+area.name+".");
             }
             case "rename" -> {
-                String id=ctx.getArg(1,"");
+                String requested=ctx.getArg(1,"");
                 String newName=ctx.getArgsAsString(2,"").trim();
-                Area old=areas.get(id);
+                Area old=resolveRenameTarget(ctx,requested);
 
                 if(old==null) {
-                    ctx.returnError("Use /namedregion rename <id> [name].");
+                    if("~".equals(requested)) ctx.returnError("No named region here.");
+                    else ctx.returnError("Use /area rename <id|~> [name].");
                     return;
                 }
 
@@ -1431,12 +1644,13 @@ public final class NamedRegions extends BaseFeature {
                     "UPDATE named_areas SET name=?,locked=1 WHERE id=?",
                     ps->{
                         ps.setString(1,chosenName);
-                        ps.setString(2,id);
+                        ps.setString(2,old.id);
                     }
                 );
 
                 invalidateMapSnapshot();
-                ctx.returnSuccess("Renamed "+id+" to "+chosenName+".");
+                refreshMapTiles();
+                ctx.returnSuccess("Renamed "+old.id+" to "+chosenName+".");
             }
             case "retired" -> showRetired(
                 ctx,
@@ -1471,7 +1685,7 @@ public final class NamedRegions extends BaseFeature {
                 ctx.getArg(1,"")
             );
             default -> ctx.returnError(
-                "Use /namedregion info, list, find, nearby, teleport, rename, retired, "
+                "Use /area info, list, find, nearby, teleport, rename, retired, "
                     +"fallbacks, release, or regenerate."
             );
         }
@@ -1525,7 +1739,7 @@ public final class NamedRegions extends BaseFeature {
 
     private void releaseNames(CommandContext ctx,String requested) {
         if(requested.isEmpty()) {
-            ctx.returnError("Use /namedregion release <name|*>.");
+            ctx.returnError("Use /area release <name|*>.");
             return;
         }
 
@@ -1563,12 +1777,12 @@ public final class NamedRegions extends BaseFeature {
 
     private void regenerateNames(CommandContext ctx,String requested) {
         if(requested.isBlank()) {
-            ctx.returnError("Use /namedregion regenerate <region-id|*>.");
+            ctx.returnError("Use /area regenerate <region-id|*>.");
             return;
         }
 
         if(!requested.equals("*")) {
-            Area area=areas.get(requested);
+            Area area=findAreaReference(requested);
             if(area==null) {
                 ctx.returnError("Unknown region ID.");
                 return;
@@ -1583,6 +1797,7 @@ public final class NamedRegions extends BaseFeature {
 
             ctx.returnSuccess(
                 "Regenerated "+oldName+" as "+areas.get(area.id).name+".");
+            refreshMapTiles();
             return;
         }
 
@@ -1698,6 +1913,7 @@ public final class NamedRegions extends BaseFeature {
                 }
 
                 if(processed[0]==total) {
+                    if(renamed[0]>0) refreshMapTiles();
                     ctx.success(
                         regenerationProgress(
                             processed[0],total,renamed[0],fallbacks[0])
@@ -1744,17 +1960,82 @@ public final class NamedRegions extends BaseFeature {
 
         if(found.size()>50)
             ctx.info(
-                "Showing the first 50 results. Use /namedregion find <name> "
+                "Showing the first 50 results. Use /area find <name> "
                     +"to narrow the list.");
     }
 
     private void describe(CommandContext ctx,Area area) {
+        String uuid=area.id.substring(area.id.lastIndexOf(':')+1);
+        String slug=areaSlug(area.id);
         ctx.info(
             area.name+" - "+friendly(area.type)+" - "+area.world
-                +" ["+area.id+"] @ "
+                +" ["+uuid+(slug==null?"":" / "+slug)+"] @ "
                 +((area.minX+area.maxX)/2)+", "
                 +((area.minZ+area.maxZ)/2)
         );
+    }
+
+    private @Nullable Area resolveRenameTarget(CommandContext ctx,String requested) {
+        if("~".equals(requested)) {
+            ctx.checkNotConsole("This command can only be run by a player.");
+            return areaAt(ctx.asPlayer().getLocation());
+        }
+        return findAreaReference(requested);
+    }
+
+    private void showInfoMenu(CommandContext ctx,Area area) {
+        ChatMenuUtil.render(
+            ctx.getSender(),
+            Component.text("Named region: "+area.name,NamedTextColor.AQUA),
+            "area info",
+            1,
+            4,
+            (start,count,interactive)->{
+                List<Component> lines=new ArrayList<>();
+                lines.add(Component.text("Type: ",NamedTextColor.GRAY)
+                    .append(Component.text(friendly(area.type),NamedTextColor.YELLOW))
+                    .append(Component.text(" ("+area.kind+")",NamedTextColor.DARK_GRAY)));
+                lines.add(Component.text("World: "+area.world+"  ·  ID: "+area.id,NamedTextColor.GRAY));
+                lines.add(Component.text("Bounds: "+area.minX+","+area.minY+","+area.minZ
+                        +" to "+area.maxX+","+area.maxY+","+area.maxZ,NamedTextColor.GRAY));
+
+                if(interactive) {
+                    Component actions=Component.text("Actions: ",NamedTextColor.GRAY);
+                    if(dev.stemcraft.permission.PlayerCommandAccess.namedRegion(
+                        ctx.getSender(),List.of("rename"))) {
+                        actions=actions.append(actionLink(
+                            "[Rename]",
+                            ClickEvent.suggestCommand("/area rename "+area.id+" "),
+                            "Type a new name for this region"
+                        )).append(Component.text(" "));
+                        actions=actions.append(actionLink(
+                            "[Generate name]",
+                            ClickEvent.runCommand("/area rename "+area.id),
+                            "Assign an available generated name"
+                        )).append(Component.text(" "));
+                    }
+                    if(dev.stemcraft.permission.PlayerCommandAccess.namedRegion(
+                        ctx.getSender(),List.of("teleport"))) {
+                        actions=actions.append(actionLink(
+                            "[Teleport]",
+                            ClickEvent.runCommand("/area teleport "+area.id),
+                            "Teleport to this named region"
+                        ));
+                    }
+                    lines.add(actions);
+                } else {
+                    lines.add(Component.empty());
+                }
+                return lines;
+            },
+            "No named region here."
+        );
+    }
+
+    private Component actionLink(String label,ClickEvent click,String hover) {
+        return Component.text(label,NamedTextColor.GOLD)
+            .clickEvent(click)
+            .hoverEvent(HoverEvent.showText(Component.text(hover)));
     }
 
     private static double distanceSquared(Location location,Area area) {
@@ -2022,6 +2303,14 @@ public final class NamedRegions extends BaseFeature {
 
     private void invalidateMapSnapshot() {
         mapSnapshotDirty=true;
+    }
+
+    private void refreshMapTiles() {
+        synchronized(mapSnapshotLock) {
+            mapSnapshotBuiltAt=0;
+            mapSnapshotDirty=true;
+        }
+        if(mapLayer!=null) mapLayer.refreshViewportTiles();
     }
 
     static List<List<NamedMapArea.MapPoint>> boundaryLoops(Set<Long> cells) {
