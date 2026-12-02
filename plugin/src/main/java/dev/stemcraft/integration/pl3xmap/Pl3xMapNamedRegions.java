@@ -71,6 +71,15 @@ public final class Pl3xMapNamedRegions implements net.pl3x.map.core.event.EventL
         Pl3xMap.api().getWorldRegistry().forEach(this::registerWorld);
     }
 
+    /** Rebuilds viewport tile snapshots after named-region data changes. */
+    public void refreshViewportTiles() {
+        if (!enabled || tiles == null) return;
+        Pl3xMap.api().getWorldRegistry().forEach(world -> {
+            if (tiles.supports(world.getName()))
+                tiles.refresh(world.getName(), world.getTilesDirectory().resolve("stemcraft-regions"));
+        });
+    }
+
     @net.pl3x.map.core.event.EventHandler
     public void onWorldLoaded(net.pl3x.map.core.event.world.WorldLoadedEvent event) {
         if (enabled) registerWorld(event.getWorld());
@@ -149,7 +158,7 @@ public final class Pl3xMapNamedRegions implements net.pl3x.map.core.event.EventL
 
     private final class Layer extends WorldLayer {
         private final boolean structures;
-        private Layer(String key, String name, World world, boolean structures) { super(key, world, () -> name); this.structures=structures; setUpdateInterval(updateIntervalSeconds);
+        private Layer(String key, String name, World world, boolean structures) { super(key, world, () -> name); this.structures=structures; setUpdateInterval(structures ? 60 : updateIntervalSeconds);
             setLiveUpdate(structures || tiles == null); setShowControls(true); setDefaultHidden(false); setPriority(35); setZIndex(35); }
         @Override public Collection<Marker<?>> getMarkers() {
             if (!enabled) return List.of();
