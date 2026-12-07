@@ -33,6 +33,7 @@ public final class ItemGrantsFeature extends BaseFeature {
     enum Trigger { LOGIN, WORLD_ENTRY, RESPAWN }
     enum Frequency { ONCE, DAILY, EVERY }
     private static final String ONCE_RECEIPT = "once";
+    private static final long ENTRY_DELAY_TICKS = 40L;
 
     private final Clock clock;
     private Command command;
@@ -98,7 +99,7 @@ public final class ItemGrantsFeature extends BaseFeature {
         List<Grant> loaded = new ArrayList<>();
         for (String id : rules.getKeys()) {
             ConfigSection section = rules.getSection(id, false);
-            if (section == null || !section.getBoolean("enabled", false)) continue;
+            if (section == null || !section.getBoolean("enabled", true)) continue;
             try {
                 loaded.add(readGrant(id, section));
             } catch (IllegalArgumentException | java.time.DateTimeException exception) {
@@ -152,13 +153,18 @@ public final class ItemGrantsFeature extends BaseFeature {
         return Pattern.compile(String.join(".*", Arrays.stream(parts).map(Pattern::quote).toList()));
     }
 
-    private void queue(Player player, World world, Trigger trigger) {
+    void queue(Player player, World world, Trigger trigger) {
         if (grants.isEmpty() || world == null) return;
-        // Give after world/respawn inventory handling; never use the old world's inventory.
-        api.tasks().nextTick(() -> {
+        Runnable grantAfterTransition = () -> {
             if (!player.isOnline() || !player.getWorld().equals(world)) return;
             for (Grant grant : grants) deliver(player, world.getName(), trigger, grant);
-        });
+        };
+        if (trigger == Trigger.RESPAWN) {
+            api.tasks().nextTick(grantAfterTransition);
+        } else {
+            // Allow the world manager to settle, and replace any older queued entry for this player.
+            api.tasks().runOnceDelay("item-grants:entry:" + player.getUniqueId(), ENTRY_DELAY_TICKS, grantAfterTransition);
+        }
     }
 
     void deliver(Player player, String world, Trigger trigger, Grant grant) {

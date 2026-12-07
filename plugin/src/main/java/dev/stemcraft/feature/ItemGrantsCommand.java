@@ -131,13 +131,13 @@ final class ItemGrantsCommand {
         }
         for (String id : grants.getKeys()) {
             ConfigSection grant = grants.getSection(id, false);
-            if (grant != null) context.info(id + (grant.getBoolean("enabled", false) ? " [enabled]" : " [disabled]"));
+            if (grant != null) context.info(id + (grant.getBoolean("enabled", true) ? " [enabled]" : " [disabled]"));
         }
     }
 
     private void info(CommandContext context, String id, ConfigSection section) {
         var grant = ItemGrantsFeature.readGrant(id, section);
-        context.info(id + " [" + (section.getBoolean("enabled", false) ? "enabled" : "disabled") + "]");
+        context.info(id + " [" + (section.getBoolean("enabled", true) ? "enabled" : "disabled") + "]");
         context.info("Worlds: " + section.getStringList("worlds") + " | Triggers: " + grant.triggers());
         context.info("Frequency: " + grant.frequency() + " | Selection: " + grant.selection()
             + " | If missing: " + grant.ifMissing());
@@ -162,7 +162,7 @@ final class ItemGrantsCommand {
         var trigger = ItemGrantsFeature.Trigger.valueOf(ItemGrantsFeature.enumValue(arg(args, 3, "login")));
         var date = feature.today();
         var receipt = grant.receipt(date);
-        if (!feature.settings().getBoolean("enabled", true) || !section.getBoolean("enabled", false)) {
+        if (!feature.settings().getBoolean("enabled", true) || !section.getBoolean("enabled", true)) {
             context.info("This grant is disabled.");
         } else if (!grant.applies(target.getWorld().getName(), trigger, date)) {
             context.info("This grant doesn't match the current world, date, or selected trigger.");

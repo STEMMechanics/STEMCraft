@@ -4,7 +4,9 @@ Use `item-grants` in the main `config.yml` or edit grants with `/itemgrants`. Th
 map key is the permanent grant ID. Existing and new players are eligible; their
 saved receipts survive reconnects and restarts. Use a new ID for a new campaign.
 Disabling, editing, or deleting a rule does not erase receipts. No rewards are
-enabled by default.
+enabled in the bundled config. A grant with no `enabled` field defaults to true;
+an explicit `enabled: false` always wins over dates. The global switch can
+disable all grants.
 
 ```yaml
 item-grants:
@@ -43,6 +45,8 @@ item-grants:
 - `worlds` is required. Exact names, wildcards such as `survival*` and explicit
   Java regex such as `regex:survival(_the_end|_nether)?` match the entire world
   name. `"*"` matches any world. Default triggers are login and world-entry.
+  Entry grants wait 40 ticks (about two seconds), and are skipped if the player
+  leaves that world before processing. Respawn grants run the next tick.
 - Dates are optional and inclusive, using the server JVM’s time zone. No
   per-grant time-zone setting is used.
 - `selection: random` (default) picks one entry; `all` processes every entry.

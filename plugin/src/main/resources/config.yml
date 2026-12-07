@@ -1653,4 +1653,14 @@ survival-advancements:
 # Server-side item grants. No rewards are enabled by default.
 item-grants:
   enabled: true
-  grants: {}
+  grants:
+    survival-apples:
+      # Example only. Turn on to give three apples after joining a Survival world.
+      # Login and world-entry grants wait 40 ticks for the world manager.
+      enabled: false
+      worlds: ["survival*"]
+      triggers: [login, world-entry]
+      frequency: every
+      items:
+        - id: APPLE
+          quantity: 3

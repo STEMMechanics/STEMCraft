@@ -4,6 +4,11 @@ import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.config.ConfigSection;
 import dev.stemcraft.api.service.item.ItemService;
 import dev.stemcraft.api.service.config.ConfigService;
+import dev.stemcraft.api.service.task.TaskService;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.mockito.ArgumentCaptor;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import dev.stemcraft.api.internal.InstanceHolder;
 import dev.stemcraft.api.service.message.MessageService;
 import dev.stemcraft.config.ConfigFileImpl;
@@ -197,6 +202,65 @@ class ItemGrantsFeatureTest {
         } finally {
             InstanceHolder.set(null);
         }
+    }
+
+    @Test void shippedAppleExampleIsExplicitlyOff() throws Exception {
+        try (var reader = new InputStreamReader(getClass().getResourceAsStream("/config.yml"),
+                StandardCharsets.UTF_8)) {
+            var yaml = YamlConfiguration.loadConfiguration(reader);
+            String root = "item-grants.grants.survival-apples.";
+            assertTrue(yaml.contains(root + "enabled"));
+            assertFalse(yaml.getBoolean(root + "enabled", true));
+            assertEquals(List.of("survival*"), yaml.getStringList(root + "worlds"));
+            assertEquals(List.of("login", "world-entry"), yaml.getStringList(root + "triggers"));
+        }
+    }
+
+    @Test void entryWaitsTwoSecondsAndDisabledWinsOverActiveDates(@TempDir Path temp) throws Exception {
+        var path = temp.resolve("config.yml");
+        Files.writeString(path, """
+            item-grants:
+              grants:
+                test-apples:
+                  enabled: false
+                  worlds: ["*"]
+                  triggers: [login, world-entry]
+                  frequency: every
+                  starts: "2027-01-01"
+                  ends: "2027-01-02"
+                  items:
+                    - id: APPLE
+                      quantity: 3
+            """);
+        var config = new ConfigFileImpl();
+        assertTrue(config.load(path.toFile(), false));
+        var configService = mock(ConfigService.class);
+        when(api.config()).thenReturn(configService);
+        when(configService.load("config.yml")).thenReturn(config);
+        var tasks = mock(TaskService.class);
+        when(api.tasks()).thenReturn(tasks);
+        var feature = at("2027-01-01T00:00:00Z");
+        var world = player.getWorld();
+        feature.readGrants();
+        feature.queue(player, world, LOGIN);
+        verifyNoInteractions(tasks);
+
+        config.remove("item-grants.grants.test-apples.enabled");
+        feature.readGrants();
+        feature.queue(player, world, LOGIN);
+        assertEquals(0, count());
+        var delayed = ArgumentCaptor.forClass(Runnable.class);
+        String key = "item-grants:entry:" + player.getUniqueId();
+        verify(tasks).runOnceDelay(eq(key), eq(40L), delayed.capture());
+        delayed.getValue().run();
+        assertEquals(3, count());
+
+        feature.queue(player, world, WORLD_ENTRY);
+        verify(tasks, times(2)).runOnceDelay(eq(key), eq(40L), delayed.capture());
+        config.set("item-grants.grants.test-apples.enabled", false);
+        feature.readGrants();
+        delayed.getValue().run();
+        assertEquals(3, count(), "disabling before the task fires prevents a grant");
     }
 
     private int count() {
