@@ -35,6 +35,11 @@ Automatic area database IDs remain UUID-backed so existing map and biome-cell re
 
 For a flag at one location, an explicit player-defined region takes precedence over automatic area flags. Among overlapping player-defined regions, higher priority wins; at equal priority, a deny wins. Within automatic areas, the specific area ID or slug overrides its type-wide flag. <code>/region priority</code> applies to player-defined regions.
 
+Tab completion offers player-defined regions, the current location (`~`), and
+named area targets where applicable. For `/region flag`, the final suggestions
+depend on the selected flag. You can also enter an exact target that is not in
+the suggestions.
+
 ## Flags
 
 State flags accept <code>allow</code>, <code>deny</code>, or <code>unset</code> (<code>true</code>/<code>false</code> and <code>none</code> are accepted aliases).
