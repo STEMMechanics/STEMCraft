@@ -23,7 +23,9 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Path;
 import java.nio.file.Files;
 import java.util.Map;
+import org.bukkit.GameMode;
 import org.bukkit.Material;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -123,10 +125,10 @@ class ItemGrantsFeatureTest {
         var grant = ItemGrantsFeature.readGrant("worlds", config);
         var date = java.time.LocalDate.of(2027, 1, 1);
         for (String world : List.of("survival", "survival_the_end", "extra_123")) {
-            assertTrue(grant.applies(world, LOGIN, date), world);
+            assertTrue(grant.applies(world, LOGIN, date, GameMode.SURVIVAL), world);
         }
         for (String world : List.of("hub", "not_survival", "extra_bad")) {
-            assertFalse(grant.applies(world, LOGIN, date), world);
+            assertFalse(grant.applies(world, LOGIN, date, GameMode.SURVIVAL), world);
         }
     }
 
@@ -223,10 +225,20 @@ class ItemGrantsFeatureTest {
                 new ItemGrantsFeature.Reward("stemcraft:homebound_charm", 0, 3)), grant.items());
             assertEquals(ItemGrantsFeature.Selection.ALL, grant.selection());
             assertNull(grant.ends());
-            assertTrue(grant.applies("survival_the_end", LOGIN, java.time.LocalDate.of(2027, 1, 1)));
+            assertTrue(grant.applies("survival_the_end", LOGIN, java.time.LocalDate.of(2027, 1, 1), GameMode.SURVIVAL));
             assertEquals(Set.of("test"), suggestions(registered, "info te"));
             assertEquals(Set.of("once", "daily", "every"), suggestions(registered, "set test frequency "));
-            assertEquals(Set.of("starts", "ends"), suggestions(registered, "unset test "));
+            assertEquals(Set.of("starts", "ends", "game-modes"), suggestions(registered, "unset test "));
+            assertEquals(Set.of("survival", "creative", "adventure", "spectator"),
+                suggestions(registered, "set test game-modes "));
+            assertEquals(Set.of("adventure", "spectator"),
+                suggestions(registered, "set test game-modes survival creative "));
+            registered.execute(player, "itemgrants", "set test game-modes survival adventure".split(" "));
+            assertEquals(List.of("survival", "adventure"), yaml.getStringList("item-grants.grants.test.game-modes"));
+            registered.execute(player, "itemgrants", "set test game-modes invalid".split(" "));
+            assertEquals(List.of("survival", "adventure"), yaml.getStringList("item-grants.grants.test.game-modes"));
+            registered.execute(player, "itemgrants", "unset test game-modes".split(" "));
+            assertFalse(yaml.contains("item-grants.grants.test.game-modes"));
             assertEquals(Set.of("respawn"), suggestions(registered, "set test triggers login world-entry "));
             assertTrue(suggestions(registered, "set test worlds regex:extra_[0-9]+ ").contains("survival"));
             assertEquals(Set.of("login", "world-entry", "respawn"), suggestions(registered, "preview test " + player.getName() + " "));
@@ -266,6 +278,9 @@ class ItemGrantsFeatureTest {
             assertFalse(yaml.getBoolean(root + "enabled", true));
             assertEquals(List.of("survival*"), yaml.getStringList(root + "worlds"));
             assertEquals(List.of("login", "world-entry"), yaml.getStringList(root + "triggers"));
+            for (String id : List.of("homebound-rollout", "homebound-respawn")) {
+                assertEquals(List.of("survival"), yaml.getStringList("item-grants.grants." + id + ".game-modes"));
+            }
         }
     }
 
@@ -314,6 +329,59 @@ class ItemGrantsFeatureTest {
         feature.readGrants();
         delayed.getValue().run();
         assertEquals(3, count(), "disabling before the task fires prevents a grant");
+    }
+
+    @Test void gameModeFilterUsesTheModeAfterWorldEntryWithoutConsumingTheReceipt(@TempDir Path temp) throws Exception {
+        var path = temp.resolve("config.yml");
+        Files.writeString(path, """
+            item-grants:
+              grants:
+                test-charm:
+                  worlds: ["*"]
+                  game-modes: [survival]
+                  triggers: [login, world-entry]
+                  frequency: once
+                  items: [BREAD]
+            """);
+        var config = new ConfigFileImpl();
+        assertTrue(config.load(path.toFile(), false));
+        var configService = mock(ConfigService.class);
+        when(api.config()).thenReturn(configService);
+        when(configService.load("config.yml")).thenReturn(config);
+        var tasks = mock(TaskService.class);
+        when(api.tasks()).thenReturn(tasks);
+        var feature = at("2027-01-01T00:00:00Z");
+        feature.readGrants();
+        var grant = ItemGrantsFeature.readGrant("test-charm", config.getSection("item-grants.grants.test-charm", false));
+        var delayed = ArgumentCaptor.forClass(Runnable.class);
+        String key = "item-grants:entry:" + player.getUniqueId();
+
+        player.setGameMode(GameMode.SURVIVAL);
+        feature.queue(player, player.getWorld(), WORLD_ENTRY);
+        player.setGameMode(GameMode.CREATIVE);
+        verify(tasks).runOnceDelay(eq(key), eq(40L), delayed.capture());
+        delayed.getValue().run();
+        assertEquals(0, count());
+        assertNull(player.getPersistentDataContainer().get(grant.key(), PersistentDataType.STRING));
+
+        feature.queue(player, player.getWorld(), LOGIN);
+        player.setGameMode(GameMode.SURVIVAL);
+        verify(tasks, times(2)).runOnceDelay(eq(key), eq(40L), delayed.capture());
+        delayed.getValue().run();
+        assertEquals(1, count());
+        assertEquals("once", player.getPersistentDataContainer().get(grant.key(), PersistentDataType.STRING));
+    }
+
+    @Test void absentOrEmptyGameModeFilterPreservesOtherGrantsAndInvalidModesAreRejected() {
+        ConfigSection config = config("every", List.of("login"), List.of("BREAD"), false, "", "");
+        var date = java.time.LocalDate.of(2027, 1, 1);
+        assertTrue(ItemGrantsFeature.readGrant("any", config).applies("survival", LOGIN, date, GameMode.CREATIVE));
+        when(config.get("game-modes")).thenReturn(List.of());
+        assertTrue(ItemGrantsFeature.readGrant("any", config).applies("survival", LOGIN, date, GameMode.CREATIVE));
+        for (Object value : List.of("survival", List.of("bad-mode"), List.of(1))) {
+            when(config.get("game-modes")).thenReturn(value);
+            assertThrows(IllegalArgumentException.class, () -> ItemGrantsFeature.readGrant("invalid", config));
+        }
     }
 
     private int count() {

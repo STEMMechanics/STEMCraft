@@ -15,6 +15,7 @@ item-grants:
     homebound-rollout:
       enabled: false # Enable after registering the charm item.
       worlds: ["survival*"]
+      game-modes: [survival]
       triggers: [login, world-entry]
       frequency: once
       if-missing: true
@@ -22,6 +23,7 @@ item-grants:
     homebound-respawn:
       enabled: false
       worlds: ["survival*"]
+      game-modes: [survival]
       triggers: [respawn]
       frequency: every
       if-missing: true
@@ -47,6 +49,10 @@ item-grants:
   name. `"*"` matches any world. Default triggers are login and world-entry.
   Entry grants wait 40 ticks (about two seconds), and are skipped if the player
   leaves that world before processing. Respawn grants run the next tick.
+- `game-modes` optionally limits grants to the player's actual mode: survival,
+  creative, adventure, or spectator. Missing or empty means any mode. The mode
+  is checked at delivery time before a reward or receipt, after world/region
+  transitions have settled. A mode change does not trigger a grant by itself.
 - Dates are optional and inclusive, using the server JVM’s time zone. No
   per-grant time-zone setting is used.
 - `selection: random` (default) picks one entry; `all` processes every entry.
@@ -97,3 +103,11 @@ the normal STEMCraft config reload.
 Create starts disabled. Item numbers come from `info`. Preview checks
 eligibility without rolling or giving the reward. Preview and reset use an
 online player.
+
+For Homebound grants already in an existing config, run the following after
+updating. Changing the filter does not reset receipts or enable a disabled grant.
+
+```text
+/itemgrants set homebound-rollout game-modes survival
+/itemgrants set homebound-respawn game-modes survival
+```

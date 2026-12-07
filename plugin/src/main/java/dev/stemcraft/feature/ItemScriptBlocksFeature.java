@@ -2,6 +2,9 @@ package dev.stemcraft.feature;
 
 import dev.stemcraft.api.STEMCraftAPI;
 import org.bukkit.Location;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Particle;
+import org.bukkit.SoundCategory;
 import org.bukkit.block.data.type.Bed;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.InvalidConfigurationException;
@@ -28,28 +31,40 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 public final class ItemScriptBlocksFeature extends BaseFeature {
-    record Policy(List<Pattern> worlds, int warmUp, int cooldown, boolean move, boolean damage) {
+    private static final long COOLDOWN_FEEDBACK_INTERVAL_MS = 2_000L;
+    record Feedback(String cooldownSound, String warmUpSound, Particle warmUpParticle) { }
+
+    record Policy(List<Pattern> worlds, int warmUp, int cooldown, boolean move, boolean damage, Feedback feedback) {
         boolean allows(String world) { return worlds.stream().anyMatch(pattern -> pattern.matcher(world).matches()); }
     }
 
     record Definition(boolean deathDrop, Policy policy, ItemScriptProgram program) { }
     private record Running(String item, Definition definition) { }
     private record Cooldown(UUID player, String item) { }
+    private record CooldownState(long expiresAt, long nextFeedbackAt) { }
 
     private Map<Path, Map<String, Definition>> known = Map.of();
     private Map<String, Definition> definitions = Map.of();
     private final Map<UUID, Running> casting = new HashMap<>();
-    private final Map<Cooldown, Long> cooldowns = new HashMap<>();
+    private final Map<Cooldown, CooldownState> cooldowns = new HashMap<>();
+    private final LongSupplier nowMillis;
     private final Set<String> reportedRuntimeErrors = new HashSet<>();
 
-    public ItemScriptBlocksFeature(STEMCraftAPI api) { super(api); }
+    public ItemScriptBlocksFeature(STEMCraftAPI api) { this(api, System::currentTimeMillis); }
+
+    ItemScriptBlocksFeature(STEMCraftAPI api, LongSupplier nowMillis) {
+        super(api);
+        this.nowMillis = nowMillis;
+    }
 
     @Override public boolean isEnabled() { return true; }
 
@@ -85,7 +100,7 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
     }
 
     @Override public void onDisable() {
-        for (UUID player : casting.keySet()) api.tasks().cancel(taskId(player));
+        for (UUID player : casting.keySet()) stopTasks(player);
         casting.clear();
         cooldowns.clear();
     }
@@ -200,7 +215,7 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
         ConfigurationSection use = item.getConfigurationSection("item-use");
         if (use == null) throw new IllegalArgumentException(id + ".item-use: expected use settings and worlds");
         String path = id + ".item-use";
-        if (!Set.of("worlds", "warm-up-seconds", "cooldown-seconds", "cancel-on").containsAll(use.getKeys(false))) {
+        if (!Set.of("worlds", "warm-up-seconds", "cooldown-seconds", "cancel-on", "feedback").containsAll(use.getKeys(false))) {
             throw new IllegalArgumentException(path + ": unexpected setting");
         }
         List<String> worlds = strings(use, "worlds", path);
@@ -214,8 +229,40 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
             throw new IllegalArgumentException(path + ".cancel-on: expected move or damage");
         }
         Policy policy = new Policy(patterns, seconds(use, "warm-up-seconds", path, 60),
-            seconds(use, "cooldown-seconds", path, 86400), cancel.contains("move"), cancel.contains("damage"));
+            seconds(use, "cooldown-seconds", path, 86400), cancel.contains("move"), cancel.contains("damage"),
+            feedback(use, path + ".feedback"));
         return new Definition(deathDrop, policy, ItemScriptProgram.compile(item.get("scriptblocks"), id + ".scriptblocks"));
+    }
+
+    private static Feedback feedback(ConfigurationSection use, String path) {
+        if (!use.contains("feedback")) return new Feedback(null, null, null);
+        ConfigurationSection section = use.getConfigurationSection("feedback");
+        if (section == null || !Set.of("cooldown-sound", "warm-up-sound", "warm-up-particle").containsAll(section.getKeys(false)))
+            throw new IllegalArgumentException(path + ": expected cooldown-sound, warm-up-sound, or warm-up-particle");
+        String cooldown = sound(section, "cooldown-sound", path);
+        String warmUp = sound(section, "warm-up-sound", path);
+        Object raw = section.get("warm-up-particle");
+        Particle particle = null;
+        if (raw != null) {
+            try {
+                if (!(raw instanceof String name)) throw new IllegalArgumentException();
+                particle = Particle.valueOf(name.toUpperCase(Locale.ROOT));
+                if (particle.getDataType() != Void.class) throw new IllegalArgumentException();
+            } catch (IllegalArgumentException error) {
+                throw new IllegalArgumentException(path + ".warm-up-particle: expected a particle that needs no extra data (e.g. END_ROD)");
+            }
+        }
+        return new Feedback(cooldown, warmUp, particle);
+    }
+
+    private static String sound(ConfigurationSection section, String key, String path) {
+        Object raw = section.get(key);
+        if (raw == null) return null;
+        if (raw instanceof String name) {
+            NamespacedKey sound = NamespacedKey.fromString(name);
+            if (sound != null) return sound.toString();
+        }
+        throw new IllegalArgumentException(path + "." + key + ": expected a sound ID (e.g. minecraft:block.note_block.bass)");
     }
 
     private static List<String> strings(ConfigurationSection use, String key, String path) {
@@ -257,11 +304,17 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
         }
         UUID uuid = player.getUniqueId();
         if (casting.containsKey(uuid)) return true;
-        long now = System.currentTimeMillis();
-        cooldowns.values().removeIf(expires -> expires <= now);
-        long remaining = cooldowns.getOrDefault(new Cooldown(uuid, id), now) - now;
-        if (remaining > 0) {
-            api.messages().warn(player, "Wait " + ((remaining + 999) / 1000) + " seconds before using this item again.");
+        long now = nowMillis.getAsLong();
+        cooldowns.values().removeIf(state -> state.expiresAt() <= now);
+        Cooldown key = new Cooldown(uuid, id);
+        CooldownState state = cooldowns.get(key);
+        if (state != null) {
+            if (now >= state.nextFeedbackAt()) {
+                long remaining = state.expiresAt() - now;
+                api.messages().warn(player, "Wait " + ((remaining + 999) / 1000) + " seconds before using this item again.");
+                playFeedbackSound(player, definition.policy().feedback().cooldownSound(), 0.85f);
+                cooldowns.put(key, new CooldownState(state.expiresAt(), now + COOLDOWN_FEEDBACK_INTERVAL_MS));
+            }
             return true;
         }
         Running running = new Running(id, definition);
@@ -270,8 +323,21 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
         } else {
             casting.put(uuid, running);
             api.messages().info(player, "Using " + api.items().getItemName(hand) + "…");
+            Feedback feedback = definition.policy().feedback();
+            playFeedbackSound(player, feedback.warmUpSound(), 1.1f);
+            if (feedback.warmUpParticle() != null) {
+                warmUpParticles(player, feedback.warmUpParticle());
+                api.tasks().repeating(effectTaskId(uuid), 10L, 10L, () -> {
+                    if (casting.get(uuid) != running) return;
+                    if (!canFinish(player, running)) cancel(player, false);
+                    else warmUpParticles(player, feedback.warmUpParticle());
+                });
+            }
             api.tasks().runOnceDelay(taskId(uuid), definition.policy().warmUp() * 20L, () -> {
-                if (casting.remove(uuid, running) && player.isOnline()) run(player, running);
+                if (casting.get(uuid) != running) return;
+                casting.remove(uuid);
+                if (feedback.warmUpParticle() != null) api.tasks().cancel(effectTaskId(uuid));
+                if (player.isOnline()) run(player, running);
             });
         }
         return true;
@@ -280,17 +346,35 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
     private void cancel(Player player, boolean tell) {
         UUID uuid = player.getUniqueId();
         if (casting.remove(uuid) == null) return;
-        api.tasks().cancel(taskId(uuid));
+        stopTasks(uuid);
         if (tell) api.messages().warn(player, "Item use cancelled.");
     }
 
+    private void stopTasks(UUID uuid) {
+        api.tasks().cancel(taskId(uuid));
+        api.tasks().cancel(effectTaskId(uuid));
+    }
+
+    private static void playFeedbackSound(Player player, String sound, float pitch) {
+        if (sound != null) player.playSound(player.getLocation(), sound, SoundCategory.PLAYERS, 0.65f, pitch);
+    }
+
+    private static void warmUpParticles(Player player, Particle particle) {
+        player.spawnParticle(particle, player.getLocation().add(0, 0.9, 0), 6, 0.35, 0.4, 0.35, 0.01);
+    }
+
     private static String taskId(UUID uuid) { return "item-scriptblocks:use:" + uuid; }
+    private static String effectTaskId(UUID uuid) { return "item-scriptblocks:effect:" + uuid; }
+
+    private boolean canFinish(Player player, Running running) {
+        return player.isOnline() && !player.isDead() && definitions.get(running.item()) == running.definition()
+            && running.item().equals(api.items().getCustomItemId(player.getInventory().getItemInMainHand()))
+            && running.definition().policy().allows(player.getWorld().getName());
+    }
 
     private void run(Player player, Running running) {
+        if (!canFinish(player, running)) return;
         Definition definition = running.definition();
-        if (player.isDead() || definitions.get(running.item()) != definition
-            || !running.item().equals(api.items().getCustomItemId(player.getInventory().getItemInMainHand()))
-            || !definition.policy().allows(player.getWorld().getName())) return;
         class RuntimeContext implements ItemScriptProgram.Context {
             private boolean teleported;
             @Override public Location respawnPoint() { return validBedLanding(player); }
@@ -320,7 +404,7 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
         }
         if (context.teleported && definition.policy().cooldown() > 0) {
             cooldowns.put(new Cooldown(player.getUniqueId(), running.item()),
-                System.currentTimeMillis() + definition.policy().cooldown() * 1000L);
+                new CooldownState(nowMillis.getAsLong() + definition.policy().cooldown() * 1000L, 0L));
         }
     }
 

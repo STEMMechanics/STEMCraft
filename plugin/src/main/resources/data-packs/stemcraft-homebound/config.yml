@@ -17,6 +17,10 @@ custom-items:
       warm-up-seconds: 3
       cooldown-seconds: 60
       cancel-on: [move, damage]
+      feedback:
+        cooldown-sound: minecraft:block.note_block.bass
+        warm-up-sound: minecraft:block.amethyst_block.chime
+        warm-up-particle: END_ROD
     scriptblocks:
       - event: item-use
         do:

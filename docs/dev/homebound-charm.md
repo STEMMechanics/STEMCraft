@@ -13,7 +13,10 @@ hand when the cast finishes. The script looks up the current world's saved
 bed and asks Paper for a valid landing; it does not use world spawn, a bed
 in a different world, or a respawn anchor. The one-minute cooldown only
 starts when the teleport succeeds. Cooldowns survive reconnecting to the
-same running server, but not restarting it.
+same running server, but not restarting it. Cooldown warnings and their sound
+play at most once every two seconds per player and item. The charm plays an
+amethyst chime at the start of the warm-up and shows particles until it ends
+or is cancelled. Sounds and particles are only sent to the player using it.
 
 The generic `death-drop: false` item setting suppresses death drops
 before STEMCraft's graves copy them. It doesn't remove an item already
@@ -27,12 +30,27 @@ disabled. Enable them intentionally when ready:
 ```
 
 The one-time entry grant covers existing and new players; the independent
-respawn grant replaces a missing charm. Neither creates an overflow drop.
+respawn grant replaces a missing charm. Both require the player's actual mode
+to be Survival. Neither creates an overflow drop.
+
+For an existing server, set the game-mode filter on both saved grants:
+```text
+/itemgrants set homebound-rollout game-modes survival
+/itemgrants set homebound-respawn game-modes survival
+```
+This does not clear existing one-time receipts. If a player received their
+charm in Creative, review their inventory and reset only that player's
+rollout receipt if needed.
 
 ## Headless ScriptBlocks profile
 
 The declared `item-use` policy (worlds, delay, cooldown, cancellation)
-is separate from the script. The config's script maps one-to-one to the
+is separate from the script. Optional `item-use.feedback` supports
+`cooldown-sound` and `warm-up-sound` (namespaced Minecraft sound IDs)
+and `warm-up-particle` (a Bukkit particle name without extra data).
+Omit an entry to turn it off. On an existing installation, copy the
+`feedback` block from the bundled pack into your saved Homebound pack
+if it isn't already present. The config's script maps one-to-one to the
 blocks: `item-use` supplies `event.player`, `has-respawn-point` is a
 boolean test, `respawn-point` is a location, and `teleport` and `tell`
 are actions. `tell.type` is optional and defaults to `info`; other

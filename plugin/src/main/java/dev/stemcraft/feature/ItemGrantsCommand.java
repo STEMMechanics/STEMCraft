@@ -74,19 +74,20 @@ final class ItemGrantsCommand {
             case "set", "unset" -> {
                 String field = required(args, 2, "field");
                 boolean unset = action.equals("unset");
+                if (unset && !List.of("starts", "ends", "game-modes").contains(field)) {
+                    throw new IllegalArgumentException("Only starts, ends, and game-modes can be unset.");
+                }
                 Object value = switch (field) {
                     case "starts", "ends" -> unset ? null : required(args, 3, "YYYY-MM-DD");
                     case "if-missing", "enabled" -> bool(required(args, 3, "true|false"));
                     case "frequency", "selection" -> required(args, 3, "value");
-                    case "worlds", "triggers" -> {
+                    case "worlds", "triggers", "game-modes" -> {
+                        if (unset) yield null;
                         required(args, 3, "one or more space-separated values");
                         yield List.copyOf(args.subList(3, args.size()));
                     }
                     default -> throw new IllegalArgumentException("Unknown field. Use /itemgrants help.");
                 };
-                if (unset && !field.equals("starts") && !field.equals("ends")) {
-                    throw new IllegalArgumentException("Only starts and ends can be unset.");
-                }
                 change(context, id, section, field, value);
             }
             case "add-item", "set-item", "remove-item" -> {
@@ -196,6 +197,9 @@ final class ItemGrantsCommand {
         }
         detail(context, player, lines, "Worlds: " + section.getStringList("worlds") + " | Triggers: " + grant.triggers(),
             action("Worlds", "set " + id + " worlds ", true), action("Triggers", "set " + id + " triggers ", true));
+        detail(context, player, lines, "Game modes: " + (grant.gameModes().isEmpty() ? "any" : grant.gameModes().stream()
+            .map(mode -> mode.name().toLowerCase(java.util.Locale.ROOT)).sorted().toList()),
+            action("Game modes", "set " + id + " game-modes ", true));
         detail(context, player, lines, "Frequency: " + grant.frequency() + " | Selection: " + grant.selection()
             + " | If missing: " + grant.ifMissing(), action("Frequency", "set " + id + " frequency ", true),
             action("Selection", "set " + id + " selection ", true), action("If missing", "set " + id + " if-missing ", true));
@@ -251,8 +255,8 @@ final class ItemGrantsCommand {
         var receipt = grant.receipt(date);
         if (!feature.settings().getBoolean("enabled", true) || !section.getBoolean("enabled", true)) {
             context.info("This grant is disabled.");
-        } else if (!grant.applies(target.getWorld().getName(), trigger, date)) {
-            context.info("This grant doesn't match the current world, date, or selected trigger.");
+        } else if (!grant.applies(target.getWorld().getName(), trigger, date, target.getGameMode())) {
+            context.info("This grant doesn't match the current world, game mode, date, or selected trigger.");
         } else if (receipt != null && receipt.equals(data.get(grant.key(), PersistentDataType.STRING))) {
             context.info(target.getName() + " already used this grant for the current period.");
         } else {
@@ -263,8 +267,8 @@ final class ItemGrantsCommand {
     private static void help(CommandContext context) {
         context.info("/itemgrants list [page] | info <id> [page] | global <on|off>");
         context.info("/itemgrants create <id> <world> <item> [quantity] | delete <id> confirm");
-        context.info("/itemgrants enable <id> | disable <id> | unset <id> <starts|ends>");
-        context.info("/itemgrants set <id> <worlds|triggers|frequency|selection|if-missing|enabled|starts|ends> <value...>");
+        context.info("/itemgrants enable <id> | disable <id> | unset <id> <starts|ends|game-modes>");
+        context.info("/itemgrants set <id> <worlds|triggers|game-modes|frequency|selection|if-missing|enabled|starts|ends> <value...>");
         context.info("/itemgrants add-item <id> <item> [quantity] | set-item <id> <number> <item> [quantity]");
         context.info("/itemgrants remove-item <id> <number> | preview <id> <player> [trigger] | reset <id> <player>");
         if (context.isPlayer()) context.getSender().sendMessage(action("Open grants", "list", false));

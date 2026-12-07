@@ -6,6 +6,8 @@ import dev.stemcraft.api.service.message.MessageService;
 import dev.stemcraft.api.service.task.TaskService;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.Particle;
+import org.bukkit.SoundCategory;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.type.Bed;
@@ -26,6 +28,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -46,6 +49,9 @@ class ItemScriptBlocksFeatureTest {
         assertFalse(definition.policy().allows("hub"));
         assertEquals(3, definition.policy().warmUp());
         assertEquals(60, definition.policy().cooldown());
+        assertEquals("minecraft:block.note_block.bass", definition.policy().feedback().cooldownSound());
+        assertEquals("minecraft:block.amethyst_block.chime", definition.policy().feedback().warmUpSound());
+        assertEquals(Particle.END_ROD, definition.policy().feedback().warmUpParticle());
         assertEquals(List.of("OAK_PLANKS", "RED_WOOL", "COPPER_INGOT"),
             yaml.getStringList("recipes.shapeless.homebound_charm.ingredients"));
         try (var stream = getClass().getResourceAsStream(
@@ -64,6 +70,24 @@ class ItemScriptBlocksFeatureTest {
             ItemScriptBlocksFeature.compile(yaml.getConfigurationSection("custom-items." + ID), ID));
         assertTrue(error.getMessage().contains("scriptblocks[0].do[0].else[0].tell.type"));
         assertTrue(error.getMessage().contains("erorr"));
+    }
+
+    @Test void validatesFeedbackFieldsAndSupportsOmittingEffects() throws Exception {
+        var yaml = new YamlConfiguration();
+        yaml.loadFromString(source());
+        var item = yaml.getConfigurationSection("custom-items." + ID);
+        item.set("item-use.feedback.warm-up-particle", "BLOCK");
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> ItemScriptBlocksFeature.compile(item, ID))
+            .getMessage().contains(".feedback.warm-up-particle"));
+        item.set("item-use.feedback.warm-up-particle", null);
+        item.set("item-use.feedback.warm-up-sound", "NOT A SOUND");
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> ItemScriptBlocksFeature.compile(item, ID))
+            .getMessage().contains(".feedback.warm-up-sound"));
+        item.set("item-use.feedback", null);
+        var effects = ItemScriptBlocksFeature.compile(item, ID).policy().feedback();
+        assertNull(effects.warmUpSound());
+        assertNull(effects.cooldownSound());
+        assertNull(effects.warmUpParticle());
     }
 
     @Test void onlyRunsSelectedBranchAndTreatsMissingBedAsExpected() throws Exception {
@@ -139,13 +163,23 @@ class ItemScriptBlocksFeatureTest {
             when(player.isOnline()).thenReturn(true);
             var raw = new Location(world, 4, 64, 4);
             var safe = new Location(world, 5.5, 64, 4.5);
-            var feature = new ItemScriptBlocksFeature(api);
+            when(player.getLocation()).thenAnswer(invocation -> raw.clone());
+            var now = new AtomicLong(5_000L);
+            var feature = new ItemScriptBlocksFeature(api, now::get);
             feature.reloadPacks(root);
             ArgumentCaptor<Runnable> delayed = ArgumentCaptor.forClass(Runnable.class);
 
             assertTrue(feature.beginUse(player, charm));
             verify(tasks).runOnceDelay(anyString(), eq(60L), delayed.capture());
+            ArgumentCaptor<Runnable> particles = ArgumentCaptor.forClass(Runnable.class);
+            verify(tasks).repeating(startsWith("item-scriptblocks:effect:"), eq(10L), eq(10L), particles.capture());
+            verify(player).playSound(eq(raw), eq("minecraft:block.amethyst_block.chime"), eq(SoundCategory.PLAYERS), anyFloat(), anyFloat());
+            verify(player).spawnParticle(eq(Particle.END_ROD), any(Location.class), eq(6), anyDouble(), anyDouble(), anyDouble(), anyDouble());
+            particles.getValue().run();
             delayed.getValue().run();  // Bed is absent when the warm-up ends.
+            verify(tasks).cancel(startsWith("item-scriptblocks:effect:"));
+            particles.getValue().run(); // A completed cast cannot spawn another particle pulse.
+            verify(player, times(2)).spawnParticle(eq(Particle.END_ROD), any(Location.class), eq(6), anyDouble(), anyDouble(), anyDouble(), anyDouble());
             verify(player, never()).teleport(any(Location.class), any(PlayerTeleportEvent.TeleportCause.class));
             verify(messages).error(eq(player), contains("Set a bed"), any(Object[].class));
 
@@ -162,6 +196,17 @@ class ItemScriptBlocksFeatureTest {
             verify(player, times(2)).teleport(safe, PlayerTeleportEvent.TeleportCause.PLUGIN);
             assertTrue(feature.beginUse(player, charm));
             verify(tasks, times(3)).runOnceDelay(anyString(), eq(60L), any());
+            assertTrue(feature.beginUse(player, charm));
+            assertTrue(feature.beginUse(player, charm));
+            verify(messages).warn(eq(player), eq("Wait 60 seconds before using this item again."), any(Object[].class));
+            verify(player).playSound(eq(raw), eq("minecraft:block.note_block.bass"), eq(SoundCategory.PLAYERS), anyFloat(), anyFloat());
+            now.addAndGet(2_000L);
+            assertTrue(feature.beginUse(player, charm));
+            verify(messages).warn(eq(player), eq("Wait 58 seconds before using this item again."), any(Object[].class));
+            verify(player, times(2)).playSound(eq(raw), eq("minecraft:block.note_block.bass"), eq(SoundCategory.PLAYERS), anyFloat(), anyFloat());
+            now.addAndGet(58_000L);
+            assertTrue(feature.beginUse(player, charm));
+            verify(tasks, times(4)).runOnceDelay(anyString(), eq(60L), any());
         } finally { MockBukkit.unmock(); }
     }
 
