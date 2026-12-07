@@ -129,10 +129,12 @@ public class WebServiceImpl extends BaseService implements WebService {
     private static final List<String> DEFAULT_REDACTED_COMMAND_ROOTS = List.of(
         "login", "register", "changepassword", "password"
     );
+    static final String PLAYER_WORLD_CHANGE_EVENT = "minecraft.player_world_change";
     private static final Map<String, String> LEGACY_EVENT_NAMES = Map.ofEntries(
         Map.entry("chat", "minecraft.chat"),
         Map.entry("player-join", "minecraft.player_join"),
         Map.entry("player-quit", "minecraft.player_quit"),
+        Map.entry("player-world-change", PLAYER_WORLD_CHANGE_EVENT),
         Map.entry("minigame-start", "minecraft.minigame_start"),
         Map.entry("minigame-end", "minecraft.minigame_end"),
         Map.entry("player-death", "minecraft.player_death"),
@@ -142,10 +144,11 @@ public class WebServiceImpl extends BaseService implements WebService {
         Map.entry("server-message", "minecraft.server_message"),
         Map.entry("player-skill-level-up", "minecraft.player_skill_level_up")
     );
-    private static final List<String> DEFAULT_EVENT_TYPES = List.of(
+    private static final List<String> SUPPORTED_EVENT_TYPES = List.of(
         "minecraft.chat",
         "minecraft.player_join",
         "minecraft.player_quit",
+        PLAYER_WORLD_CHANGE_EVENT,
         "minecraft.minigame_start",
         "minecraft.minigame_end",
         "minecraft.player_death",
@@ -666,9 +669,9 @@ public class WebServiceImpl extends BaseService implements WebService {
         return List.copyOf(defaultValue);
     }
 
-    private static Map<String, Boolean> configuredEventTypes(@Nullable ConfigSectionView section) {
+    static Map<String, Boolean> configuredEventTypes(@Nullable ConfigSectionView section) {
         Map<String, Boolean> events = new LinkedHashMap<>();
-        DEFAULT_EVENT_TYPES.forEach(event -> events.put(event, true));
+        SUPPORTED_EVENT_TYPES.forEach(event -> events.put(event, !PLAYER_WORLD_CHANGE_EVENT.equals(event)));
         if (section == null) return Collections.unmodifiableMap(events);
 
         ConfigSectionView eventSection = section.isSection("events")
@@ -676,9 +679,12 @@ public class WebServiceImpl extends BaseService implements WebService {
             : section.isSection("event-types") ? section.getSection("event-types") : null;
         if (eventSection == null) return Collections.unmodifiableMap(events);
 
+        // Bukkit represents dotted YAML keys as nested sections. Read leaf paths so
+        // both the documented canonical names and legacy aliases work.
         Map<String, Object> configured = section.getMap(
-            section.isSection("events") ? "events" : "event-types", false);
+            section.isSection("events") ? "events" : "event-types", true);
         for (Map.Entry<String, Object> entry : configured.entrySet()) {
+            if (eventSection.isSection(entry.getKey())) continue;
             String eventType = normalizeConfiguredEventType(entry.getKey());
             Object value = entry.getValue();
             events.put(eventType, value instanceof Boolean bool ? bool : Boolean.parseBoolean(String.valueOf(value)));
@@ -815,7 +821,7 @@ public class WebServiceImpl extends BaseService implements WebService {
             "available", profilesAvailable,
             "sections", sections
         ));
-        List<String> availableEvents = new ArrayList<>(DEFAULT_EVENT_TYPES);
+        List<String> availableEvents = new ArrayList<>(SUPPORTED_EVENT_TYPES);
         if (!skillsAvailable) {
             availableEvents.remove("minecraft.player_skill_level_up");
         }
