@@ -2107,7 +2107,21 @@ public final class NamedRegions extends BaseFeature {
         return out.toString();
     }
 
-    private boolean enabled(World world) {
+    List<Area> editBoundaryAreas(World world) {
+        if (regionStorage == null) return List.of();
+        String worldName = world.getName();
+        return areas.values().stream().filter(area -> area.world().equals(worldName)).toList();
+    }
+
+    static boolean isBiomeAreaType(String type) {
+        return switch (type) {
+            case "badlands", "desert", "forest", "jungle", "mountains", "mushroom-fields",
+                 "ocean", "plains", "savanna", "snow", "swamp", "taiga" -> true;
+            default -> false;
+        };
+    }
+
+    boolean enabled(World world) {
         return worlds.contains(world.getName().toLowerCase(Locale.ROOT));
     }
 

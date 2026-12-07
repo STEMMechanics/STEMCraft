@@ -52,7 +52,11 @@ item-grants:
 - `game-modes` optionally limits grants to the player's actual mode: survival,
   creative, adventure, or spectator. Missing or empty means any mode. The mode
   is checked at delivery time before a reward or receipt, after world/region
-  transitions have settled. A mode change does not trigger a grant by itself.
+  transitions have settled. If a world-entry rule would otherwise apply, it
+  waits for an eligible mode during that same visit and runs after the inventory
+  switches. Leaving the world, logging out, or reloading clears the pending
+  entry. Mode changes do not create new grant attempts, and login-only or
+  respawn-only rules do not wait for a later mode change.
 - Dates are optional and inclusive, using the server JVM’s time zone. No
   per-grant time-zone setting is used.
 - `selection: random` (default) picks one entry; `all` processes every entry.
