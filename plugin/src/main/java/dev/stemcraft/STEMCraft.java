@@ -214,7 +214,7 @@ public final class STEMCraft extends JavaPlugin {
 
         // Check dependencies
         Plugin we = getServer().getPluginManager().getPlugin("WorldEdit");
-        if(we == null) {
+        if (we == null && getServer().getPluginManager().getPlugin("FastAsyncWorldEdit") == null) {
             error("DEPENDENCY_WORLDEDIT_REQUIRED");
             getServer().getPluginManager().disablePlugin(this);
             return;

@@ -5,6 +5,8 @@ import dev.stemcraft.api.config.ConfigSection;
 import dev.stemcraft.api.service.item.ItemService;
 import dev.stemcraft.api.service.config.ConfigService;
 import dev.stemcraft.api.service.task.TaskService;
+import dev.stemcraft.api.service.event.EventHandler;
+import dev.stemcraft.api.service.event.EventService;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.mockito.ArgumentCaptor;
 import java.io.InputStreamReader;
@@ -25,6 +27,9 @@ import java.nio.file.Files;
 import java.util.Map;
 import org.bukkit.GameMode;
 import org.bukkit.Material;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerGameModeChangeEvent;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.AfterEach;
@@ -331,7 +336,7 @@ class ItemGrantsFeatureTest {
         assertEquals(3, count(), "disabling before the task fires prevents a grant");
     }
 
-    @Test void gameModeFilterUsesTheModeAfterWorldEntryWithoutConsumingTheReceipt(@TempDir Path temp) throws Exception {
+    @Test void pendingWorldEntryRetriesAfterModeAndInventoryChangeOnlyOnce(@TempDir Path temp) throws Exception {
         var path = temp.resolve("config.yml");
         Files.writeString(path, """
             item-grants:
@@ -342,6 +347,11 @@ class ItemGrantsFeatureTest {
                   triggers: [login, world-entry]
                   frequency: once
                   items: [BREAD]
+                every-entry:
+                  worlds: ["*"]
+                  triggers: [world-entry]
+                  frequency: every
+                  items: [APPLE]
             """);
         var config = new ConfigFileImpl();
         assertTrue(config.load(path.toFile(), false));
@@ -352,24 +362,54 @@ class ItemGrantsFeatureTest {
         when(api.tasks()).thenReturn(tasks);
         var feature = at("2027-01-01T00:00:00Z");
         feature.readGrants();
+        var events = mock(EventService.class);
+        when(api.events()).thenReturn(events);
+        feature.registerEvents();
+        ArgumentCaptor<EventHandler<PlayerChangedWorldEvent>> worldEntry = ArgumentCaptor.captor();
+        ArgumentCaptor<EventHandler<PlayerGameModeChangeEvent>> modeChanged = ArgumentCaptor.captor();
+        verify(events).register(eq(PlayerChangedWorldEvent.class), worldEntry.capture(), eq(EventPriority.MONITOR), eq(true));
+        verify(events).register(eq(PlayerGameModeChangeEvent.class), modeChanged.capture(), eq(EventPriority.MONITOR), eq(true));
         var grant = ItemGrantsFeature.readGrant("test-charm", config.getSection("item-grants.grants.test-charm", false));
         var delayed = ArgumentCaptor.forClass(Runnable.class);
         String key = "item-grants:entry:" + player.getUniqueId();
 
         player.setGameMode(GameMode.SURVIVAL);
-        feature.queue(player, player.getWorld(), WORLD_ENTRY);
+        worldEntry.getValue().handle(new PlayerChangedWorldEvent(player, player.getWorld()));
         player.setGameMode(GameMode.CREATIVE);
         verify(tasks).runOnceDelay(eq(key), eq(40L), delayed.capture());
         delayed.getValue().run();
-        assertEquals(0, count());
+        assertEquals(1, count());
+        assertTrue(player.getInventory().contains(Material.APPLE));
         assertNull(player.getPersistentDataContainer().get(grant.key(), PersistentDataType.STRING));
 
-        feature.queue(player, player.getWorld(), LOGIN);
+        modeChanged.getValue().handle(new PlayerGameModeChangeEvent(player, GameMode.SURVIVAL));
+        var afterSwitch = ArgumentCaptor.forClass(Runnable.class);
+        verify(tasks).nextTick(afterSwitch.capture());
+        assertFalse(player.getInventory().contains(Material.BREAD));
         player.setGameMode(GameMode.SURVIVAL);
+        // Emulate the gamemode inventory service loading a different profile.
+        player.getInventory().clear();
+        afterSwitch.getValue().run();
+        assertEquals(1, count());
+        assertTrue(player.getInventory().contains(Material.BREAD));
+        assertEquals("once", player.getPersistentDataContainer().get(grant.key(), PersistentDataType.STRING));
+        modeChanged.getValue().handle(new PlayerGameModeChangeEvent(player, GameMode.CREATIVE));
+        verify(tasks, times(1)).nextTick(any());
+
+        // A reload invalidates a retry callback which was already queued for this visit.
+        player.getPersistentDataContainer().remove(grant.key());
+        player.getInventory().clear();
+        player.setGameMode(GameMode.CREATIVE);
+        worldEntry.getValue().handle(new PlayerChangedWorldEvent(player, player.getWorld()));
         verify(tasks, times(2)).runOnceDelay(eq(key), eq(40L), delayed.capture());
         delayed.getValue().run();
-        assertEquals(1, count());
-        assertEquals("once", player.getPersistentDataContainer().get(grant.key(), PersistentDataType.STRING));
+        modeChanged.getValue().handle(new PlayerGameModeChangeEvent(player, GameMode.SURVIVAL));
+        verify(tasks, times(2)).nextTick(afterSwitch.capture());
+        feature.readGrants();
+        player.setGameMode(GameMode.SURVIVAL);
+        afterSwitch.getValue().run();
+        assertFalse(player.getInventory().contains(Material.BREAD));
+        assertNull(player.getPersistentDataContainer().get(grant.key(), PersistentDataType.STRING));
     }
 
     @Test void absentOrEmptyGameModeFilterPreservesOtherGrantsAndInvalidModesAreRejected() {

@@ -1,6 +1,8 @@
 /* STEMCraft - Minecraft Plugin */
 package dev.stemcraft.feature;
 
+import com.sk89q.worldedit.math.BlockVector3;
+import com.sk89q.worldedit.regions.Region;
 import dev.stemcraft.STEMCraft;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.command.Command;
@@ -8,6 +10,7 @@ import dev.stemcraft.api.command.CommandContext;
 import dev.stemcraft.api.model.SCRegion;
 import dev.stemcraft.api.service.event.EventHandler;
 import dev.stemcraft.api.util.chatmenu.ChatMenuUtil;
+import dev.stemcraft.integration.worldedit.WorldEditModeProtection;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
@@ -28,6 +31,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.block.BlockMultiPlaceEvent;
 import org.bukkit.event.block.BlockSpreadEvent;
 import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
@@ -38,6 +42,8 @@ import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.event.player.PlayerBucketEmptyEvent;
+import org.bukkit.event.player.PlayerBucketFillEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerGameModeChangeEvent;
@@ -126,11 +132,18 @@ public final class RegionsFeature extends BaseFeature {
     private final Map<UUID, WeatherType> appliedWeather = new HashMap<>();
     private final List<Listener> listeners = new ArrayList<>();
     private final List<Permission> permissions = new ArrayList<>();
+    private final java.util.function.Supplier<NamedRegions> namedRegionSource;
     private Command command;
+    private WorldEditModeProtection worldEditModeProtection;
     private long maxRegionVolume = 100_000L;
 
     public RegionsFeature(STEMCraftAPI api) {
+        this(api, () -> STEMCraft.getPlugin().feature(NamedRegions.class));
+    }
+
+    RegionsFeature(STEMCraftAPI api, java.util.function.Supplier<NamedRegions> namedRegionSource) {
         super(api);
+        this.namedRegionSource = namedRegionSource;
     }
 
     @Override
@@ -145,6 +158,11 @@ public final class RegionsFeature extends BaseFeature {
         registerTabCompletion(this::namedAreas);
         registerCommand();
         registerProtectionEvents();
+        if (Bukkit.getPluginManager().getPlugin("WorldEdit") != null
+                || Bukkit.getPluginManager().getPlugin("FastAsyncWorldEdit") != null) {
+            worldEditModeProtection = new WorldEditModeProtection(this);
+            worldEditModeProtection.start();
+        }
         listen(WorldLoadEvent.class, event -> attachWorld(event.getWorld()), EventPriority.NORMAL, true);
         listen(PlayerJoinEvent.class, event -> api.tasks().runLater(1L, () -> updatePlayerContext(event.getPlayer())), EventPriority.MONITOR, true);
         listen(PlayerQuitEvent.class, event -> clearPlayerWeather(event.getPlayer()), EventPriority.MONITOR, true);
@@ -165,6 +183,10 @@ public final class RegionsFeature extends BaseFeature {
 
     @Override
     public void onDisable() {
+        if (worldEditModeProtection != null) {
+            worldEditModeProtection.close();
+            worldEditModeProtection = null;
+        }
         listeners.forEach(HandlerList::unregisterAll);
         listeners.clear();
         if (command != null) {
@@ -831,7 +853,7 @@ public final class RegionsFeature extends BaseFeature {
     }
 
     private NamedRegions namedAreas() {
-        return STEMCraft.getPlugin().feature(NamedRegions.class);
+        return namedRegionSource.get();
     }
 
     private String areaWorld(String id) {
@@ -898,19 +920,48 @@ public final class RegionsFeature extends BaseFeature {
         return flag == null ? "" : flag.toLowerCase(Locale.ROOT).replace('_', '-');
     }
 
-    private void registerProtectionEvents() {
+    void registerProtectionEvents() {
         listen(BlockBreakEvent.class, event -> {
-            if (denied(event.getBlock().getLocation(), event.getPlayer(), "block-break", "build")) event.setCancelled(true);
+            Location target = event.getBlock().getLocation();
+            if (crossesEditBoundary(event.getPlayer(), target) || denied(target, event.getPlayer(), "block-break", "build"))
+                event.setCancelled(true);
         }, EventPriority.HIGH, true);
         listen(BlockPlaceEvent.class, event -> {
-            if (denied(event.getBlock().getLocation(), event.getPlayer(), "block-place", "build")) event.setCancelled(true);
+            Player player = event.getPlayer();
+            Location target = event.getBlockPlaced().getLocation();
+            if (crossesEditBoundary(player, target) || denied(target, player, "block-place", "build")
+                || (event instanceof BlockMultiPlaceEvent multi && multi.getReplacedBlockStates().stream()
+                    .map(org.bukkit.block.BlockState::getLocation)
+                    .anyMatch(location -> crossesEditBoundary(player, location)))) {
+                event.setCancelled(true);
+            }
         }, EventPriority.HIGH, true);
         listen(PlayerInteractEvent.class, event -> {
-            Location location = event.getClickedBlock() == null ? event.getPlayer().getLocation() : event.getClickedBlock().getLocation();
+            var block = event.getClickedBlock();
+            Location location = block == null ? event.getPlayer().getLocation() : block.getLocation();
+            // Placement is checked against the actual placed block above. Only deny use of the
+            // clicked block here so a player may place on their side against a block on the other.
+            if (block != null && crossesEditBoundary(event.getPlayer(), location)) {
+                event.setUseInteractedBlock(org.bukkit.event.Event.Result.DENY);
+                // Axes, hoes and shovels act on the clicked block through item use.
+                // Keep actual block placement (including against a face across the border)
+                // for BlockPlaceEvent to decide.
+                if (event.getItem() == null || !event.getItem().getType().isBlock()) {
+                    event.setUseItemInHand(org.bukkit.event.Event.Result.DENY);
+                }
+            }
             if (denied(location, event.getPlayer(), "use", "build")) event.setCancelled(true);
         }, EventPriority.HIGH, true);
         listen(PlayerInteractEntityEvent.class, event -> {
-            if (denied(event.getRightClicked().getLocation(), event.getPlayer(), "use", "build")) event.setCancelled(true);
+            Location location = event.getRightClicked().getLocation();
+            if (crossesEditBoundary(event.getPlayer(), location) || denied(location, event.getPlayer(), "use", "build"))
+                event.setCancelled(true);
+        }, EventPriority.HIGH, true);
+        listen(PlayerBucketFillEvent.class, event -> {
+            if (crossesEditBoundary(event.getPlayer(), event.getBlock().getLocation())) event.setCancelled(true);
+        }, EventPriority.HIGH, true);
+        listen(PlayerBucketEmptyEvent.class, event -> {
+            if (crossesEditBoundary(event.getPlayer(), event.getBlock().getLocation())) event.setCancelled(true);
         }, EventPriority.HIGH, true);
         listen(InventoryOpenEvent.class, event -> {
             if (!(event.getPlayer() instanceof Player player)) return;
@@ -1073,7 +1124,7 @@ public final class RegionsFeature extends BaseFeature {
 
     private boolean inventoryDenied(Player player, Inventory inventory) {
         Location location = protectedContainerLocation(player, inventory);
-        return location != null && denied(location, player, "chest-access", "build");
+        return location != null && (crossesEditBoundary(player, location) || denied(location, player, "chest-access", "build"));
     }
 
     static Location protectedContainerLocation(Player player, Inventory inventory) {
@@ -1085,6 +1136,163 @@ public final class RegionsFeature extends BaseFeature {
             return null;
         }
         return inventory.getLocation();
+    }
+
+    private static final String GAME_MODE_FLAG = "game-mode";
+
+    /** Whether the world currently has a region game-mode rule. Call on the server thread. */
+    public boolean hasEditBoundary(World world) {
+        if (world == null) return false;
+        String worldName = world.getName();
+        return regions.values().stream().anyMatch(region -> region.geometry != null
+            && region.worldName.equals(worldName) && region.flags.containsKey(GAME_MODE_FLAG))
+            || hasAutomaticModeBoundary(world);
+    }
+
+    private boolean hasAutomaticModeBoundary(World world) {
+        if (areaFlags.values().stream().noneMatch(flags -> flags.containsKey(GAME_MODE_FLAG))
+                && areaTypeFlags.values().stream().noneMatch(flags -> flags.containsKey(GAME_MODE_FLAG))) return false;
+        NamedRegions feature = namedAreas();
+        if (feature == null) return false;
+        // A type-wide rule can also affect areas discovered after this snapshot.
+        if (feature.enabled(world) && areaTypeFlags.values().stream().anyMatch(flags -> flags.containsKey(GAME_MODE_FLAG)))
+            return true;
+        for (var entry : areaFlags.entrySet()) {
+            if (!entry.getValue().containsKey(GAME_MODE_FLAG)) continue;
+            NamedRegions.Area area = feature.findAreaById(entry.getKey());
+            if (area != null && area.world().equals(world.getName())) return true;
+        }
+        return false;
+    }
+
+    private boolean crossesEditBoundary(Player player, Location target) {
+        Location source = player.getLocation();
+        World world = source.getWorld();
+        RegionSession session = playerSessions.get(player.getUniqueId());
+        if (world == null || (!hasEditBoundary(world) && session == null)) return false;
+        return !liveEditAllowed(editContext(player, source, session), target);
+    }
+
+    private record EditContext(World world, GameMode baseline, GameMode sourceMode, boolean transitioning) { }
+    private record ManualMode(Region geometry, GameMode mode, int priority, long volume, String id) { }
+    private record StructureMode(NamedRegions.Area area, GameMode mode, boolean specific, String targetId) {
+        boolean contains(int x, int y, int z) {
+            return x >= area.minX() && x <= area.maxX()
+                && y >= area.minY() && y <= area.maxY()
+                && z >= area.minZ() && z <= area.maxZ();
+        }
+    }
+
+    private EditContext editContext(Player player, Location source, RegionSession session) {
+        World world = source.getWorld();
+        GameMode actual = player.getGameMode();
+        GameMode configured = world == null ? null : parseGameMode(api.worlds().getSetting(world, "gamemode"));
+        GameMode baseline = session != null ? session.previousGameMode : configured != null ? configured : actual;
+        GameMode regionMode = parseGameMode(effectiveValue(source, GAME_MODE_FLAG));
+        GameMode effective = regionMode == null ? baseline : regionMode;
+        // A move restores/applies game mode next tick. Don't let the old inventory or Creative
+        // reach edit blocks during that window, even on the player's new side of the boundary.
+        boolean transitioning = (session != null || regionMode != null) && actual != effective;
+        return new EditContext(world, baseline, effective, transitioning);
+    }
+
+    private boolean liveEditAllowed(EditContext context, Location target) {
+        if (context.transitioning || target == null || !java.util.Objects.equals(context.world, target.getWorld()))
+            return false;
+        GameMode local = parseGameMode(effectiveValue(target, GAME_MODE_FLAG));
+        return context.sourceMode == (local == null ? context.baseline : local);
+    }
+
+    private static GameMode parseGameMode(String value) {
+        if (value == null) return null;
+        try {
+            return GameMode.valueOf(value.toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
+    /** Capture an edit's source mode and detached manual geometry. Call on the server thread. */
+    public EditBoundary captureEditBoundary(Player player) {
+        Location source = player.getLocation();
+        World world = source.getWorld();
+        RegionSession session = playerSessions.get(player.getUniqueId());
+        boolean automatic = world != null && hasAutomaticModeBoundary(world);
+        List<ManualMode> manual = new ArrayList<>();
+        if (world != null) for (ManagedRegion region : regions.values()) {
+            if (region.geometry == null || !region.worldName.equals(world.getName())) continue;
+            GameMode mode = parseGameMode(region.flags.get(GAME_MODE_FLAG));
+            if (mode == null) continue;
+            // Serialize/copy rather than sharing WorldEdit's live selection with async workers.
+            Region geometry = region.geometry.copy().getRegion();
+            manual.add(new ManualMode(geometry, mode, region.priority, geometry.getVolume(), region.id));
+        }
+        manual.sort(Comparator.comparingInt(ManualMode::priority).reversed()
+            .thenComparingLong(ManualMode::volume).thenComparing(ManualMode::id));
+        boolean biomeLookup = false;
+        List<StructureMode> structures = new ArrayList<>();
+        if (automatic) {
+            NamedRegions feature = namedAreas();
+            if (feature != null) {
+                biomeLookup = feature.enabled(world) && areaTypeFlags.entrySet().stream().anyMatch(entry ->
+                    NamedRegions.isBiomeAreaType(entry.getKey()) && entry.getValue().containsKey(GAME_MODE_FLAG));
+                for (NamedRegions.Area area : feature.editBoundaryAreas(world)) {
+                    GameMode specific = parseGameMode(readAreaValue(area.id(), GAME_MODE_FLAG));
+                    GameMode generic = parseGameMode(readAreaTypeValue(area.type(), GAME_MODE_FLAG));
+                    if (!area.kind().equals("structure")) {
+                        biomeLookup |= specific != null || generic != null;
+                    } else if (specific != null) {
+                        structures.add(new StructureMode(area, specific, true, area.id()));
+                    } else if (generic != null) {
+                        structures.add(new StructureMode(area, generic, false, area.type()));
+                    }
+                }
+            }
+        }
+        structures.sort(Comparator.comparing(StructureMode::specific).reversed().thenComparing(StructureMode::targetId));
+        boolean active = automatic || !manual.isEmpty() || session != null;
+        EditContext context = active ? editContext(player, source, session) : null;
+        return new EditBoundary(context, automatic, biomeLookup, List.copyOf(manual), List.copyOf(structures));
+    }
+
+    public final class EditBoundary {
+        private final EditContext context;
+        private final boolean automatic;
+        private final boolean biomeLookup;
+        private final List<ManualMode> manual;
+        private final List<StructureMode> structures;
+
+        private EditBoundary(EditContext context, boolean automatic, boolean biomeLookup,
+                             List<ManualMode> manual, List<StructureMode> structures) {
+            this.context = context;
+            this.automatic = automatic;
+            this.biomeLookup = biomeLookup;
+            this.manual = manual;
+            this.structures = structures;
+        }
+
+        public boolean active() { return context != null; }
+        public boolean hasAutomaticBoundaries() { return automatic; }
+        public boolean supportsAsync() { return !biomeLookup; }
+
+        /** Evaluate a live target using all current flag types. Call on the server thread. */
+        public boolean allows(Location target) {
+            return !active() || liveEditAllowed(context, target);
+        }
+
+        /** Evaluate detached manual and structure regions without Bukkit or storage calls. */
+        public boolean allows(int x, int y, int z) {
+            if (!active()) return true;
+            if (biomeLookup || context.transitioning) return false;
+            BlockVector3 target = BlockVector3.at(x, y, z);
+            for (ManualMode boundary : manual) {
+                if (boundary.geometry.contains(target)) return context.sourceMode == boundary.mode;
+            }
+            for (StructureMode boundary : structures) {
+                if (boundary.contains(x, y, z)) return context.sourceMode == boundary.mode;
+            }
+            return context.sourceMode == context.baseline;
+        }
     }
 
     private String effectiveValue(Location location, String flag) {

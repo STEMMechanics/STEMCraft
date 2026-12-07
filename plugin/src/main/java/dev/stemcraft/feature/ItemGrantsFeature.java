@@ -12,7 +12,9 @@ import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerGameModeChangeEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
@@ -23,11 +25,13 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 public final class ItemGrantsFeature extends BaseFeature {
@@ -40,6 +44,9 @@ public final class ItemGrantsFeature extends BaseFeature {
     private Command command;
     private List<Grant> grants = List.of();
     private final Set<String> warnedItems = new HashSet<>();
+    private final Map<UUID, PendingWorldEntry> pendingWorldEntries = new HashMap<>();
+
+    private record PendingWorldEntry(World world, List<Grant> grants) { }
 
     public ItemGrantsFeature(STEMCraftAPI api) {
         this(api, Clock.systemDefaultZone());
@@ -59,10 +66,18 @@ public final class ItemGrantsFeature extends BaseFeature {
         registerCommandCompletions();
         command = commandBuilder(editor)
             .register(STEMCraft.getPlugin());
+        registerEvents();
+    }
+
+    void registerEvents() {
         api.events().register(PlayerJoinEvent.class,
             event -> queue(event.getPlayer(), event.getPlayer().getWorld(), Trigger.LOGIN), EventPriority.MONITOR, true);
         api.events().register(PlayerChangedWorldEvent.class,
             event -> queue(event.getPlayer(), event.getPlayer().getWorld(), Trigger.WORLD_ENTRY), EventPriority.MONITOR, true);
+        api.events().register(PlayerQuitEvent.class,
+            event -> pendingWorldEntries.remove(event.getPlayer().getUniqueId()), EventPriority.MONITOR, true);
+        api.events().register(PlayerGameModeChangeEvent.class,
+            event -> retryPendingWorldEntry(event.getPlayer()), EventPriority.MONITOR, true);
         api.events().register(PlayerRespawnEvent.class,
             event -> queue(event.getPlayer(), event.getRespawnLocation().getWorld(), Trigger.RESPAWN), EventPriority.MONITOR, true);
     }
@@ -148,6 +163,7 @@ public final class ItemGrantsFeature extends BaseFeature {
     }
 
     @Override public void onDisable() {
+        pendingWorldEntries.clear();
         if (command != null) command.unregister();
     }
 
@@ -157,6 +173,7 @@ public final class ItemGrantsFeature extends BaseFeature {
 
     void readGrants() {
         warnedItems.clear();
+        pendingWorldEntries.clear();
         ConfigSection root = getConfigSection();
         ConfigSection rules = root.getSection("grants", false);
         if (!root.getBoolean("enabled", true) || rules == null) {
@@ -242,25 +259,71 @@ public final class ItemGrantsFeature extends BaseFeature {
     }
 
     void queue(Player player, World world, Trigger trigger) {
+        UUID id = player.getUniqueId();
+        if (trigger != Trigger.RESPAWN) pendingWorldEntries.remove(id);
         if (grants.isEmpty() || world == null) return;
         Runnable grantAfterTransition = () -> {
             if (!player.isOnline() || !player.getWorld().equals(world)) return;
-            for (Grant grant : grants) deliver(player, world.getName(), trigger, grant);
+            List<Grant> pending = new ArrayList<>();
+            String worldName = world.getName();
+            LocalDate date = today();
+            GameMode mode = player.getGameMode();
+            for (Grant grant : grants) {
+                if (trigger == Trigger.WORLD_ENTRY && !grant.matchesGameMode(mode)
+                    && grant.matchesEntry(worldName, trigger, date) && !hasReceipt(player, grant, date)) {
+                    pending.add(grant);
+                } else {
+                    deliver(player, worldName, trigger, grant);
+                }
+            }
+            if (!pending.isEmpty()) pendingWorldEntries.put(id, new PendingWorldEntry(world, List.copyOf(pending)));
         };
         if (trigger == Trigger.RESPAWN) {
             api.tasks().nextTick(grantAfterTransition);
         } else {
             // Allow the world manager to settle, and replace any older queued entry for this player.
-            api.tasks().runOnceDelay("item-grants:entry:" + player.getUniqueId(), ENTRY_DELAY_TICKS, grantAfterTransition);
+            api.tasks().runOnceDelay("item-grants:entry:" + id, ENTRY_DELAY_TICKS, grantAfterTransition);
         }
+    }
+
+    void retryPendingWorldEntry(Player player) {
+        UUID id = player.getUniqueId();
+        PendingWorldEntry pending = pendingWorldEntries.get(id);
+        if (pending == null) return;
+        // Wait until the mode event and the corresponding inventory swap have completed.
+        api.tasks().nextTick(() -> {
+            if (pendingWorldEntries.get(id) != pending) return;
+            if (!player.isOnline() || !pending.world().equals(player.getWorld())) {
+                pendingWorldEntries.remove(id);
+                return;
+            }
+            var world = pending.world().getName();
+            LocalDate date = today();
+            GameMode mode = player.getGameMode();
+            List<Grant> remaining = new ArrayList<>();
+            for (Grant grant : pending.grants()) {
+                if (!grant.matchesEntry(world, Trigger.WORLD_ENTRY, date) || hasReceipt(player, grant, date)) continue;
+                if (grant.matchesGameMode(mode)) deliver(player, world, Trigger.WORLD_ENTRY, grant);
+                else remaining.add(grant);
+            }
+            if (remaining.isEmpty()) pendingWorldEntries.remove(id);
+            else if (remaining.size() != pending.grants().size()) {
+                pendingWorldEntries.put(id, new PendingWorldEntry(pending.world(), List.copyOf(remaining)));
+            }
+        });
+    }
+
+    private static boolean hasReceipt(Player player, Grant grant, LocalDate date) {
+        String receipt = grant.receipt(date);
+        return receipt != null && receipt.equals(
+            player.getPersistentDataContainer().get(grant.key(), PersistentDataType.STRING));
     }
 
     void deliver(Player player, String world, Trigger trigger, Grant grant) {
         LocalDate today = today();
         if (!grant.applies(world, trigger, today, player.getGameMode())) return;
         String receipt = grant.receipt(today);
-        var data = player.getPersistentDataContainer();
-        if (receipt != null && receipt.equals(data.get(grant.key(), PersistentDataType.STRING))) return;
+        if (hasReceipt(player, grant, today)) return;
 
         var inventory = player.getInventory();
         var random = ThreadLocalRandom.current();
@@ -288,7 +351,7 @@ public final class ItemGrantsFeature extends BaseFeature {
         }
         // A bundle is atomic: never partially deliver or drop an overflow item.
         if (fits && changed) inventory.setStorageContents(planned);
-        if (receipt != null) data.set(grant.key(), PersistentDataType.STRING, receipt);
+        if (receipt != null) player.getPersistentDataContainer().set(grant.key(), PersistentDataType.STRING, receipt);
     }
 
     private static boolean planAddition(ItemStack[] slots, ItemStack item, int remaining, int inventoryLimit) {
@@ -352,7 +415,13 @@ public final class ItemGrantsFeature extends BaseFeature {
     record Grant(NamespacedKey key, Frequency frequency, Set<Trigger> triggers, List<Pattern> worlds,
                  Set<GameMode> gameModes, List<Reward> items, Selection selection, boolean ifMissing, LocalDate starts, LocalDate ends) {
         boolean applies(String world, Trigger trigger, LocalDate today, GameMode gameMode) {
-            return (gameModes.isEmpty() || gameModes.contains(gameMode)) && triggers.contains(trigger) && worlds.stream().anyMatch(pattern -> pattern.matcher(world).matches())
+            return matchesGameMode(gameMode) && matchesEntry(world, trigger, today);
+        }
+        boolean matchesGameMode(GameMode gameMode) {
+            return gameModes.isEmpty() || gameModes.contains(gameMode);
+        }
+        boolean matchesEntry(String world, Trigger trigger, LocalDate today) {
+            return triggers.contains(trigger) && worlds.stream().anyMatch(pattern -> pattern.matcher(world).matches())
                 && (starts == null || !today.isBefore(starts)) && (ends == null || !today.isAfter(ends));
         }
         String receipt(LocalDate today) {
