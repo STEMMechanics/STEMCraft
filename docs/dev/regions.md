@@ -45,7 +45,7 @@ State flags accept <code>allow</code>, <code>deny</code>, or <code>unset</code> 
 | <code>block-break</code> | Blocks block breaking |
 | <code>block-place</code> | Blocks block placement |
 | <code>use</code> | Blocks block and entity interaction |
-| <code>chest-access</code> | Blocks opening containers |
+| <code>chest-access</code> | Blocks access to shared containers, not the player’s personal inventory or Creative menu |
 | <code>item-drop</code> | Blocks players dropping items |
 | <code>item-pickup</code> | Blocks players picking up dropped items |
 | <code>pvp</code> | Blocks player-versus-player damage |

@@ -37,6 +37,7 @@ import org.bukkit.event.entity.EntityPickupItemEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
+import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerGameModeChangeEvent;
@@ -46,6 +47,8 @@ import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.world.WorldLoadEvent;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.permissions.Permission;
 import org.bukkit.permissions.PermissionDefault;
 import org.bukkit.projectiles.ProjectileSource;
@@ -884,15 +887,14 @@ public final class RegionsFeature extends BaseFeature {
         }, EventPriority.HIGH, true);
         listen(InventoryOpenEvent.class, event -> {
             if (!(event.getPlayer() instanceof Player player)) return;
-            Location location = event.getInventory().getLocation();
-            if (location != null && denied(location, player, "chest-access", "build")) event.setCancelled(true);
+            if (inventoryDenied(player, event.getInventory())) event.setCancelled(true);
         }, EventPriority.HIGH, true);
         listen(InventoryClickEvent.class, event -> {
-            if (event.getWhoClicked() instanceof Player player && inventoryDenied(player, event.getView().getTopInventory().getLocation()))
+            if (event.getWhoClicked() instanceof Player player && inventoryDenied(player, event.getView().getTopInventory()))
                 event.setCancelled(true);
         }, EventPriority.HIGH, true);
         listen(InventoryDragEvent.class, event -> {
-            if (event.getWhoClicked() instanceof Player player && inventoryDenied(player, event.getView().getTopInventory().getLocation()))
+            if (event.getWhoClicked() instanceof Player player && inventoryDenied(player, event.getView().getTopInventory()))
                 event.setCancelled(true);
         }, EventPriority.HIGH, true);
         listen(PlayerDropItemEvent.class, event -> {
@@ -1038,12 +1040,24 @@ public final class RegionsFeature extends BaseFeature {
         Location location = player.getLocation();
         applyGameModeRule(player, effectiveValue(location, "game-mode"));
         applyWeatherRule(player, effectiveValue(location, "weather-lock"));
-        if (inventoryDenied(player, player.getOpenInventory().getTopInventory().getLocation()))
+        if (inventoryDenied(player, player.getOpenInventory().getTopInventory()))
             player.closeInventory();
     }
 
-    private boolean inventoryDenied(Player player, Location inventoryLocation) {
-        return inventoryLocation != null && denied(inventoryLocation, player, "chest-access", "build");
+    private boolean inventoryDenied(Player player, Inventory inventory) {
+        Location location = protectedContainerLocation(player, inventory);
+        return location != null && denied(location, player, "chest-access", "build");
+    }
+
+    static Location protectedContainerLocation(Player player, Inventory inventory) {
+        InventoryType type = inventory.getType();
+        // Paper reports the player's location for the personal 2x2 crafting inventory,
+        // including the top inventory of Java Creative slot events. It is not a container.
+        if (type == InventoryType.CRAFTING || type == InventoryType.CREATIVE
+                || (inventory instanceof PlayerInventory personal && player.equals(personal.getHolder()))) {
+            return null;
+        }
+        return inventory.getLocation();
     }
 
     private String effectiveValue(Location location, String flag) {

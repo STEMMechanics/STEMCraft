@@ -5,6 +5,7 @@ import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.command.Command;
 import dev.stemcraft.api.command.CommandBuilder;
 import dev.stemcraft.api.config.ConfigSection;
+import org.bukkit.GameMode;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.World;
@@ -86,6 +87,11 @@ public final class ItemGrantsFeature extends BaseFeature {
         api.tabComplete().register("item-grant-trigger", (player, args, current) ->
             List.of("login", "world-entry", "respawn").stream()
                 .filter(trigger -> !java.util.Arrays.asList(args).contains(trigger)).toList());
+        api.tabComplete().register("item-grant-mode", (player, args, current) -> {
+            Set<String> chosen = new HashSet<>(Arrays.asList(args));
+            return Arrays.stream(GameMode.values()).map(mode -> mode.name().toLowerCase(Locale.ROOT))
+                .filter(mode -> !chosen.contains(mode)).toList();
+        });
         api.tabComplete().register("item-grant-date", (player, args, current) -> List.of(today().toString()));
     }
 
@@ -114,6 +120,11 @@ public final class ItemGrantsFeature extends BaseFeature {
         builder.tabCompletion("set", "{item-grant}", "triggers", "{item-grant-trigger}");
         builder.tabCompletion("set", "{item-grant}", "triggers", "", "{item-grant-trigger:$3}");
         builder.tabCompletion("set", "{item-grant}", "triggers", "", "", "{item-grant-trigger:$3:$4}");
+        builder.tabCompletion("set", "{item-grant}", "game-modes", "{item-grant-mode}");
+        builder.tabCompletion("set", "{item-grant}", "game-modes", "", "{item-grant-mode:$3}");
+        builder.tabCompletion("set", "{item-grant}", "game-modes", "", "", "{item-grant-mode:$3:$4}");
+        builder.tabCompletion("set", "{item-grant}", "game-modes", "", "", "", "{item-grant-mode:$3:$4:$5}");
+        builder.tabCompletion("unset", "{item-grant}", "game-modes");
         for (String value : List.of("on", "off", "true", "false")) builder.tabCompletion("global", value);
         for (String value : List.of("true", "false")) {
             builder.tabCompletion("set", "{item-grant}", "if-missing", value);
@@ -187,7 +198,28 @@ public final class ItemGrantsFeature extends BaseFeature {
             throw new IllegalArgumentException("ends must be on or after starts");
         }
         return new Grant(new NamespacedKey("stemcraft", "item_grants/" + id), frequency, Set.copyOf(triggers),
-            worldPatterns, items, selection, section.getBoolean("if-missing", false), start, end);
+            worldPatterns, readGameModes(section.get("game-modes")), items, selection,
+            section.getBoolean("if-missing", false), start, end);
+    }
+
+    private static Set<GameMode> readGameModes(Object raw) {
+        if (raw == null) return Set.of();
+        if (!(raw instanceof List<?> values)) {
+            throw new IllegalArgumentException("game-modes must be a list, for example [survival]");
+        }
+        Set<GameMode> modes = java.util.EnumSet.noneOf(GameMode.class);
+        for (Object value : values) {
+            if (!(value instanceof String name)) {
+                throw new IllegalArgumentException("game-modes must contain only game mode names");
+            }
+            try {
+                modes.add(GameMode.valueOf(enumValue(name)));
+            } catch (IllegalArgumentException exception) {
+                throw new IllegalArgumentException("Unknown game mode '" + name
+                    + "'. Use survival, creative, adventure, or spectator.", exception);
+            }
+        }
+        return Set.copyOf(modes);
     }
 
     static String enumValue(String value) { return value.trim().replace('-', '_').toUpperCase(Locale.ROOT); }
@@ -225,7 +257,7 @@ public final class ItemGrantsFeature extends BaseFeature {
 
     void deliver(Player player, String world, Trigger trigger, Grant grant) {
         LocalDate today = today();
-        if (!grant.applies(world, trigger, today)) return;
+        if (!grant.applies(world, trigger, today, player.getGameMode())) return;
         String receipt = grant.receipt(today);
         var data = player.getPersistentDataContainer();
         if (receipt != null && receipt.equals(data.get(grant.key(), PersistentDataType.STRING))) return;
@@ -318,9 +350,9 @@ public final class ItemGrantsFeature extends BaseFeature {
     }
 
     record Grant(NamespacedKey key, Frequency frequency, Set<Trigger> triggers, List<Pattern> worlds,
-                 List<Reward> items, Selection selection, boolean ifMissing, LocalDate starts, LocalDate ends) {
-        boolean applies(String world, Trigger trigger, LocalDate today) {
-            return triggers.contains(trigger) && worlds.stream().anyMatch(pattern -> pattern.matcher(world).matches())
+                 Set<GameMode> gameModes, List<Reward> items, Selection selection, boolean ifMissing, LocalDate starts, LocalDate ends) {
+        boolean applies(String world, Trigger trigger, LocalDate today, GameMode gameMode) {
+            return (gameModes.isEmpty() || gameModes.contains(gameMode)) && triggers.contains(trigger) && worlds.stream().anyMatch(pattern -> pattern.matcher(world).matches())
                 && (starts == null || !today.isBefore(starts)) && (ends == null || !today.isAfter(ends));
         }
         String receipt(LocalDate today) {
