@@ -1,11 +1,10 @@
 # Item grants
 
-Use `item-grants` in the main `config.yml` to grant vanilla or registered custom items.
-The map key is the permanent grant ID. The plugin keeps receipts on each player's
-saved data, so both existing and new players are eligible, and reconnects and
-server restarts do not reset an award. Use a new ID for a new campaign; toggling
-the old ID off and on does not reset the receipts. No grants are enabled by
-default. Use the normal STEMCraft config reload to apply edits.
+Use `item-grants` in the main `config.yml` or edit grants with `/itemgrants`. The
+map key is the permanent grant ID. Existing and new players are eligible; their
+saved receipts survive reconnects and restarts. Use a new ID for a new campaign.
+Disabling, editing, or deleting a rule does not erase receipts. No rewards are
+enabled by default.
 
 ```yaml
 item-grants:
@@ -13,36 +12,79 @@ item-grants:
   grants:
     homebound-rollout:
       enabled: false # Enable after registering the charm item.
-      worlds: [survival]
+      worlds: ["survival*"]
       triggers: [login, world-entry]
       frequency: once
       if-missing: true
       items: ["stemcraft:homebound_charm"]
     homebound-respawn:
-      enabled: false # Enable after registering the charm item.
-      worlds: [survival]
+      enabled: false
+      worlds: ["survival*"]
       triggers: [respawn]
       frequency: every
       if-missing: true
       items: ["stemcraft:homebound_charm"]
     january-2027-login:
-      enabled: false # Example only.
-      worlds: [survival]
-      triggers: [login]
+      enabled: false
+      worlds: ["survival*"]
+      triggers: [login, world-entry]
       frequency: daily
-      timezone: Australia/Brisbane
       starts: "2027-01-01"
       ends: "2027-01-31"
-      items: [GOLDEN_CARROT, BREAD, AMETHYST_SHARD]
+      selection: random
+      items:
+        - id: GOLDEN_CARROT
+          quantity: 4
+        - id: AMETHYST_SHARD
+          quantity: "0-3"
+        - BREAD
 ```
 
-- `worlds` is required; `["*"]` means any world. Default triggers are login and world-entry.
-- With multiple item IDs, each eligible grant selects one with equal probability and gives one copy.
-- Dates are optional and inclusive, using the configured time zone (UTC by default).
-- `once` attempts the grant once per player; `daily` once per local calendar day;
-  `every` on every matching event. A full inventory skips the reward, with no
-  item dropped or queued. A skipped once/daily attempt still counts for that period.
-- `if-missing` skips a selected item already carried by the player. It compares
-  custom IDs, not display names or just the vanilla backing material.
-- Grants are independent of an item's use, crafting rules, economy and death drops.
-  They work through server events, not Java or Bedrock inventory-window events.
+- `worlds` is required. Exact names, wildcards such as `survival*` and explicit
+  Java regex such as `regex:survival(_the_end|_nether)?` match the entire world
+  name. `"*"` matches any world. Default triggers are login and world-entry.
+- Dates are optional and inclusive, using the server JVM’s time zone. No
+  per-grant time-zone setting is used.
+- `selection: random` (default) picks one entry; `all` processes every entry.
+  An item ID alone means one item. Use a positive quantity or an inclusive
+  range, up to 2304 units per entry. A roll of zero gives nothing for that entry.
+- `once` attempts once per player; `daily` attempts once per local calendar day;
+  `every` attempts on every matching event. When rewards don't all fit in
+  ordinary inventory slots, nothing is given. Nothing drops or queues. A
+  full-inventory or zero-quantity attempt still counts for once/daily.
+- `if-missing` skips each selected item that is already carried. Custom items
+  are compared by their item ID. Grants do not change an item's use, recipe,
+  or death-drop policy. They run on the server for both Java and Bedrock.
+
+## In-game editing
+
+These commands require `stemcraft.command.itemgrants` (operator by default).
+Edits save to YAML and take effect without a restart. After hand-editing YAML, use
+the normal STEMCraft config reload.
+
+```text
+/itemgrants list
+/itemgrants info january-2027-login
+/itemgrants create january-2027-login survival* GOLDEN_CARROT 4
+/itemgrants set january-2027-login worlds survival* regex:events_[0-9]+
+/itemgrants set january-2027-login triggers login world-entry
+/itemgrants set january-2027-login frequency daily
+/itemgrants set january-2027-login starts 2027-01-01
+/itemgrants set january-2027-login ends 2027-01-31
+/itemgrants set january-2027-login selection all
+/itemgrants set january-2027-login if-missing false
+/itemgrants add-item january-2027-login AMETHYST_SHARD 0-3
+/itemgrants set-item january-2027-login 1 BREAD 4
+/itemgrants remove-item january-2027-login 2
+/itemgrants enable january-2027-login
+/itemgrants disable january-2027-login
+/itemgrants unset january-2027-login ends
+/itemgrants preview january-2027-login PlayerName world-entry
+/itemgrants reset january-2027-login PlayerName
+/itemgrants global off
+/itemgrants delete january-2027-login confirm
+```
+
+Create starts disabled. Item numbers come from `info`. Preview checks
+eligibility without rolling or giving the reward. Preview and reset use an
+online player.

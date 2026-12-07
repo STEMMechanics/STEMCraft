@@ -13,3 +13,7 @@ softdepend:
   - Citizens
   - Pl3xMap
   - PlotSquared
+permissions:
+  stemcraft.command.itemgrants:
+    description: Manage configurable item grants
+    default: op
