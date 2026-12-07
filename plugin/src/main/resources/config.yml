@@ -501,6 +501,7 @@ web-server:
       minecraft.chat: true
       minecraft.player_join: true
       minecraft.player_quit: true
+      minecraft.player_world_change: false
       minecraft.minigame_start: true
       minecraft.minigame_end: true
       minecraft.player_death: true

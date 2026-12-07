@@ -28,11 +28,13 @@ import com.google.gson.JsonParser;
 import dev.stemcraft.STEMCraft;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.event.player.PlayerSkillLevelUpEvent;
+import dev.stemcraft.api.minigame.MiniGameArena;
 import dev.stemcraft.api.service.profanity.ProfanityFilterResult;
 import dev.stemcraft.api.service.profanity.ProfanitySeverity;
 import dev.stemcraft.api.service.web.WebServiceRequest;
 import dev.stemcraft.api.util.TextUtil;
 import dev.stemcraft.api.util.TimeUtil;
+import dev.stemcraft.feature.hub.HubFeature;
 import io.papermc.paper.ban.BanListType;
 import io.papermc.paper.event.player.AsyncChatEvent;
 import com.destroystokyo.paper.profile.PlayerProfile;
@@ -43,12 +45,14 @@ import net.milkbowl.vault.chat.Chat;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.OfflinePlayer;
+import org.bukkit.World;
 import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.block.SignChangeEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -270,6 +274,8 @@ public class ChatServiceImpl extends BaseService {
             // Let login messages and permission initialization finish before the reminder.
             api.tasks().runLater(40L, () -> remindPendingReports(player));
         });
+
+        registerWorldChangeBridge();
 
         api.events().register(ServerLoadEvent.class, event -> {
             if (event.getType() == ServerLoadEvent.LoadType.STARTUP) {
@@ -677,6 +683,33 @@ public class ChatServiceImpl extends BaseService {
         private DiscordChatValidationException(@NotNull String message) {
             super(message);
         }
+    }
+
+    void registerWorldChangeBridge() {
+        api.events().register(PlayerChangedWorldEvent.class, this::publishWorldChange, EventPriority.MONITOR, true);
+    }
+
+    private void publishWorldChange(PlayerChangedWorldEvent event) {
+        Player player = event.getPlayer();
+        World from = event.getFrom();
+        World to = player.getWorld();
+        if (!player.isOnline() || from.equals(to)) return;
+        HubFeature hub = plugin.feature(HubFeature.class);
+        if (hub != null && hub.isLoginPlacement(player.getUniqueId(), to)) return;
+        Location destination = player.getLocation();
+        if (api.minigames().list().stream().anyMatch(game -> game.findPlayer(player) != null
+            || game.arenas().stream().anyMatch(arena -> isArenaDestination(arena, destination)))) {
+            return;
+        }
+        publishWebEvent(WebServiceImpl.PLAYER_WORLD_CHANGE_EVENT, player,
+            Map.of("from_world", from.getName(), "to_world", to.getName()));
+    }
+
+    private static boolean isArenaDestination(MiniGameArena arena, Location destination) {
+        var region = arena.getRegion();
+        if (region != null && region.contains(destination)) return true;
+        var lobby = arena.getLobbyRegion();
+        return lobby != null && lobby.contains(destination);
     }
 
     private void enqueueWebEvent(@NotNull Player player, @NotNull String message) {

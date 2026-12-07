@@ -22,6 +22,7 @@ web-server:
       minecraft.chat: true
       minecraft.player_join: true
       minecraft.player_quit: true
+      minecraft.player_world_change: false
       minecraft.minigame_start: true
       minecraft.minigame_end: true
       minecraft.player_death: true
@@ -47,9 +48,9 @@ Use the same receiver path in the plugin URL and the bot environment. New
 deployments should use `/minecraft/event`; an existing `/minecraft/chat` path
 continues to work when it remains explicitly configured on both sides.
 
-The event switches are enabled by default when a subscription is enabled. Set
-an individual switch to `false` when the consumer should ignore that event
-category.
+Event switches are enabled by default when a subscription is enabled, except
+the optional world-change event. Set an individual switch to false when the
+consumer should ignore that event category.
 Server startup and shutdown events have no player and an empty `data` object.
 Startup is sent for the initial server load, and shutdown is queued while
 STEMCraft disables for a server stop; shutdown delivery is best-effort with a
@@ -59,6 +60,7 @@ The subscription sends these event names:
 
 - `minecraft.player_join`
 - `minecraft.player_quit`
+- `minecraft.player_world_change` (opt-in)
 - `minecraft.minigame_start`
 - `minecraft.minigame_end`
 - `minecraft.player_death`
@@ -67,6 +69,18 @@ The subscription sends these event names:
 - `minecraft.server_stop`
 - `minecraft.server_message`
 - `minecraft.player_skill_level_up`
+
+`minecraft.player_world_change` carries the normal player name and UUID and
+`data: { "from_world": "world", "to_world": "survival" }`. Both fields are raw
+Bukkit world names. Enable it with `minecraft.player_world_change: true`
+under `events`; the older-style alias `player-world-change` also works.
+It fires after an actual world change, not a same-world teleport or initial
+login placement. STEMCraft's delayed login teleport to the hub is also
+excluded. World changes for a player currently in a STEMCraft minigame, or that
+land inside its registered arena or lobby boundaries, are excluded. Ordinary
+landings elsewhere in a shared world still publish. For destinations not
+covered by registered boundaries, the integration can allowlist the desired
+world names.
 
 `minecraft.server_message` is emitted for server-originated `say` and
 `minecraft:say` commands, including commands sent by Craftarr, RCON, scripts,

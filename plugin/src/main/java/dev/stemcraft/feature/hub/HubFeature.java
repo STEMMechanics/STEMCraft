@@ -43,6 +43,7 @@ public class HubFeature extends BaseFeature {
     @Getter
     private World hubWorld;
     private final Map<Pattern, List<String>> worldExitCommands = new HashMap<>();
+    private final Map<UUID, World> loginPlacements = new HashMap<>();
 
     /**
      * Constructor for the HubFeature.
@@ -77,11 +78,28 @@ public class HubFeature extends BaseFeature {
             if(hubWorld != null) {
                 Player player = event.getPlayer();
 
-                api.tasks().runLater(10L, () -> player.teleport(hubWorld.getSpawnLocation()));
+                api.tasks().runLater(10L, () -> placeAtHubOnLogin(player));
             }
         });
 
         new HubCommand(this, api).register();
+    }
+
+    void placeAtHubOnLogin(Player player) {
+        World destination = hubWorld;
+        if (destination == null || !player.isOnline()) return;
+        UUID playerId = player.getUniqueId();
+        loginPlacements.put(playerId, destination);
+        try {
+            player.teleport(destination.getSpawnLocation());
+        } finally {
+            loginPlacements.remove(playerId);
+        }
+    }
+
+    /** True during the delayed hub teleport associated with initial login. */
+    public boolean isLoginPlacement(UUID playerId, World destination) {
+        return destination.equals(loginPlacements.get(playerId));
     }
 
     /**
