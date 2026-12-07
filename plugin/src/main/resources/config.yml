@@ -1670,3 +1670,17 @@ item-grants:
       items:
         - id: APPLE
           quantity: 3
+    homebound-rollout:
+      enabled: false
+      worlds: ["survival*"]
+      triggers: [login, world-entry]
+      frequency: once
+      if-missing: true
+      items: ["stemcraft:homebound_charm"]
+    homebound-respawn:
+      enabled: false
+      worlds: ["survival*"]
+      triggers: [respawn]
+      frequency: every
+      if-missing: true
+      items: ["stemcraft:homebound_charm"]
