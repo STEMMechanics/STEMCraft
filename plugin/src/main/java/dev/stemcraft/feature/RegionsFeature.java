@@ -139,7 +139,7 @@ public final class RegionsFeature extends BaseFeature {
         loadRegions();
         reloadAreaFlags();
         loadPlayerSessions();
-        registerTabCompletion();
+        registerTabCompletion(this::namedAreas);
         registerCommand();
         registerProtectionEvents();
         listen(WorldLoadEvent.class, event -> attachWorld(event.getWorld()), EventPriority.NORMAL, true);
@@ -316,21 +316,37 @@ public final class RegionsFeature extends BaseFeature {
         }
     }
 
-    private void registerTabCompletion() {
-        api.tabComplete().register("managed-region", (player, args, currentArgument) ->
-            regions.keySet().stream().sorted().toList());
-        api.tabComplete().register("managed-region-target", (player, args, currentArgument) -> {
-            List<String> targets = new ArrayList<>(regions.keySet());
-            NamedRegions areas = namedAreas();
-            if (areas != null) targets.addAll(areas.regionTargetSuggestions());
+    void registerTabCompletion(java.util.function.Supplier<NamedRegions> namedRegions) {
+        api.tabComplete().register("managed-region", (player, args, current) ->
+            manualTargetSuggestions(player, current));
+        api.tabComplete().register("managed-region-target", (player, args, current) -> {
+            List<String> targets = new ArrayList<>(manualTargetSuggestions(player, current));
+            NamedRegions areas = namedRegions.get();
+            if (areas != null) targets.addAll(areas.regionTargetSuggestions(current));
             return targets.stream().distinct().sorted().toList();
         });
-        api.tabComplete().register("managed-region-flag", (player, args, currentArgument) -> FLAGS);
-        api.tabComplete().register("managed-region-flag-value", (player, args, currentArgument) -> {
-            List<String> values = new ArrayList<>(List.of("allow", "deny", "unset"));
-            values.addAll(List.of("survival", "creative", "adventure", "spectator", "clear", "rain", "snow"));
-            return values;
-        });
+        api.tabComplete().register("managed-region-page", (player, args, current) ->
+            java.util.stream.IntStream.rangeClosed(1, Math.max(1, (regions.size() + 7) / 8))
+                .mapToObj(Integer::toString).toList());
+        api.tabComplete().register("managed-region-flag", (player, args, current) -> FLAGS);
+        api.tabComplete().register("managed-region-flag-value", (player, args, current) ->
+            args.length == 0 ? List.of() : flagValues(normalizeFlag(args[0])));
+    }
+
+    private List<String> manualTargetSuggestions(Player player, String current) {
+        var targets = new ArrayList<>(regions.keySet());
+        if (player != null) targets.add("~");
+        String prefix = current.toLowerCase(Locale.ROOT);
+        return targets.stream().filter(target -> target.startsWith(prefix)).sorted().toList();
+    }
+
+    private static List<String> flagValues(String flag) {
+        if (STATE_FLAGS.contains(flag)) return List.of("allow", "deny", "unset");
+        return switch (flag) {
+            case "game-mode" -> List.of("survival", "creative", "adventure", "spectator", "unset");
+            case "weather-lock" -> List.of("clear", "rain", "snow", "unset");
+            default -> List.of();
+        };
     }
 
     private void registerCommand() {
@@ -340,25 +356,30 @@ public final class RegionsFeature extends BaseFeature {
     }
 
     static dev.stemcraft.api.command.CommandBuilder regionCommandBuilder(dev.stemcraft.api.STEMCraftAPI api) {
-        return api.commands().create("region")
+        var builder = api.commands().create("region")
             .aliases("rg")
             .ignoreArg(1) // Preserve area:id:... and area:type:... targets.
+            .ignoreArg(2) // Preserve negative priorities as numbers, not command flags.
             .description("Create SCRegion protections and set region or area flags.")
-            .usage("/region <create|update|remove|list|info [target]|flag|flags|priority|select>")
-            .tabCompletion("create", "")
-            .tabCompletion("update", "{managed-region}")
-            .tabCompletion("remove", "{managed-region}")
-            .tabCompletion("list")
-            .tabCompletion("info", "~")
-            .tabCompletion("info", "{managed-region-target}")
-            .tabCompletion("here")
-            .tabCompletion("flags", "~")
-            .tabCompletion("flags", "{managed-region-target}")
-            .tabCompletion("flag", "{managed-region-target}", "{managed-region-flag}", "{managed-region-flag-value}")
-            .tabCompletion("priority", "{managed-region}")
-            .tabCompletion("select", "{managed-region}")
-            .tabCompletion("gamemode", "{managed-region-target}", "{managed-region-flag-value}")
-            .tabCompletion("weather", "{managed-region-target}", "{managed-region-flag-value}");
+            .usage("/region <create|update|remove|list|info|here|flag|flags|priority|gamemode|weather|select|help>");
+        for (String action : List.of("create", "define", "claim", "here", "help"))
+            builder.tabCompletion(action);
+        for (String action : List.of("update", "redefine", "remove", "delete", "priority", "select", "sel"))
+            builder.tabCompletion(action, "{managed-region}");
+        for (String action : List.of("info", "flags", "flag", "gamemode", "game-mode", "weather", "weather-lock"))
+            builder.tabCompletion(action, "{managed-region-target}");
+        return builder.tabCompletion("list", "{managed-region-page}")
+            // Do not require a target to be in the suggestion list; exact IDs, explicit selectors
+            // and current-location targets can all be entered directly.
+            .tabCompletion("flag", "", "{managed-region-flag}")
+            .tabCompletion("flag", "", "", "{managed-region-flag-value:$2}")
+            .tabCompletion("gamemode", "", "{managed-region-flag-value:game-mode}")
+            .tabCompletion("game-mode", "", "{managed-region-flag-value:game-mode}")
+            .tabCompletion("weather", "", "{managed-region-flag-value:weather-lock}")
+            .tabCompletion("weather-lock", "", "{managed-region-flag-value:weather-lock}")
+            .tabCompletion("priority", "", "0")
+            .tabCompletion("priority", "", "10")
+            .tabCompletion("priority", "", "100");
     }
 
     private void execute(CommandContext ctx) {
@@ -864,7 +885,7 @@ public final class RegionsFeature extends BaseFeature {
         return "a valid value";
     }
 
-    private String normalizeFlag(String flag) {
+    private static String normalizeFlag(String flag) {
         return flag == null ? "" : flag.toLowerCase(Locale.ROOT).replace('_', '-');
     }
 
@@ -1162,6 +1183,8 @@ public final class RegionsFeature extends BaseFeature {
         ctx.info(" /region weather <target> <clear|rain|snow> — lock a player's weather");
         ctx.info(" /region select <id> — load region bounds into WorldEdit");
         ctx.info(" /region remove <id> — delete a player-defined region");
+        ctx.info(" /region list [page] — browse player-defined regions");
+        ctx.info(" /region flags [target] — list flags on one region or area");
         ctx.info("Values: allow, deny, unset; game-mode: survival, creative, adventure, spectator; weather-lock: clear, rain, snow.");
     }
 

@@ -544,15 +544,32 @@ public final class NamedRegions extends BaseFeature {
         return byId!=null?byId:findAreaBySlug(value);
     }
 
-    List<String> regionTargetSuggestions() {
-        List<String> suggestions=new ArrayList<>();
-        areaSlugs.entrySet().stream().sorted(Map.Entry.comparingByKey()).limit(450).forEach(entry->{
-            suggestions.add("area:"+entry.getKey());
-            suggestions.add("area:id:"+entry.getValue().substring(entry.getValue().lastIndexOf(':')+1));
+    List<String> regionTargetSuggestions(String current) {
+        String prefix = current.toLowerCase(Locale.ROOT);
+        if (!prefix.startsWith("area:") && !"area:".startsWith(prefix)) return List.of();
+        var suggestions = new java.util.TreeSet<String>();
+        areaSlugs.forEach((slug, id) -> {
+            String uuid = id.substring(id.lastIndexOf(':') + 1);
+            addMatchingTarget(suggestions, prefix, "area:" + slug);
+            addMatchingTarget(suggestions, prefix, "area:id:" + uuid);
+            if (prefix.length() > "area:".length()) {
+                addMatchingTarget(suggestions, prefix, "area:name:" + slug);
+                addMatchingTarget(suggestions, prefix, "area:" + uuid);
+                addMatchingTarget(suggestions, prefix, "area:" + id);
+                addMatchingTarget(suggestions, prefix, "area:id:" + id);
+            }
         });
-        java.util.stream.Stream.concat(AREA_TYPES.stream(),areas.values().stream().map(Area::type)).distinct().sorted()
-            .forEach(type->suggestions.add("area:type:"+type));
-        return suggestions.stream().distinct().sorted().limit(1000).toList();
+        java.util.stream.Stream.concat(AREA_TYPES.stream(), areas.values().stream().map(Area::type))
+            .forEach(type -> {
+                addMatchingTarget(suggestions, prefix, "area:type:" + type);
+                if (prefix.length() > "area:".length() && findAreaReference(type) == null)
+                    addMatchingTarget(suggestions, prefix, "area:" + type);
+            });
+        return suggestions.stream().limit(1000).toList();
+    }
+
+    private static void addMatchingTarget(Set<String> suggestions, String prefix, String target) {
+        if (target.startsWith(prefix)) suggestions.add(target);
     }
 
     private List<String> areaCommandSuggestions() {
