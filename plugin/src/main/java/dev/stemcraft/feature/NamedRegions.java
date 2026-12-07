@@ -560,10 +560,10 @@ public final class NamedRegions extends BaseFeature {
             }
         });
         java.util.stream.Stream.concat(AREA_TYPES.stream(), areas.values().stream().map(Area::type))
-            .forEach(type -> {
+            .distinct().forEach(type -> {
                 addMatchingTarget(suggestions, prefix, "area:type:" + type);
-                if (prefix.length() > "area:".length() && findAreaReference(type) == null)
-                    addMatchingTarget(suggestions, prefix, "area:" + type);
+                if (prefix.length() > "area:".length() && ("area:" + type).startsWith(prefix)
+                    && findAreaReference(type) == null) suggestions.add("area:" + type);
             });
         return suggestions.stream().limit(1000).toList();
     }

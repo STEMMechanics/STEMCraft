@@ -328,9 +328,15 @@ public final class RegionsFeature extends BaseFeature {
         api.tabComplete().register("managed-region-page", (player, args, current) ->
             java.util.stream.IntStream.rangeClosed(1, Math.max(1, (regions.size() + 7) / 8))
                 .mapToObj(Integer::toString).toList());
-        api.tabComplete().register("managed-region-flag", (player, args, current) -> FLAGS);
+        api.tabComplete().register("managed-region-flag", (player, args, current) ->
+            matchingPrefix(FLAGS, current));
         api.tabComplete().register("managed-region-flag-value", (player, args, current) ->
-            args.length == 0 ? List.of() : flagValues(normalizeFlag(args[0])));
+            args.length == 0 ? List.of() : matchingPrefix(flagValues(normalizeFlag(args[0])), current));
+    }
+
+    private static List<String> matchingPrefix(List<String> values, String input) {
+        String prefix = input.toLowerCase(Locale.ROOT);
+        return values.stream().filter(value -> value.startsWith(prefix)).toList();
     }
 
     private List<String> manualTargetSuggestions(Player player, String current) {
