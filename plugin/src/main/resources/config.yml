@@ -1649,3 +1649,8 @@ held-light:
 survival-advancements:
   # Only Survival mode can earn new advancement criteria. Minigames deny them independently.
   enabled: true
+
+# Server-side item grants. No rewards are enabled by default.
+item-grants:
+  enabled: true
+  grants: {}
