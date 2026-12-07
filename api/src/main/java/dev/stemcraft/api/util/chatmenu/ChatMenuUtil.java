@@ -84,8 +84,9 @@ public final class ChatMenuUtil {
             return;
         }
 
-        int start = (page - 1) * ITEMS_PER_PAGE;
         int maxPages = (int)Math.ceil((double) count / ITEMS_PER_PAGE);
+        page = Math.clamp(page, 1, maxPages);
+        int start = (page - 1) * ITEMS_PER_PAGE;
         boolean isPlayer = sender instanceof Player;
         int renderCount = Math.min(ITEMS_PER_PAGE, count - start);
         List<Component> lines = rendererFunc.render(start, renderCount, isPlayer);

@@ -1,5 +1,10 @@
 # Commands
 
+For interactive in-game lists and detail screens, prefer `ChatMenuUtil` with
+clickable action links where practical. Keep typed commands and plain console
+output usable. Prefill commands that need input or confirmation rather than
+executing them, and route links through the same permission-checked commands.
+
 Commands are registered from four places:
 
 - standalone command classes in `dev.stemcraft.command`

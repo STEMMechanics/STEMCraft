@@ -14,6 +14,11 @@ import dev.stemcraft.api.service.message.MessageService;
 import dev.stemcraft.config.ConfigFileImpl;
 import dev.stemcraft.service.command.CommandBuilderImpl;
 import dev.stemcraft.service.command.CommandImpl;
+import dev.stemcraft.service.tabcompletion.TabCompleteServiceImpl;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import java.util.HashSet;
+import java.util.Set;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Path;
 import java.nio.file.Files;
@@ -152,6 +157,21 @@ class ItemGrantsFeatureTest {
         assertNull(player.getInventory().getItem(0));
     }
 
+    private Set<String> suggestions(org.bukkit.command.Command command, String arguments) {
+        return new HashSet<>(command.tabComplete(player, "itemgrants", arguments.split(" ", -1)));
+    }
+
+    private Set<ClickEvent<?>> drainClicks() {
+        Set<ClickEvent<?>> clicks = new HashSet<>();
+        for (Component line; (line = player.nextComponentMessage()) != null;) collectClicks(line, clicks);
+        return clicks;
+    }
+
+    private static void collectClicks(Component component, Set<ClickEvent<?>> clicks) {
+        if (component.clickEvent() != null) clicks.add(component.clickEvent());
+        component.children().forEach(child -> collectClicks(child, clicks));
+    }
+
     @Test void registeredEditorValidatesAndPersistsFullEdits(@TempDir Path temp) throws Exception {
         var file = temp.resolve("config.yml");
         Files.writeString(file, "item-grants:\n  enabled: true\n");
@@ -164,6 +184,12 @@ class ItemGrantsFeatureTest {
         InstanceHolder.set(api);
         try {
             var feature = at("2027-01-01T00:00:00Z");
+            var completion = new TabCompleteServiceImpl(null, api);
+            when(api.tabComplete()).thenReturn(completion);
+            completion.register("world", (viewer, args, current) -> List.of("survival"));
+            completion.register("item", (viewer, args, current) -> List.of("minecraft:bread", "stemcraft:homebound_charm"));
+            completion.register("player", (viewer, args, current) -> List.of(player.getName()));
+            feature.registerCommandCompletions();
             var commands = mock(dev.stemcraft.api.service.command.CommandService.class);
             when(api.commands()).thenReturn(commands);
             when(commands.create("itemgrants")).thenReturn(new CommandBuilderImpl(api, "itemgrants"));
@@ -173,7 +199,13 @@ class ItemGrantsFeatureTest {
             player.setOp(false);
             registered.execute(player, "itemgrants", "create test survival* BREAD 4".split(" "));
             assertFalse(yaml.contains("item-grants.grants.test"));
+            assertTrue(registered.tabComplete(player, "itemgrants", new String[]{""}).isEmpty());
             player.addAttachment(plugin, "stemcraft.command.itemgrants", true);
+            assertEquals(Set.of("list", "help", "info", "enable", "disable", "delete", "create", "add-item", "set-item",
+                "remove-item", "preview", "reset", "global", "set", "unset"), suggestions(registered, ""));
+            assertTrue(suggestions(registered, "create test ").contains("survival*"));
+            assertEquals(Set.of("stemcraft:homebound_charm"), suggestions(registered, "create test regex:extra_[0-9]+ stem"));
+            assertTrue(suggestions(registered, "create test regex:extra_[0-9]+ stemcraft:homebound_charm ").contains("0-3"));
             registered.execute(player, "itemgrants", "create test survival* BREAD 4".split(" "));
             registered.execute(player, "itemgrants", "set test selection all".split(" "));
             registered.execute(player, "itemgrants", "set test worlds survival* regex:extra_[0-9]+".split(" "));
@@ -192,7 +224,28 @@ class ItemGrantsFeatureTest {
             assertEquals(ItemGrantsFeature.Selection.ALL, grant.selection());
             assertNull(grant.ends());
             assertTrue(grant.applies("survival_the_end", LOGIN, java.time.LocalDate.of(2027, 1, 1)));
+            assertEquals(Set.of("test"), suggestions(registered, "info te"));
+            assertEquals(Set.of("once", "daily", "every"), suggestions(registered, "set test frequency "));
+            assertEquals(Set.of("starts", "ends"), suggestions(registered, "unset test "));
+            assertEquals(Set.of("respawn"), suggestions(registered, "set test triggers login world-entry "));
+            assertTrue(suggestions(registered, "set test worlds regex:extra_[0-9]+ ").contains("survival"));
+            assertEquals(Set.of("login", "world-entry", "respawn"), suggestions(registered, "preview test " + player.getName() + " "));
+            assertEquals(Set.of("1", "2"), suggestions(registered, "set-item test "));
+            assertEquals(Set.of("confirm"), suggestions(registered, "delete test "));
+            assertTrue(suggestions(registered, "set-item test 1 stemcraft:homebound_charm ").contains("0-3"));
+
+            registered.execute(player, "itemgrants", new String[]{"list", "2147483647"});
+            var listLinks = drainClicks();
+            assertTrue(listLinks.contains(ClickEvent.runCommand("/itemgrants info test")));
+            assertTrue(listLinks.contains(ClickEvent.suggestCommand("/itemgrants create ")));
+            registered.execute(player, "itemgrants", new String[]{"info", "test"});
+            var detailLinks = drainClicks();
+            assertTrue(detailLinks.contains(ClickEvent.runCommand("/itemgrants list")));
+            assertTrue(detailLinks.contains(ClickEvent.runCommand("/itemgrants disable test")));
+            assertTrue(detailLinks.contains(ClickEvent.suggestCommand("/itemgrants delete test ")));
+            assertFalse(detailLinks.contains(ClickEvent.runCommand("/itemgrants delete test confirm")));
             registered.execute(player, "itemgrants", "remove-item test 2".split(" "));
+            assertEquals(Set.of("1"), suggestions(registered, "remove-item test "));
             registered.execute(player, "itemgrants", "unset test starts".split(" "));
             assertFalse(yaml.contains("item-grants.grants.test.starts"));
             registered.execute(player, "itemgrants", "delete test".split(" "));
