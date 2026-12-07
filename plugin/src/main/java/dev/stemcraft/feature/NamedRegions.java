@@ -261,25 +261,7 @@ public final class NamedRegions extends BaseFeature {
         });
         api.tabComplete().register("named-area",(player, args, currentArgument)->areaCommandSuggestions());
 
-        api.commands().create("area")
-            .aliases("namedregion")
-            .usage("/area <info [id|~]|list|find|nearby|teleport <id>|rename <id|~> [name]|retired|fallbacks|release|regenerate>")
-            .description("Inspect or rename automatically named areas.")
-            .access(dev.stemcraft.permission.PlayerCommandAccess::namedRegion)
-            .tabCompletion("info")
-            .tabCompletion("info","{named-area}")
-            .tabCompletion("list")
-            .tabCompletion("find")
-            .tabCompletion("nearby")
-            .tabCompletion("rename", "~")
-            .tabCompletion("teleport","{named-area}")
-            .tabCompletion("rename","{named-area}")
-            .tabCompletion("retired")
-            .tabCompletion("fallbacks")
-            .tabCompletion("fallbacks","*")
-            .tabCompletion("release","*")
-            .tabCompletion("regenerate","{named-area}")
-            .tabCompletion("regenerate","*")
+        areaCommandBuilder(api)
             .executor((unused,cmd,ctx)->executeCommand(ctx))
             .register(STEMCraft.getPlugin());
 
@@ -1511,6 +1493,29 @@ public final class NamedRegions extends BaseFeature {
 
     private static String[] split(String value) {
         return value.split(",");
+    }
+
+    static dev.stemcraft.api.command.CommandBuilder areaCommandBuilder(dev.stemcraft.api.STEMCraftAPI api) {
+        return api.commands().create("area")
+            .aliases("namedregion")
+            .ignoreArg(1) // Area IDs such as structure:<uuid> are positional, not options.
+            .usage("/area <info [id|~]|list|find|nearby|teleport <id>|rename <id|~> [name]|retired|fallbacks|release|regenerate>")
+            .description("Inspect or rename automatically named areas.")
+            .access(dev.stemcraft.permission.PlayerCommandAccess::namedRegion)
+            .tabCompletion("info")
+            .tabCompletion("info","{named-area}")
+            .tabCompletion("list")
+            .tabCompletion("find")
+            .tabCompletion("nearby")
+            .tabCompletion("rename", "~")
+            .tabCompletion("teleport","{named-area}")
+            .tabCompletion("rename","{named-area}")
+            .tabCompletion("retired")
+            .tabCompletion("fallbacks")
+            .tabCompletion("fallbacks","*")
+            .tabCompletion("release","*")
+            .tabCompletion("regenerate","{named-area}")
+            .tabCompletion("regenerate","*");
     }
 
     private void executeCommand(CommandContext ctx) {

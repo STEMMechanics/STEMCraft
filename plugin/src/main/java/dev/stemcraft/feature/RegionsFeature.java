@@ -334,8 +334,15 @@ public final class RegionsFeature extends BaseFeature {
     }
 
     private void registerCommand() {
-        command = api.commands().create("region")
+        command = regionCommandBuilder(api)
+            .executor((unused, cmd, ctx) -> execute(ctx))
+            .register(STEMCraft.getPlugin());
+    }
+
+    static dev.stemcraft.api.command.CommandBuilder regionCommandBuilder(dev.stemcraft.api.STEMCraftAPI api) {
+        return api.commands().create("region")
             .aliases("rg")
+            .ignoreArg(1) // Preserve area:id:... and area:type:... targets.
             .description("Create SCRegion protections and set region or area flags.")
             .usage("/region <create|update|remove|list|info [target]|flag|flags|priority|select>")
             .tabCompletion("create", "")
@@ -351,9 +358,7 @@ public final class RegionsFeature extends BaseFeature {
             .tabCompletion("priority", "{managed-region}")
             .tabCompletion("select", "{managed-region}")
             .tabCompletion("gamemode", "{managed-region-target}", "{managed-region-flag-value}")
-            .tabCompletion("weather", "{managed-region-target}", "{managed-region-flag-value}")
-            .executor((unused, cmd, ctx) -> execute(ctx))
-            .register(STEMCraft.getPlugin());
+            .tabCompletion("weather", "{managed-region-target}", "{managed-region-flag-value}");
     }
 
     private void execute(CommandContext ctx) {
@@ -457,7 +462,6 @@ public final class RegionsFeature extends BaseFeature {
             ctx.returnError("No region or area found for that target.");
             return;
         }
-        String id = target.isManualRegion() ? target.region.id : target.isSpecificArea() ? target.areaId : "type:" + target.areaType;
         String world = target.isManualRegion() ? target.region.worldName : areaWorld(target.areaId);
         String geometry = target.isManualRegion() ? bounds(target.region.geometry) : areaBounds(target.areaId);
         Map<String, String> flags = readTargetFlags(target);
@@ -465,20 +469,21 @@ public final class RegionsFeature extends BaseFeature {
             ? "Area: " + target.label + " [" + areaIdentifierLabel(target.areaId) + "]"
             : "Region: " + target.label;
         ChatMenuUtil.render(ctx.getSender(), Component.text(title, NamedTextColor.AQUA),
-            "region info " + id, 1, 5, (start, count, interactive) -> {
+            "region info " + targetLabelForCommand(target), 1, 5, (start, count, interactive) -> {
                 List<Component> lines = new ArrayList<>();
                 lines.add(Component.text("World: " + (world == null ? "all worlds" : world), NamedTextColor.GRAY));
                 if (geometry != null) lines.add(Component.text("Bounds: " + geometry, NamedTextColor.GRAY));
                 lines.add(Component.text("Priority: " + (target.isManualRegion() ? target.region.priority : "area default"), NamedTextColor.GRAY));
                 lines.add(Component.text("Flags: " + formatFlags(flags), NamedTextColor.GRAY));
                 if (interactive && canManage(ctx.getSender(), target)) {
-                    String token = target.isManualRegion() ? target.region.id : target.isSpecificArea() ? "area:id:" + target.areaId : "area:type:" + target.areaType;
+                    String token = targetLabelForCommand(target);
                     Component actions = Component.text("Actions: ", NamedTextColor.GRAY)
                         .append(link("[Set flag]", ClickEvent.suggestCommand("/region flag " + token + " "), "Choose a flag and value"));
                     if (target.isManualRegion()) {
                         actions = actions.append(Component.text(" "))
                             .append(link("[Update bounds]", ClickEvent.suggestCommand("/region update " + target.region.id), "Select new bounds in WorldEdit first"));
-                    } else if (target.isSpecificArea()) {
+                    } else if (target.isSpecificArea() && dev.stemcraft.permission.PlayerCommandAccess.namedRegion(
+                        ctx.getSender(), List.of("rename"))) {
                         actions = actions.append(Component.text(" "))
                             .append(link("[Rename]", ClickEvent.suggestCommand("/area rename " + target.areaId + " "), "Enter a new display name"));
                     }
