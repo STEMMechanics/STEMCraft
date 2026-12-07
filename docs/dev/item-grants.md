@@ -62,6 +62,11 @@ item-grants:
 
 ## In-game editing
 
+In game, `/itemgrants list` opens a clickable list and `/itemgrants info <id>`
+opens the grant details. Links can open, enable, disable, or prefill edits.
+Use Tab to discover actions, grant IDs and values. The same commands work in
+the server console without the clickable menus.
+
 These commands require `stemcraft.command.itemgrants` (operator by default).
 Edits save to YAML and take effect without a restart. After hand-editing YAML, use
 the normal STEMCraft config reload.

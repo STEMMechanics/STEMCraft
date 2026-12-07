@@ -688,7 +688,7 @@ public class CommandImpl extends HasMessagesImpl implements Command, TabComplete
             completed.add(candidate);
             return !canAccess(sender, completed);
         });
-        return tabCompletionResults;
+        return tabCompletionResults.stream().distinct().toList();
     }
 
 }

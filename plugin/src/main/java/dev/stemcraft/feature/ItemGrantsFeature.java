@@ -55,6 +55,7 @@ public final class ItemGrantsFeature extends BaseFeature {
     @Override public void onEnable() {
         readGrants();
         var editor = new ItemGrantsCommand(this);
+        registerCommandCompletions();
         command = commandBuilder(editor)
             .register(STEMCraft.getPlugin());
         api.events().register(PlayerJoinEvent.class,
@@ -65,14 +66,69 @@ public final class ItemGrantsFeature extends BaseFeature {
             event -> queue(event.getPlayer(), event.getRespawnLocation().getWorld(), Trigger.RESPAWN), EventPriority.MONITOR, true);
     }
 
+    void registerCommandCompletions() {
+        api.tabComplete().register("item-grant", (player, args, current) ->
+            ItemGrantsCommand.grantIds(settings().getSection("grants", false)));
+        api.tabComplete().register("item-grant-number", (player, args, current) -> {
+            ConfigSection rules = settings().getSection("grants", false);
+            if (rules == null || args.length == 0 || !args[0].matches("[a-z0-9_-]{1,48}")) return List.of();
+            ConfigSection rule = rules.getSection(args[0], false);
+            return rule == null ? List.of() : java.util.stream.IntStream.rangeClosed(1, rule.getList("items").size())
+                .mapToObj(Integer::toString).toList();
+        });
+        api.tabComplete().register("item-grant-world", (player, args, current) -> {
+            var worlds = new ArrayList<>(api.tabComplete().getCompletionList("world", player, args, current));
+            worlds.add("*");
+            worlds.add("survival*");
+            return worlds.stream().distinct().sorted().toList();
+        });
+        api.tabComplete().register("item-grant-quantity", (player, args, current) -> List.of("1", "4", "16", "64", "0-3"));
+        api.tabComplete().register("item-grant-trigger", (player, args, current) ->
+            List.of("login", "world-entry", "respawn").stream()
+                .filter(trigger -> !java.util.Arrays.asList(args).contains(trigger)).toList());
+        api.tabComplete().register("item-grant-date", (player, args, current) -> List.of(today().toString()));
+    }
+
     CommandBuilder commandBuilder(ItemGrantsCommand editor) {
-        return api.commands().create("itemgrants")
+        var builder = api.commands().create("itemgrants")
             .description("Manage configurable player item grants")
             .usage("/itemgrants help")
             .permission("stemcraft.command.itemgrants")
-            .tabCompletion("list", "info", "create", "delete", "set", "unset", "add-item", "set-item",
-                "remove-item", "enable", "disable", "global", "preview", "reset", "help")
+            // These are positional even when they contain ':' (custom items and regex worlds).
+            .ignoreArg(1).ignoreArg(2).ignoreArg(3).ignoreArg(4)
             .executor((unused, registered, context) -> editor.execute(context));
+        for (String action : List.of("list", "help")) builder.tabCompletion(action);
+        for (String action : List.of("info", "enable", "disable")) builder.tabCompletion(action, "{item-grant}");
+        builder.tabCompletion("delete", "{item-grant}", "confirm");
+        builder.tabCompletion("create", "", "{item-grant-world}");
+        builder.tabCompletion("create", "", "", "{item}");
+        builder.tabCompletion("create", "", "", "", "{item-grant-quantity}");
+        builder.tabCompletion("add-item", "{item-grant}", "{item}");
+        builder.tabCompletion("add-item", "{item-grant}", "", "{item-grant-quantity}");
+        builder.tabCompletion("set-item", "{item-grant}", "{item-grant-number:$1}", "{item}");
+        builder.tabCompletion("set-item", "{item-grant}", "{item-grant-number:$1}", "", "{item-grant-quantity}");
+        builder.tabCompletion("remove-item", "{item-grant}", "{item-grant-number:$1}");
+        builder.tabCompletion("preview", "{item-grant}", "{player}");
+        builder.tabCompletion("reset", "{item-grant}", "{player}");
+        builder.tabCompletion("preview", "{item-grant}", "", "{item-grant-trigger}");
+        builder.tabCompletion("set", "{item-grant}", "triggers", "{item-grant-trigger}");
+        builder.tabCompletion("set", "{item-grant}", "triggers", "", "{item-grant-trigger:$3}");
+        builder.tabCompletion("set", "{item-grant}", "triggers", "", "", "{item-grant-trigger:$3:$4}");
+        for (String value : List.of("on", "off", "true", "false")) builder.tabCompletion("global", value);
+        for (String value : List.of("true", "false")) {
+            builder.tabCompletion("set", "{item-grant}", "if-missing", value);
+            builder.tabCompletion("set", "{item-grant}", "enabled", value);
+        }
+        for (String value : List.of("once", "daily", "every")) builder.tabCompletion("set", "{item-grant}", "frequency", value);
+        for (String value : List.of("random", "all")) builder.tabCompletion("set", "{item-grant}", "selection", value);
+        for (String field : List.of("starts", "ends")) {
+            builder.tabCompletion("set", "{item-grant}", field, "{item-grant-date}");
+            builder.tabCompletion("unset", "{item-grant}", field);
+        }
+        builder.tabCompletion("set", "{item-grant}", "worlds", "{item-grant-world}");
+        builder.tabCompletion("set", "{item-grant}", "worlds", "", "{item-grant-world}");
+        builder.tabCompletion("set", "{item-grant}", "worlds", "", "", "{item-grant-world}");
+        return builder;
     }
 
     @Override public void onReload() {

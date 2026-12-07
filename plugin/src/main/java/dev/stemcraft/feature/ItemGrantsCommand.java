@@ -2,6 +2,11 @@ package dev.stemcraft.feature;
 
 import dev.stemcraft.api.command.CommandContext;
 import dev.stemcraft.api.config.ConfigSection;
+import dev.stemcraft.api.util.chatmenu.ChatMenuUtil;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
+import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.persistence.PersistentDataType;
 
@@ -20,7 +25,7 @@ final class ItemGrantsCommand {
         try {
             switch (arg(args, 0, "help")) {
                 case "help" -> help(context);
-                case "list" -> list(context);
+                case "list" -> list(context, args);
                 case "global" -> {
                     feature.settings().set("enabled", bool(required(args, 1, "on|off")));
                     save(context, "Updated the item grants master switch.");
@@ -56,7 +61,7 @@ final class ItemGrantsCommand {
         }
         if (section == null) throw new IllegalArgumentException("Unknown grant: " + id);
         switch (action) {
-            case "info" -> info(context, id, section);
+            case "info" -> info(context, id, section, args);
             case "preview", "reset" -> playerAction(context, args, id, section, action.equals("reset"));
             case "enable", "disable" -> change(context, id, section, "enabled", action.equals("enable"));
             case "delete" -> {
@@ -121,32 +126,114 @@ final class ItemGrantsCommand {
         context.success(message);
     }
 
-    private void list(CommandContext context) {
+    private void list(CommandContext context, List<String> args) {
         ConfigSection root = feature.settings();
+        boolean enabled = root.getBoolean("enabled", true);
         ConfigSection grants = root.getSection("grants", false);
-        context.info("Item grants are " + (root.getBoolean("enabled", true) ? "on" : "off") + ".");
-        if (grants == null || grants.getKeys().isEmpty()) {
-            context.info("No item grants configured.");
+        var ids = grantIds(grants);
+        if (!context.isPlayer()) {
+            context.info("Item grants are " + (enabled ? "on" : "off") + ".");
+            if (ids.isEmpty()) context.info("No item grants configured.");
+            ids.forEach(id -> context.info(id + state(grants.getSection(id, false))));
             return;
         }
-        for (String id : grants.getKeys()) {
+        var lines = new ArrayList<Component>();
+        lines.add(Component.text("Grants are " + (enabled ? "on " : "off "))
+            .append(action(enabled ? "Turn off" : "Turn on", "global " + (enabled ? "off" : "on"), false))
+            .appendSpace().append(action("Create", "create ", true))
+            .appendSpace().append(action("Help", "help", false)));
+        if (ids.isEmpty()) lines.add(Component.text("No item grants configured.", NamedTextColor.GRAY));
+        for (String id : ids) {
             ConfigSection grant = grants.getSection(id, false);
-            if (grant != null) context.info(id + (grant.getBoolean("enabled", true) ? " [enabled]" : " [disabled]"));
+            lines.add(Component.text(id + state(grant)).appendSpace().append(action("View", "info " + id, false)));
         }
+        render(context, args, 1, "Item grants", "list", lines);
     }
 
-    private void info(CommandContext context, String id, ConfigSection section) {
-        var grant = ItemGrantsFeature.readGrant(id, section);
-        context.info(id + " [" + (section.getBoolean("enabled", true) ? "enabled" : "disabled") + "]");
-        context.info("Worlds: " + section.getStringList("worlds") + " | Triggers: " + grant.triggers());
-        context.info("Frequency: " + grant.frequency() + " | Selection: " + grant.selection()
-            + " | If missing: " + grant.ifMissing());
-        context.info("Dates: " + (grant.starts() == null ? "open" : grant.starts()) + " to "
-            + (grant.ends() == null ? "open" : grant.ends()) + " (" + java.time.ZoneId.systemDefault() + ")");
+    static List<String> grantIds(ConfigSection grants) {
+        return grants == null ? List.of() : grants.getKeys().stream()
+            .filter(id -> id.matches("[a-z0-9_-]{1,48}") && grants.getSection(id, false) != null)
+            .sorted().toList();
+    }
+
+    private static String state(ConfigSection grant) {
+        return grant.getBoolean("enabled", true) ? " [enabled]" : " [disabled]";
+    }
+
+    private static Component action(String label, String command, boolean suggest) {
+        String fullCommand = "/itemgrants " + command;
+        return Component.text("[" + label + "]", NamedTextColor.AQUA)
+            .clickEvent(suggest ? ClickEvent.suggestCommand(fullCommand) : ClickEvent.runCommand(fullCommand))
+            .hoverEvent(HoverEvent.showText(Component.text(fullCommand.stripTrailing())));
+    }
+
+    private static void render(CommandContext context, List<String> args, int pageArg, String title, String command,
+                               List<Component> lines) {
+        int page = ChatMenuUtil.getPageFromArgs(args, pageArg, 1);
+        ChatMenuUtil.render(context.getSender(), title, "itemgrants " + command, page, lines.size(),
+            (start, count, interactive) -> lines.subList(start, start + count), "Nothing to show.");
+    }
+
+    private void info(CommandContext context, String id, ConfigSection section, List<String> args) {
+        boolean player = context.isPlayer();
+        var lines = new ArrayList<Component>();
+        if (player) {
+            boolean enabled = section.getBoolean("enabled", true);
+            lines.add(Component.text(id + state(section)).appendSpace()
+                .append(action(enabled ? "Disable" : "Enable", (enabled ? "disable " : "enable ") + id, false))
+                .appendSpace().append(action("Back", "list", false)));
+        } else {
+            context.info(id + state(section));
+        }
+        ItemGrantsFeature.Grant grant;
+        try {
+            grant = ItemGrantsFeature.readGrant(id, section);
+        } catch (IllegalArgumentException | DateTimeException exception) {
+            if (!player) throw exception;
+            lines.add(Component.text("Invalid grant: " + exception.getMessage(), NamedTextColor.RED));
+            render(context, args, 2, "Grant details", "info " + id, lines);
+            return;
+        }
+        detail(context, player, lines, "Worlds: " + section.getStringList("worlds") + " | Triggers: " + grant.triggers(),
+            action("Worlds", "set " + id + " worlds ", true), action("Triggers", "set " + id + " triggers ", true));
+        detail(context, player, lines, "Frequency: " + grant.frequency() + " | Selection: " + grant.selection()
+            + " | If missing: " + grant.ifMissing(), action("Frequency", "set " + id + " frequency ", true),
+            action("Selection", "set " + id + " selection ", true), action("If missing", "set " + id + " if-missing ", true));
+        detail(context, player, lines, "Dates: " + (grant.starts() == null ? "open" : grant.starts()) + " to "
+            + (grant.ends() == null ? "open" : grant.ends()) + " (" + java.time.ZoneId.systemDefault() + ")",
+            action("Start", "set " + id + " starts ", true), action("End", "set " + id + " ends ", true),
+            action("Clear date", "unset " + id + " ", true));
+        if (player) {
+            lines.add(action("Add item", "add-item " + id + " ", true)
+                .appendSpace().append(action("Preview", "preview " + id + " ", true))
+                .appendSpace().append(action("Reset receipt", "reset " + id + " ", true))
+                .appendSpace().append(action("Delete", "delete " + id + " ", true)));
+        }
         for (int i = 0; i < grant.items().size(); i++) {
             var reward = grant.items().get(i);
-            context.info((i + 1) + ". " + reward.id() + " × " + reward.config().get("quantity"));
+            int number = i + 1;
+            if (player) {
+                var line = Component.text(number + ". " + reward.id() + " × " + reward.config().get("quantity"))
+                    .appendSpace().append(action("Edit", "set-item " + id + " " + number + " ", true));
+                if (grant.items().size() > 1) line = line.appendSpace()
+                    .append(action("Remove", "remove-item " + id + " " + number, true));
+                lines.add(line);
+            } else {
+                context.info(number + ". " + reward.id() + " × " + reward.config().get("quantity"));
+            }
         }
+        if (player) render(context, args, 2, "Grant details", "info " + id, lines);
+    }
+
+    private static void detail(CommandContext context, boolean player, List<Component> lines, String message,
+                               Component... actions) {
+        if (!player) {
+            context.info(message);
+            return;
+        }
+        var row = Component.text(message).append(Component.newline());
+        for (Component action : actions) row = row.append(action).appendSpace();
+        lines.add(row);
     }
 
     private void playerAction(CommandContext context, List<String> args, String id, ConfigSection section, boolean reset) {
@@ -174,12 +261,13 @@ final class ItemGrantsCommand {
     }
 
     private static void help(CommandContext context) {
-        context.info("/itemgrants list | info <id> | global <on|off>");
+        context.info("/itemgrants list [page] | info <id> [page] | global <on|off>");
         context.info("/itemgrants create <id> <world> <item> [quantity] | delete <id> confirm");
         context.info("/itemgrants enable <id> | disable <id> | unset <id> <starts|ends>");
         context.info("/itemgrants set <id> <worlds|triggers|frequency|selection|if-missing|enabled|starts|ends> <value...>");
         context.info("/itemgrants add-item <id> <item> [quantity] | set-item <id> <number> <item> [quantity]");
         context.info("/itemgrants remove-item <id> <number> | preview <id> <player> [trigger] | reset <id> <player>");
+        if (context.isPlayer()) context.getSender().sendMessage(action("Open grants", "list", false));
     }
 
     private static String arg(List<String> args, int index, String fallback) {
