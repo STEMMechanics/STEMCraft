@@ -1,0 +1,293 @@
+package dev.stemcraft.feature;
+
+import dev.stemcraft.api.STEMCraftAPI;
+import dev.stemcraft.api.config.ConfigSection;
+import dev.stemcraft.api.service.item.ItemService;
+import dev.stemcraft.api.service.config.ConfigService;
+import dev.stemcraft.api.service.task.TaskService;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.mockito.ArgumentCaptor;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import dev.stemcraft.api.internal.InstanceHolder;
+import dev.stemcraft.api.service.message.MessageService;
+import dev.stemcraft.config.ConfigFileImpl;
+import dev.stemcraft.service.command.CommandBuilderImpl;
+import dev.stemcraft.service.command.CommandImpl;
+import org.junit.jupiter.api.io.TempDir;
+import java.nio.file.Path;
+import java.nio.file.Files;
+import java.util.Map;
+import org.bukkit.Material;
+import org.bukkit.inventory.ItemStack;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockbukkit.mockbukkit.MockBukkit;
+import org.mockbukkit.mockbukkit.entity.PlayerMock;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.Arrays;
+import java.util.List;
+
+import static dev.stemcraft.feature.ItemGrantsFeature.Trigger.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class ItemGrantsFeatureTest {
+    private STEMCraftAPI api;
+    private PlayerMock player;
+
+    @BeforeEach void setup() {
+        var server = MockBukkit.mock();
+        server.addSimpleWorld("survival");
+        player = server.addPlayer();
+        api = mock(STEMCraftAPI.class);
+        when(api.items()).thenReturn(mock(ItemService.class));
+    }
+
+    @AfterEach void cleanup() { MockBukkit.unmock(); }
+
+    @Test void onceCoversBothEntryPathsAcrossFeatureReloads() {
+        var grant = grant("rollout", "once", List.of("login", "world-entry"), List.of("BREAD"), false, "", "");
+        at("2027-01-01T00:00:00Z").deliver(player, "hub", LOGIN, grant);
+        assertEquals(0, count());
+        at("2027-01-01T00:00:00Z").deliver(player, "survival", WORLD_ENTRY, grant);
+        assertEquals(1, count());
+        player.getInventory().clear();
+        at("2027-01-02T00:00:00Z").deliver(player, "survival", LOGIN, grant);
+        assertEquals(0, count());
+    }
+
+    @Test void choosesOneRewardPerLocalDayOnlyWithinInclusiveWindow() {
+        var grant = grant("january", "daily", List.of("login"), List.of("BREAD", "GOLDEN_CARROT"), false,
+            "2027-01-01", "2027-01-31");
+        at("2026-12-31T13:59:59Z").deliver(player, "survival", LOGIN, grant);
+        assertEquals(0, count());
+        at("2026-12-31T14:00:00Z").deliver(player, "survival", LOGIN, grant);
+        assertEquals(1, count());
+        assertTrue(player.getInventory().contains(Material.BREAD)
+            || player.getInventory().contains(Material.GOLDEN_CARROT));
+        at("2027-01-01T13:59:59Z").deliver(player, "survival", LOGIN, grant);
+        assertEquals(1, count());
+        at("2027-01-01T14:00:00Z").deliver(player, "survival", LOGIN, grant);
+        assertEquals(2, count());
+        at("2027-01-31T13:59:59Z").deliver(player, "survival", LOGIN, grant);
+        assertEquals(3, count());
+        at("2027-01-31T14:00:00Z").deliver(player, "survival", LOGIN, grant);
+        assertEquals(3, count());
+    }
+
+    @Test void fullInventorySkipsTheRolloutWithoutRetrying() {
+        var grant = grant("rollout", "once", List.of(), List.of("BREAD"), true, "", "");
+        var storage = player.getInventory().getStorageContents();
+        Arrays.setAll(storage, ignored -> new ItemStack(Material.COBBLESTONE, 64));
+        player.getInventory().setStorageContents(storage);
+        at("2027-01-01T00:00:00Z").deliver(player, "survival", LOGIN, grant);
+        assertFalse(player.getInventory().contains(Material.BREAD));
+        player.getInventory().clear();
+        at("2027-01-02T00:00:00Z").deliver(player, "survival", WORLD_ENTRY, grant);
+        assertEquals(0, count());
+    }
+
+    @Test void independentRespawnGrantDoesNotDuplicateAnItemAlreadyCarried() {
+        var grant = grant("respawn", "every", List.of("respawn"), List.of("BREAD"), true, "", "");
+        var feature = at("2027-01-01T00:00:00Z");
+        feature.deliver(player, "survival", LOGIN, grant);
+        assertEquals(0, count());
+        feature.deliver(player, "survival", RESPAWN, grant);
+        feature.deliver(player, "survival", RESPAWN, grant);
+        assertEquals(1, count());
+        player.getInventory().clear();
+        feature.deliver(player, "survival", RESPAWN, grant);
+        assertEquals(1, count());
+    }
+
+    @Test void rejectsInvertedDateRangesAndUnsafeIds() {
+        assertThrows(IllegalArgumentException.class, () ->
+            grant("invalid", "daily", List.of("login"), List.of("BREAD"), false, "2027-01-02", "2027-01-01"));
+        assertThrows(IllegalArgumentException.class, () ->
+            grant("invalid.id", "once", List.of(), List.of("BREAD"), false, "", ""));
+    }
+
+    @Test void globAndRegexAreDistinctAndMatchFullWorldNames() {
+        ConfigSection config = config("once", List.of("login"), List.of("BREAD"), false, "", "");
+        when(config.getStringList("worlds")).thenReturn(List.of("survival*", "regex:extra_[0-9]+"));
+        var grant = ItemGrantsFeature.readGrant("worlds", config);
+        var date = java.time.LocalDate.of(2027, 1, 1);
+        for (String world : List.of("survival", "survival_the_end", "extra_123")) {
+            assertTrue(grant.applies(world, LOGIN, date), world);
+        }
+        for (String world : List.of("hub", "not_survival", "extra_bad")) {
+            assertFalse(grant.applies(world, LOGIN, date), world);
+        }
+    }
+
+    @Test void allRewardsHonourQuantityAndSkipZeroRolls() {
+        ConfigSection config = config("every", List.of("login"), List.of(
+            Map.of("id", "BREAD", "quantity", 4), Map.of("id", "GOLDEN_CARROT", "quantity", "1-3"),
+            Map.of("id", "AMETHYST_SHARD", "quantity", "0-0")), false, "", "");
+        when(config.getString("selection", "random")).thenReturn("all");
+        var grant = ItemGrantsFeature.readGrant("bundle", config);
+        player.getInventory().setItem(0, new ItemStack(Material.BREAD, 63));
+        at("2027-01-01T00:00:00Z").deliver(player, "survival", LOGIN, grant);
+        assertEquals(67, Arrays.stream(player.getInventory().getStorageContents())
+            .filter(item -> item != null && item.getType() == Material.BREAD).mapToInt(ItemStack::getAmount).sum());
+        assertTrue(count() >= 68 && count() <= 70);
+        assertFalse(player.getInventory().contains(Material.AMETHYST_SHARD));
+    }
+
+    @Test void bundleIsNotPartiallyGrantedWhenItCannotFit() {
+        ConfigSection config = config("once", List.of("login"), List.of(
+            Map.of("id", "BREAD", "quantity", 4), Map.of("id", "GOLDEN_CARROT", "quantity", 2)), false, "", "");
+        when(config.getString("selection", "random")).thenReturn("all");
+        var grant = ItemGrantsFeature.readGrant("bundle", config);
+        var storage = player.getInventory().getStorageContents();
+        Arrays.setAll(storage, ignored -> new ItemStack(Material.COBBLESTONE, 64));
+        storage[0] = null;
+        player.getInventory().setStorageContents(storage);
+        at("2027-01-01T00:00:00Z").deliver(player, "survival", LOGIN, grant);
+        assertNull(player.getInventory().getItem(0));
+    }
+
+    @Test void registeredEditorValidatesAndPersistsFullEdits(@TempDir Path temp) throws Exception {
+        var file = temp.resolve("config.yml");
+        Files.writeString(file, "item-grants:\n  enabled: true\n");
+        var yaml = new ConfigFileImpl();
+        assertTrue(yaml.load(file.toFile(), false));
+        var configService = mock(ConfigService.class);
+        when(api.config()).thenReturn(configService);
+        when(configService.load("config.yml")).thenReturn(yaml);
+        when(api.messages()).thenReturn(mock(MessageService.class));
+        InstanceHolder.set(api);
+        try {
+            var feature = at("2027-01-01T00:00:00Z");
+            var commands = mock(dev.stemcraft.api.service.command.CommandService.class);
+            when(api.commands()).thenReturn(commands);
+            when(commands.create("itemgrants")).thenReturn(new CommandBuilderImpl(api, "itemgrants"));
+            var plugin = MockBukkit.createMockPlugin();
+            var registered = ((CommandImpl) feature.commandBuilder(new ItemGrantsCommand(feature))
+                .register(plugin)).getRegisteredBukkitCommand();
+            player.setOp(false);
+            registered.execute(player, "itemgrants", "create test survival* BREAD 4".split(" "));
+            assertFalse(yaml.contains("item-grants.grants.test"));
+            player.addAttachment(plugin, "stemcraft.command.itemgrants", true);
+            registered.execute(player, "itemgrants", "create test survival* BREAD 4".split(" "));
+            registered.execute(player, "itemgrants", "set test selection all".split(" "));
+            registered.execute(player, "itemgrants", "set test worlds survival* regex:extra_[0-9]+".split(" "));
+            registered.execute(player, "itemgrants", "add-item test stemcraft:homebound_charm 0-3".split(" "));
+            registered.execute(player, "itemgrants", "set-item test 1 GOLDEN_CARROT 2".split(" "));
+            registered.execute(player, "itemgrants", "set test starts 2027-01-01".split(" "));
+            registered.execute(player, "itemgrants", "set test ends 2026-12-31".split(" "));
+            registered.execute(player, "itemgrants", "enable test".split(" "));
+            var saved = new ConfigFileImpl();
+            assertTrue(saved.load(file.toFile(), false));
+            var section = saved.getSection("item-grants.grants.test", false);
+            assertTrue(section.getBoolean("enabled", false));
+            var grant = ItemGrantsFeature.readGrant("test", section);
+            assertEquals(List.of(new ItemGrantsFeature.Reward("GOLDEN_CARROT", 2, 2),
+                new ItemGrantsFeature.Reward("stemcraft:homebound_charm", 0, 3)), grant.items());
+            assertEquals(ItemGrantsFeature.Selection.ALL, grant.selection());
+            assertNull(grant.ends());
+            assertTrue(grant.applies("survival_the_end", LOGIN, java.time.LocalDate.of(2027, 1, 1)));
+            registered.execute(player, "itemgrants", "remove-item test 2".split(" "));
+            registered.execute(player, "itemgrants", "unset test starts".split(" "));
+            assertFalse(yaml.contains("item-grants.grants.test.starts"));
+            registered.execute(player, "itemgrants", "delete test".split(" "));
+            assertTrue(yaml.contains("item-grants.grants.test"));
+            registered.execute(player, "itemgrants", "delete test confirm".split(" "));
+            assertFalse(yaml.contains("item-grants.grants.test"));
+        } finally {
+            InstanceHolder.set(null);
+        }
+    }
+
+    @Test void shippedAppleExampleIsExplicitlyOff() throws Exception {
+        try (var reader = new InputStreamReader(getClass().getResourceAsStream("/config.yml"),
+                StandardCharsets.UTF_8)) {
+            var yaml = YamlConfiguration.loadConfiguration(reader);
+            String root = "item-grants.grants.survival-apples.";
+            assertTrue(yaml.contains(root + "enabled"));
+            assertFalse(yaml.getBoolean(root + "enabled", true));
+            assertEquals(List.of("survival*"), yaml.getStringList(root + "worlds"));
+            assertEquals(List.of("login", "world-entry"), yaml.getStringList(root + "triggers"));
+        }
+    }
+
+    @Test void entryWaitsTwoSecondsAndDisabledWinsOverActiveDates(@TempDir Path temp) throws Exception {
+        var path = temp.resolve("config.yml");
+        Files.writeString(path, """
+            item-grants:
+              grants:
+                test-apples:
+                  enabled: false
+                  worlds: ["*"]
+                  triggers: [login, world-entry]
+                  frequency: every
+                  starts: "2027-01-01"
+                  ends: "2027-01-02"
+                  items:
+                    - id: APPLE
+                      quantity: 3
+            """);
+        var config = new ConfigFileImpl();
+        assertTrue(config.load(path.toFile(), false));
+        var configService = mock(ConfigService.class);
+        when(api.config()).thenReturn(configService);
+        when(configService.load("config.yml")).thenReturn(config);
+        var tasks = mock(TaskService.class);
+        when(api.tasks()).thenReturn(tasks);
+        var feature = at("2027-01-01T00:00:00Z");
+        var world = player.getWorld();
+        feature.readGrants();
+        feature.queue(player, world, LOGIN);
+        verifyNoInteractions(tasks);
+
+        config.remove("item-grants.grants.test-apples.enabled");
+        feature.readGrants();
+        feature.queue(player, world, LOGIN);
+        assertEquals(0, count());
+        var delayed = ArgumentCaptor.forClass(Runnable.class);
+        String key = "item-grants:entry:" + player.getUniqueId();
+        verify(tasks).runOnceDelay(eq(key), eq(40L), delayed.capture());
+        delayed.getValue().run();
+        assertEquals(3, count());
+
+        feature.queue(player, world, WORLD_ENTRY);
+        verify(tasks, times(2)).runOnceDelay(eq(key), eq(40L), delayed.capture());
+        config.set("item-grants.grants.test-apples.enabled", false);
+        feature.readGrants();
+        delayed.getValue().run();
+        assertEquals(3, count(), "disabling before the task fires prevents a grant");
+    }
+
+    private int count() {
+        return Arrays.stream(player.getInventory().getStorageContents()).filter(java.util.Objects::nonNull)
+            .mapToInt(ItemStack::getAmount).sum();
+    }
+
+    private ItemGrantsFeature at(String instant) {
+        return new ItemGrantsFeature(api, Clock.fixed(Instant.parse(instant), ZoneId.of("Australia/Brisbane")));
+    }
+
+    private static ItemGrantsFeature.Grant grant(String id, String frequency, List<String> triggers,
+                                                  List<?> items, boolean ifMissing, String starts, String ends) {
+        return ItemGrantsFeature.readGrant(id, config(frequency, triggers, items, ifMissing, starts, ends));
+    }
+
+    private static ConfigSection config(String frequency, List<String> triggers, List<?> items, boolean ifMissing,
+                                        String starts, String ends) {
+        ConfigSection config = mock(ConfigSection.class);
+        when(config.getString("frequency", "once")).thenReturn(frequency);
+        when(config.getStringList("triggers")).thenReturn(triggers);
+        when(config.getStringList("worlds")).thenReturn(List.of("survival"));
+        doReturn(items).when(config).getList("items");
+        when(config.getString("selection", "random")).thenReturn("random");
+        when(config.get("starts")).thenReturn(starts);
+        when(config.get("ends")).thenReturn(ends);
+        when(config.getBoolean("if-missing", false)).thenReturn(ifMissing);
+        return config;
+    }
+}

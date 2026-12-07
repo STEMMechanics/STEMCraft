@@ -1,0 +1,38 @@
+pack:
+  enabled: true
+  namespace: stemcraft_homebound
+  description: "STEMCraft Homebound Charm"
+
+custom-items:
+  homebound-charm:
+    material: AMETHYST_SHARD
+    name: "<gold>Homebound Charm"
+    lore:
+      - "<gray>Right-click to return to your bed."
+    texture: item/homebound_charm
+    max-stack-size: 1
+    death-drop: false
+    item-use:
+      worlds: ["survival*"]
+      warm-up-seconds: 3
+      cooldown-seconds: 60
+      cancel-on: [move, damage]
+    scriptblocks:
+      - event: item-use
+        do:
+          - if: {has-respawn-point: {player: event.player}}
+            then:
+              - teleport:
+                  player: event.player
+                  to: {respawn-point: {player: event.player}}
+            else:
+              - tell:
+                  player: event.player
+                  type: error
+                  message: "Set a bed with room beside it in this world first."
+
+recipes:
+  shapeless:
+    homebound_charm:
+      ingredients: [OAK_PLANKS, RED_WOOL, COPPER_INGOT]
+      result: "stemcraft:homebound_charm"

@@ -1655,3 +1655,32 @@ held-light:
 survival-advancements:
   # Only Survival mode can earn new advancement criteria. Minigames deny them independently.
   enabled: true
+
+# Server-side item grants. No rewards are enabled by default.
+item-grants:
+  enabled: true
+  grants:
+    survival-apples:
+      # Example only. Turn on to give three apples after joining a Survival world.
+      # Login and world-entry grants wait 40 ticks for the world manager.
+      enabled: false
+      worlds: ["survival*"]
+      triggers: [login, world-entry]
+      frequency: every
+      items:
+        - id: APPLE
+          quantity: 3
+    homebound-rollout:
+      enabled: false
+      worlds: ["survival*"]
+      triggers: [login, world-entry]
+      frequency: once
+      if-missing: true
+      items: ["stemcraft:homebound_charm"]
+    homebound-respawn:
+      enabled: false
+      worlds: ["survival*"]
+      triggers: [respawn]
+      frequency: every
+      if-missing: true
+      items: ["stemcraft:homebound_charm"]
