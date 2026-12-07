@@ -22,7 +22,7 @@ manage your preferred grouping in LuckPerms.
 | `stemcraft.command.coordbar` | Toggle your coordinate boss bar |
 | `stemcraft.minigame.skyblock.reset` | Reset your own island, with confirmation |
 | `stemcraft.mailbox.send` | Send mail without queue administration |
-| `stemcraft.namedregion.read` | Info, list, find and nearby named regions |
+| `stemcraft.namedregion.read` | Info, list, find and nearby automatically named areas |
 | `stemcraft.noticeboard.read` | List notices and your own posts |
 | `stemcraft.noticeboard.post` | Post a notice; edit/remove your own posts |
 | *(none)* | `/glyph`, `/workshops`, `/workshops list`, `/workshops info` and `/workshops help` are public |
@@ -72,7 +72,8 @@ authorize deleting another island. An administrator must confirm resets too.
 | Player access | Additional privileged access |
 | --- | --- |
 | `stemcraft.mailbox.send` | `stemcraft.mailbox.admin` for queue management and `/mail` item drafts |
-| `stemcraft.namedregion.read` | `stemcraft.namedregion.teleport` for travel; `stemcraft.namedregion.admin` for all management |
+| `stemcraft.namedregion.read` | `stemcraft.namedregion.teleport` for travel; `stemcraft.namedregion.admin` for all area management |
+| `stemcraft.region.create` | `stemcraft.region.admin` for managing all player regions and area flags |
 | `stemcraft.noticeboard.read` and `.post` | `stemcraft.noticeboard.admin` for other users' posts, arbitrary expiry and board management |
 | `stemcraft.announcements.broadcast` | `stemcraft.announcements.admin` for announcement list, editing, enable/disable, removal and reload |
 | *(none)* | `stemcraft.workshops.admin` for manual workshop management and feed refresh |

@@ -28,7 +28,7 @@ When a region is merged or renamed, its former name is retired for `names.retire
 
 Missing `names.sources`, `names.forms` or `names.additional-sources` sections are restored from the bundled defaults during feature startup. The additional section upgrades existing servers without replacing their custom source, form or explicit pool lists. Additions stay under the live feature section, including legacy `named_regions` and `features.*` paths. Existing additional sections, including empty per-type opt-outs, are retained.
 
-After installing the update, restart to install the missing additions. Saved region names remain unchanged. Run `/namedregion regenerate *` to retry all fallback names with the expanded pools, or `/namedregion regenerate <id>` for one region. A remaining fallback means the available names are still active or retired; `/namedregion retired` lists reservations and `/namedregion release *` makes retired names reusable while keeping active names reserved.
+After installing the update, restart to install the missing additions. Saved region names remain unchanged. Run `/area regenerate *` to retry all fallback names with the expanded pools, or `/area regenerate <id>` for one region. A remaining fallback means the available names are still active or retired; `/area retired` lists reservations and `/area release *` makes retired names reusable while keeping active names reserved.
 
 The capacity tests compare expanded pools against the same configuration without `additional-sources`, and require at least 800 new candidates for every family and the default structural fallback. They also cover assignment after the old Forest/Plains pools are fully reserved, custom forms, per-type opt-outs and persistence of the startup upgrade. See the [printable server checklist](named-region-name-expansion-test-checklist.txt).
 
@@ -52,28 +52,30 @@ If Pl3xMap is installed and `map.enabled` is true, two live layers are registere
 - biome regions are polygons built from the actual discovered cell boundaries
 - discovered structures are icons placed at the centre of their bounding box
 
-The biome colour palette accepts `#RRGGBB` or `#AARRGGBB`. Each region deterministically selects a palette entry; its border uses the same RGB at full opacity. An empty palette falls back to the legacy `stroke-colour` and `fill-colour` settings. Map snapshots are rebuilt only when dirty and no more frequently than `map.update-minutes` (with a minimum Pl3xMap update interval of 60 seconds).
+The biome colour palette accepts `#RRGGBB` or `#AARRGGBB`. Each region deterministically selects a palette entry; its border uses the same RGB at full opacity. An empty palette falls back to the legacy `stroke-colour` and `fill-colour` settings. Ordinary map snapshots are rebuilt only when dirty and no more frequently than `map.update-minutes`. Explicit rename and name-regeneration commands rebuild the affected map snapshot promptly. Pl3xMap polls structure labels at least once per minute; viewport-tile overlays check for a new snapshot every 30 seconds.
 
 The optional backfill scans existing Anvil region-file headers and gradually inspects already generated chunks without generating new terrain. By default it pauses while players are online. `map.backfill-period-ticks`, `map.backfill-max-in-flight`, and `map.backfill-only-when-empty` control the load it creates.
 
 ## Administration
 
-The command root is `/namedregion` and requires `stemcraft.command.namedregion`.
+The command root is `/area`, with `/namedregion` retained as a compatibility alias. It requires `stemcraft.command.namedregion` (or the specific read, teleport, and admin permissions below).
 
 | Command | Purpose |
 | --- | --- |
-| `/namedregion info` | Describe the area containing the player |
-| `/namedregion list` | List active areas, up to 50 entries |
-| `/namedregion find <name>` | Search active and retired names |
-| `/namedregion nearby` | List the ten nearest areas in the player's world |
-| `/namedregion teleport <id>` | Teleport to the centre of an area |
-| `/namedregion rename <id> [name]` | Assign and lock a custom name, or choose a new generated name when omitted |
-| `/namedregion retired [type]` | Show currently quarantined names, optionally filtered by family |
-| `/namedregion fallbacks [type]` | Find areas using generated fallback names |
-| `/namedregion release <name|*>` | Make one or all retired names immediately available |
-| `/namedregion regenerate <id|*>` | Regenerate one name, or start a batched job to replace every fallback name for which a pooled name is available |
+| `/area info [id|~]` | Describe an area by ID or the area containing the player |
+| `/area list` | List active areas, up to 50 entries |
+| `/area find <name>` | Search active and retired names |
+| `/area nearby` | List the ten nearest areas in the player's world |
+| `/area teleport <id>` | Teleport to the centre of an area |
+| `/area rename <id|~> [name]` | Assign and lock a custom name, or choose a new generated name when omitted; `~` targets the named region containing you |
+| `/area retired [type]` | Show currently quarantined names, optionally filtered by family |
+| `/area fallbacks [type]` | Find areas using generated fallback names |
+| `/area release <name|*>` | Make one or all retired names immediately available |
+| `/area regenerate <id|*>` | Regenerate one name, or start a batched job to replace every fallback name for which a pooled name is available |
 
-Use the stable ID printed by `info`, `list`, `find`, or `nearby` for commands that take `<id>`. Renaming always locks the area. Regenerating preserves its current lock state.
+Use the UUID component or unique current-name slug printed by `info`, `list`, `find`, or `nearby` for commands that take `<id>`. For example, `area:<uuid>` or `area:elven-forest` targets an automatic area in `/region flag`, while `/area rename <uuid|slug>` accepts either ID directly. UUID-backed IDs remain canonical in storage for existing map and biome-cell references; slugs are additional lookup keys. Renaming updates the slug. Renaming always locks the area. Regenerating preserves its current lock state.
+
+`/area info` opens a chat menu with region details and clickable rename, generated-name, and teleport actions when your permissions allow them.
 
 Bulk regeneration processes a small number of regions per server tick to avoid blocking the watchdog. It reports progress every 250 regions, including the number processed, successfully regenerated, and still using fallbacks. Only one bulk regeneration job can run at a time.
 
@@ -106,4 +108,4 @@ Both thresholds must be met. The startup check checkpoints the WAL, runs `VACUUM
 
 The feature is discovered through `BaseFeature`. Disabling it unregisters its coordinate-bar amendment and Pl3xMap layers, cancels backfill, and clears its runtime indexes; persisted area and history data remain available for the next enable.
 
-To make all retired names immediately reusable, run `/namedregion release *`. This clears the retirement cooldown while retaining name history; active names remain reserved. After updating the plugin, run `/namedregion regenerate *` to replace existing fallback names using the current pools. This applies to all region types and does not restore old names to their former regions.
+To make all retired names immediately reusable, run `/area release *`. This clears the retirement cooldown while retaining name history; active names remain reserved. After updating the plugin, run `/area regenerate *` to replace existing fallback names using the current pools. This applies to all region types and does not restore old names to their former regions.

@@ -750,7 +750,7 @@ public class CommandContextImpl implements CommandContext {
             String message = error;
 
             if(message == null || message.isEmpty()) {
-                message = "COMMAND_COMMAND_PLAYER_ONLY";
+                message = "COMMAND_PLAYER_ONLY";
             }
 
             throw new CommandException(message);

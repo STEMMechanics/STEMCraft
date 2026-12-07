@@ -174,7 +174,7 @@ class CommandContextImplTest {
 
         CommandContextImpl consoleCtx = new CommandContextImpl(command, server.getConsoleSender(), "root", List.of());
         CommandException consoleOnly = assertThrows(CommandException.class, () -> consoleCtx.checkNotConsole(""));
-        assertEquals("COMMAND_COMMAND_PLAYER_ONLY", consoleOnly.getMessage());
+        assertEquals("COMMAND_PLAYER_ONLY", consoleOnly.getMessage());
 
         CommandContextImpl invalidWorld = new CommandContextImpl(command, sender, "root", List.of("missing-world"));
         CommandException invalidWorldEx = assertThrows(CommandException.class, () -> invalidWorld.checkArgIsWorld(0, ""));

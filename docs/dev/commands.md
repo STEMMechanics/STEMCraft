@@ -20,7 +20,8 @@ The list below reflects the active built-in command roots in source.
 | `/world` | `WorldCommand` | World lifecycle, inspection, settings, and join/leave command editing |
 | `/resourcepack` | `ResourcePackCommand` | Pack delivery, pack builds and a clickable download URL |
 | `/glyph` | `GlyphCommand` | Browse and search registered resource-pack glyphs |
-| `/namedregion` | `NamedRegions` | Inspect, find, teleport to, rename, retire, release, and regenerate named areas; see [Named Regions](https://github.com/STEMMechanics/stemcraft/wiki/named-regions) |
+| `/region` (`/rg`) | `RegionsFeature` | Create SCRegion protections from WorldEdit selections; apply protection and context flags to regions or named areas; see [Regions and areas](regions.md) |
+| `/area` (`/namedregion`) | `NamedRegions` | Inspect, find, teleport to, rename, retire, release, and regenerate automatically named biome and structure areas; see [Named Regions](named-regions.md) |
 | `/hologram` | `HologramServiceImpl` | Hologram creation and editing |
 | `/mail` | `Mailboxes` | Compose item and message deliveries (mailbox admin) |
 | `/mailbox` | `Mailboxes` | Send letter-only mail and administer the delivery queue |
