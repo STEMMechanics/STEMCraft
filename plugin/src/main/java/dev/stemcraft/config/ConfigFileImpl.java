@@ -474,6 +474,41 @@ public class ConfigFileImpl extends ConfigSectionImpl implements ConfigFile {
     /** Applies and saves a complete YAML document through the same merge engine. */
     @Override
     public ConfigSaveResult saveYaml(String yaml, String expectedRevision) {
+        return saveYaml(yaml, expectedRevision, ConfigChangeOrigin.INTERNAL, false);
+    }
+
+    @Override
+    public ConfigSaveResult saveValues(Map<String, Object> values, String expectedRevision) {
+        return saveValues(values, expectedRevision, false);
+    }
+
+    @Override public ConfigSaveResult saveValuesStrict(Map<String, Object> values, String expectedRevision) {
+        return saveValues(values, expectedRevision, true);
+    }
+
+    private ConfigSaveResult saveValues(Map<String, Object> values, String expectedRevision, boolean strict) {
+        synchronized (stateLock) {
+            if (config == null || expectedRevision == null || expectedRevision.isBlank())
+                return ConfigSaveResult.failure(diskRevision, "Reload these settings before saving.");
+            if (dirty && !strict)
+                return ConfigSaveResult.conflict(diskRevision, Set.of("<root>"),
+                    "This file has unsaved in-game changes. Save them first, then reload these settings.");
+            Map<String, Object> previous = revisionSnapshots.get(expectedRevision);
+            if (previous == null && Objects.equals(diskRevision, expectedRevision)) previous = baseline;
+            if (previous == null)
+                return ConfigSaveResult.conflict(diskRevision, Set.of("<root>"), "These settings changed elsewhere. Reload before saving.");
+            Map<String, Object> candidate = castMap(ConfigTree.cloneValue(previous));
+            for (Map.Entry<String, Object> edit : values.entrySet()) {
+                String path = edit.getKey();
+                if (path == null || path.isBlank() || !path.equals(ConfigTree.normalize(path)))
+                    return ConfigSaveResult.failure(diskRevision, "A settings path is invalid.");
+                ConfigTree.applyPath(candidate, path, edit.getValue());
+            }
+            return saveYaml(toConfiguration(candidate).saveToString(), expectedRevision, ConfigChangeOrigin.EDITOR, strict);
+        }
+    }
+
+    private ConfigSaveResult saveYaml(String yaml, String expectedRevision, ConfigChangeOrigin source, boolean strict) {
         synchronized (stateLock) {
             synchronized (SAVE_LOCK) {
             if (file == null || config == null) {
@@ -487,6 +522,9 @@ public class ConfigFileImpl extends ConfigSectionImpl implements ConfigFile {
                 return ConfigSaveResult.failure(revisionOf(file),
                     "Could not read the latest configuration before the editor save: " + exception.getMessage());
             }
+            if (strict && !Objects.equals(expectedRevision, disk.revision()))
+                return ConfigSaveResult.conflict(disk.revision(), Set.of("<root>"),
+                    "These settings changed elsewhere. Reload before saving.");
             observedStamp = disk.stamp();
             observedRevision = disk.revision();
 
@@ -511,8 +549,13 @@ public class ConfigFileImpl extends ConfigSectionImpl implements ConfigFile {
             Map<String, Object> before = ConfigTree.snapshot(config);
             Map<String, Object> after = ConfigTree.snapshot(candidate);
             Set<String> localPaths = ConfigTree.reducePaths(ConfigTree.diffPaths(browserBaseline, after));
+            Set<String> pendingPaths = strict && dirty
+                ? ConfigTree.reducePaths(ConfigTree.diffPaths(baseline, before)) : Set.of();
+            if (pendingPaths.stream().anyMatch(pending -> localPaths.stream().anyMatch(edit -> ConfigTree.overlaps(edit, pending))))
+                return ConfigSaveResult.conflict(disk.revision(), Set.of("<root>"),
+                    "These settings have unsaved in-game changes. Save them first, then reload the editor.");
             if (localPaths.isEmpty()) {
-                if (!ConfigTree.equal(before, disk.tree())) {
+                if (!(strict && dirty) && !ConfigTree.equal(before, disk.tree())) {
                     replaceActiveConfiguration(disk.tree());
                     baseline = disk.tree();
                     diskRevision = disk.revision();
@@ -575,17 +618,22 @@ public class ConfigFileImpl extends ConfigSectionImpl implements ConfigFile {
                         "Configuration changed while the editor save was being finalized.");
                 }
 
-                replaceActiveConfiguration(saveTarget);
                 Map<String, Object> savedTree = ConfigTree.snapshot(saveTarget);
+                Map<String, Object> activeAfter = castMap(ConfigTree.cloneValue(savedTree));
+                for (String pending : pendingPaths)
+                    ConfigTree.applyPath(activeAfter, pending, ConfigTree.valueAt(before, pending));
+                replaceActiveConfiguration(activeAfter);
                 baseline = savedTree;
                 diskRevision = writtenRevision;
                 observedRevision = writtenRevision;
                 observedStamp = FileStamp.from(file);
                 rememberRevision(writtenRevision, savedTree);
                 clearDirtyState();
+                dirtyPaths.addAll(pendingPaths);
+                if (!pendingPaths.isEmpty()) recalculateDirtyState(activeAfter);
 
                 ConfigChangeEvent internalEvent = createEvent(before, internalAfter,
-                    ConfigChangeOrigin.INTERNAL, writtenRevision);
+                    source, writtenRevision);
                 if (internalEvent != null) publish(internalEvent);
                 ConfigChangeEvent externalEvent = createEvent(before, externalAfter,
                     ConfigChangeOrigin.EXTERNAL, writtenRevision);

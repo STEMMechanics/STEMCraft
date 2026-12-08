@@ -23,6 +23,7 @@ package dev.stemcraft.service;
 import dev.stemcraft.STEMCraft;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.config.ConfigFile;
+import dev.stemcraft.api.service.config.ConfigDirectoryChange;
 import dev.stemcraft.api.service.config.ConfigChangeEvent;
 import dev.stemcraft.api.service.config.ConfigSaveResult;
 import dev.stemcraft.api.service.config.ConfigService;
@@ -36,6 +37,9 @@ import java.io.IOException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.LinkOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.nio.file.StandardWatchEventKinds;
 import java.nio.file.WatchEvent;
 import java.nio.file.WatchKey;
@@ -64,6 +68,7 @@ public class ConfigServiceImpl extends BaseService implements ConfigService {
     private final CopyOnWriteArrayList<Consumer<ConfigChangeEvent>> globalListeners = new CopyOnWriteArrayList<>();
     private final Map<String, ConfigSubscription> globalBindings = new LinkedHashMap<>();
     private final Set<String> watchedFiles = Collections.synchronizedSet(new LinkedHashSet<>());
+    private final CopyOnWriteArrayList<DirectorySubscription> directorySubscriptions = new CopyOnWriteArrayList<>();
     private final Map<WatchKey, Path> watchDirectories = new LinkedHashMap<>();
     private final Object watcherLock = new Object();
     private WatchService watchService;
@@ -97,6 +102,7 @@ public class ConfigServiceImpl extends BaseService implements ConfigService {
             globalListeners.clear();
             globalBindings.clear();
             watchedFiles.clear();
+            directorySubscriptions.forEach(DirectorySubscription::close);
             watchDirectories.clear();
             if (watchService != null) {
                 try {
@@ -385,6 +391,80 @@ public class ConfigServiceImpl extends BaseService implements ConfigService {
         }
     }
 
+    @Override
+    public ConfigSubscription watchDirectory(@NotNull File directory, @NotNull Consumer<ConfigDirectoryChange> listener) {
+        Path root = (api == null ? new File(".") : api.getDataFolder()).toPath().toAbsolutePath().normalize();
+        Path watched = directory.toPath().toAbsolutePath().normalize();
+        if (!watched.startsWith(root) || watched.equals(root))
+            throw new IllegalArgumentException("Choose a feature-owned folder below the plugin data folder.");
+        try {
+            DirectorySubscription subscription = new DirectorySubscription(root, watched, listener);
+            directorySubscriptions.add(subscription);
+            return subscription;
+        } catch (IOException ex) {
+            log("Could not read configuration folder " + watched, ex);
+            return ConfigSubscription.noop();
+        }
+    }
+
+    private record DirectoryStamp(FileTime time, long size, Object fileKey) {}
+
+    /** Scanned with the shared reconciliation task, so atomic saves and additions work across platforms. */
+    private static Map<Path, DirectoryStamp> snapshotDirectory(Path root, Path folder) throws IOException {
+        for (Path part = folder; !part.equals(root); part = part.getParent()) {
+            if (Files.isSymbolicLink(part)) throw new IOException("Symbolic-link configuration directory");
+        }
+        if (Files.notExists(folder, LinkOption.NOFOLLOW_LINKS)) return Map.of();
+        Map<Path, DirectoryStamp> result = new LinkedHashMap<>();
+        try (var list = Files.list(folder)) {
+            for (Path file : list.toList()) {
+                String name = file.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+                if (name.startsWith(".") || !(name.endsWith(".yml") || name.endsWith(".yaml"))) continue;
+                try {
+                    var attrs = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                    if (attrs.isRegularFile()) result.put(file, new DirectoryStamp(attrs.lastModifiedTime(), attrs.size(), attrs.fileKey()));
+                } catch (java.nio.file.NoSuchFileException ignored) {
+                    // Atomic save or removal between the directory scan and attributes read.
+                }
+            }
+        }
+        return result;
+    }
+
+    private final class DirectorySubscription implements ConfigSubscription {
+        private final Path root;
+        private final Path directory;
+        private final Consumer<ConfigDirectoryChange> listener;
+        private Map<Path, DirectoryStamp> previous;
+        private volatile boolean closed;
+
+        DirectorySubscription(Path root, Path directory, Consumer<ConfigDirectoryChange> listener) throws IOException {
+            this.root = root; this.directory = directory; this.listener = listener;
+            previous = snapshotDirectory(root, directory);
+        }
+
+        void reconcile() {
+            if (closed) return;
+            try {
+                Map<Path, DirectoryStamp> latest = snapshotDirectory(root, directory);
+                Set<Path> added = new LinkedHashSet<>(latest.keySet()); added.removeAll(previous.keySet());
+                Set<Path> removed = new LinkedHashSet<>(previous.keySet()); removed.removeAll(latest.keySet());
+                Set<Path> modified = new LinkedHashSet<>();
+                latest.forEach((path, stamp) -> {
+                    if (previous.containsKey(path) && !previous.get(path).equals(stamp)) modified.add(path);
+                });
+                previous = latest;
+                if (!closed && !(added.isEmpty() && modified.isEmpty() && removed.isEmpty()))
+                    listener.accept(new ConfigDirectoryChange(directory, added, modified, removed));
+            } catch (IOException | RuntimeException ex) {
+                log("Could not reconcile configuration folder " + directory, ex);
+            }
+        }
+
+        @Override public void close() { closed = true; directorySubscriptions.remove(this); }
+        @Override public boolean isClosed() { return closed; }
+    }
+
     private void scheduleReconcile(Path path) {
         dispatchOnMain(() -> {
             ConfigFileImpl file = files.get(key(path.toFile()));
@@ -392,7 +472,7 @@ public class ConfigServiceImpl extends BaseService implements ConfigService {
         });
     }
 
-    private void reconcileWatchedFiles() {
+    void reconcileWatchedFiles() {
         if (!enabled) return;
         Set<String> snapshot;
         synchronized (watcherLock) {
@@ -402,6 +482,7 @@ public class ConfigServiceImpl extends BaseService implements ConfigService {
             ConfigFileImpl file = files.get(watched);
             if (file != null) file.reconcileExternal();
         }
+        directorySubscriptions.forEach(DirectorySubscription::reconcile);
     }
 
     private void dispatchOnMain(Runnable runnable) {

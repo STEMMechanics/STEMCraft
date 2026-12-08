@@ -15,7 +15,7 @@ custom-items:
       attack-damage: 3.0
       attack-speed: 1.6
     enchantments:
-      durability: 2
+      unbreaking: 2
     abilities:
       on-hit:
         - chance: 0.35

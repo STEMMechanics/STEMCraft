@@ -63,6 +63,7 @@ import dev.stemcraft.api.service.condition.ConditionService;
 import dev.stemcraft.api.service.distance.DistanceDifficultyService;
 import dev.stemcraft.api.service.loot.LootService;
 import dev.stemcraft.api.service.ability.ItemAbilityService;
+import dev.stemcraft.api.service.rules.RulesService;
 import dev.stemcraft.api.service.itemeditor.ItemEditorService;
 import dev.stemcraft.api.service.editor.EditorWebService;
 
@@ -279,6 +280,9 @@ public interface STEMCraftAPI {
 
     /** Runtime triggers and actions for configuration-backed item abilities. */
     default ItemAbilityService itemAbilities() { return ItemAbilityService.UNAVAILABLE; }
+
+    /** Declarative rule profiles and their compiled gameplay programs. */
+    default RulesService rules() { return RulesService.UNAVAILABLE; }
 
     /** Per-player item drafts and immediate preview updates. */
     default ItemEditorService itemEditor() { return ItemEditorService.UNAVAILABLE; }

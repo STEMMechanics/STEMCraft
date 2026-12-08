@@ -1,5 +1,7 @@
 package dev.stemcraft.minigame.parkour;
 
+import dev.stemcraft.minigame.MinigameEditorDefinition.Setting;
+import dev.stemcraft.minigame.MinigameEditorDefinition;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.config.ConfigFile;
 import dev.stemcraft.api.config.ConfigSection;
@@ -13,6 +15,7 @@ import dev.stemcraft.api.service.hologram.HologramTypeHandler;
 import dev.stemcraft.api.util.PlayerUtil;
 import dev.stemcraft.api.util.StringUtil;
 import dev.stemcraft.exception.MiniGameInvalidArenaConfigException;
+import dev.stemcraft.minigame.MiniGameConfigSupport;
 import dev.stemcraft.minigame.BaseMiniGame;
 import dev.stemcraft.minigame.MiniGameHudConfigSupport;
 import dev.stemcraft.minigame.TimedRecordLeaderboard;
@@ -68,7 +71,7 @@ public class ParkourMiniGame extends BaseMiniGame {
             .registerPlayerPlaceholder("run-time", (arena, team, player) -> player == null ? "-" : displayRunTime(player))
             .registerPlayerPlaceholder("best-time", (arena, team, player) -> player == null ? "-" : formatMillis(bestTimeMillis(player)));
 
-        configFile = api.config().load("parkour.yml");
+        configFile = MiniGameConfigSupport.loadFile(api, "parkour", true);
         if (configFile == null) {
             api.messages().warn("Parkour config could not be loaded.");
             return;
@@ -535,5 +538,10 @@ public class ParkourMiniGame extends BaseMiniGame {
         }
 
         return center;
+    }
+
+    @Override public MinigameEditorDefinition editorDefinition() {
+        return new MinigameEditorDefinition("parkour", "Parkour", configFile, java.util.List.of(
+            Setting.text("name", "Arena name", "Arena details", 80)), java.util.List.of());
     }
 }

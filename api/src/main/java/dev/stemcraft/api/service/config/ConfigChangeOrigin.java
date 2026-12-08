@@ -15,6 +15,8 @@ public enum ConfigChangeOrigin {
     INTERNAL,
     /** A valid change detected in the configuration file on disk. */
     EXTERNAL,
+    /** An operator edit successfully saved through the checked settings API. */
+    EDITOR,
     /** A change applied by an explicit {@code ConfigFile.reload()} call. */
     RELOAD
 }

@@ -1,5 +1,7 @@
 package dev.stemcraft.minigame.boatrace;
 
+import dev.stemcraft.minigame.MinigameEditorDefinition.Setting;
+import dev.stemcraft.minigame.MinigameEditorDefinition;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.config.ConfigFile;
 import dev.stemcraft.api.config.ConfigSection;
@@ -11,6 +13,7 @@ import dev.stemcraft.api.model.SCRegion;
 import dev.stemcraft.api.service.hologram.HologramTypeHandler;
 import dev.stemcraft.api.util.StringUtil;
 import dev.stemcraft.exception.MiniGameInvalidArenaConfigException;
+import dev.stemcraft.minigame.MiniGameConfigSupport;
 import dev.stemcraft.minigame.BaseMiniGame;
 import dev.stemcraft.minigame.MiniGameHudConfigSupport;
 import dev.stemcraft.minigame.TimedRecordLeaderboard;
@@ -71,7 +74,7 @@ public class BoatRaceMiniGame extends BaseMiniGame {
             .registerPlayerPlaceholder("next-target-short", (arena, team, player) -> player == null ? "-" : nextTargetShortLabel(player))
             .registerPlayerPlaceholder("next-distance", (arena, team, player) -> player == null ? "-" : nextTargetDistance(player));
 
-        configFile = api.config().load("boatrace.yml");
+        configFile = MiniGameConfigSupport.loadFile(api, "boatrace", true);
         if (configFile == null) {
             api.messages().warn("Boat Race config could not be loaded.");
             return;
@@ -659,4 +662,13 @@ public class BoatRaceMiniGame extends BaseMiniGame {
         boolean arenaBest,
         long previousBestMillis
     ) { }
+
+    @Override public MinigameEditorDefinition editorDefinition() {
+        return new MinigameEditorDefinition("boatrace", "Boat Race", configFile, java.util.List.of(
+            Setting.text("name", "Arena name", "Arena details", 80),
+            Setting.integer("min-players", "Minimum players to start", "Arena details", 1, 64),
+            Setting.integer("start-countdown-seconds", "Lobby countdown (seconds)", "Round timing", 1, 60, 30),
+            Setting.integer("ending-seconds", "Results screen (seconds)", "Round timing", 1, 300),
+            Setting.integer("laps", "Laps to win", "Game rules", 1, 100)), MinigameEditorDefinition.rewards(configFile));
+    }
 }

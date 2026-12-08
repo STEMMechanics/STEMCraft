@@ -18,3 +18,12 @@ permissions:
   stemcraft.command.itemgrants:
     description: Manage configurable item grants
     default: op
+  stemcraft.editor.console:
+    description: Open the server console through an authenticated player editor link
+    default: op
+  stemcraft.editor.settings:
+    description: View and edit supported STEMCraft server settings.
+    default: op
+  stemcraft.mob.spawn:
+    description: Spawn a saved custom STEMCraft mob in Minecraft.
+    default: op

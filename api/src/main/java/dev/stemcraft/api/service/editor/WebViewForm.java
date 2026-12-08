@@ -19,7 +19,17 @@ import java.util.Map;
 public record WebViewForm(@NotNull String id, @NotNull List<WebViewField> fields,
                           @NotNull List<WebViewComponent> components, @NotNull List<WebViewButton> actions,
                           int columns, @NotNull String payloadField, boolean submitState,
-                          @NotNull String resultId) implements WebViewComponent {
+                          @NotNull String resultId, List<WebViewComponent> footer, List<WebViewButton> secondaryActions,
+                          boolean changedFieldsOnly) implements WebViewComponent {
+    public WebViewForm(String id, List<WebViewField> fields, List<WebViewComponent> components, List<WebViewButton> actions,
+                       int columns, String payloadField, boolean submitState, String resultId,
+                       List<WebViewComponent> footer, List<WebViewButton> secondaryActions) {
+        this(id, fields, components, actions, columns, payloadField, submitState, resultId, footer, secondaryActions, false);
+    }
+    public WebViewForm(String id, List<WebViewField> fields, List<WebViewComponent> components, List<WebViewButton> actions,
+                       int columns, String payloadField, boolean submitState, String resultId) {
+        this(id, fields, components, actions, columns, payloadField, submitState, resultId, List.of(), List.of());
+    }
     public WebViewForm(String id, List<WebViewField> fields, List<WebViewButton> actions) {
         this(id, fields, List.of(), actions, 2, "", false, "");
     }
@@ -32,6 +42,8 @@ public record WebViewForm(@NotNull String id, @NotNull List<WebViewField> fields
         if (columns < 1 || columns > 6) throw new IllegalArgumentException("columns must be between 1 and 6");
         if (payloadField == null) payloadField = "";
         if (resultId == null) resultId = "";
+        footer = footer == null ? List.of() : List.copyOf(footer);
+        secondaryActions = secondaryActions == null ? List.of() : List.copyOf(secondaryActions);
     }
 
     @Override public @NotNull String type() { return "form"; }
@@ -39,6 +51,6 @@ public record WebViewForm(@NotNull String id, @NotNull List<WebViewField> fields
         return WebViewComponent.properties("id", id, "fields", fields,
             "children", WebViewComponent.definitions(components), "actions", actions,
             "columns", columns, "payloadField", payloadField, "submitState", submitState,
-            "resultId", resultId);
+            "resultId", resultId, "footer", WebViewComponent.definitions(footer), "secondaryActions", secondaryActions, "changedFieldsOnly", changedFieldsOnly);
     }
 }

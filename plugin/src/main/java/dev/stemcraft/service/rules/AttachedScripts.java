@@ -1,0 +1,290 @@
+package dev.stemcraft.service.rules;
+
+import com.google.gson.Gson;
+import com.google.gson.reflect.TypeToken;
+import dev.stemcraft.api.service.editor.WebViewField;
+import dev.stemcraft.api.service.rules.RuleBlock;
+import net.kyori.adventure.text.Component;
+import org.bukkit.Material;
+import org.bukkit.attribute.Attribute;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Player;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.damage.DamageSource;
+import org.bukkit.damage.DamageType;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Locale;
+import java.util.Set;
+
+/** Immediate ScriptBlocks attached to a held item, equipment slot, or one custom mob definition. */
+public final class AttachedScripts {
+    public static final String ACTION = "rule-attachment";
+    private static final String ROOT = "attached-events";
+    private static final String ATTACH = "ATTACH";
+    private static final Set<String> BODY = Set.of("if-expression", "heal", "say", "deal-damage", "cancel-hit",
+        "set-player-list", "for-each-player", "repeat-times", "give-effect");
+    private static final ThreadLocal<Boolean> RUNNING = ThreadLocal.withInitial(() -> false);
+
+    public enum Hat {
+        SWORD_HIT("sword-hit", "when you hit with this sword", "Target", true),
+        SWORD_DAMAGED("sword-damaged", "when this sword deals damage", "Target", true),
+        ARMOUR_WORN("armour-worn", "every second while wearing this armour", null, false),
+        ARMOUR_HURT("armour-hurt", "when you take damage wearing this armour", "Attacker", true),
+        ARMOUR_FIRE("armour-fire", "when this armour’s wearer takes fire damage", "Attacker", true),
+        MOB_SPAWN("mob-spawn", "when this mob spawns", null, false),
+        MOB_ATTACK("mob-attack", "when this mob hits something", "Target", true),
+        MOB_HURT("mob-hurt", "when this mob takes damage", "Attacker", true),
+        MOB_DEATH("mob-death", "when this mob dies", null, false);
+        final String id, label, entityLabel;
+        final boolean damage;
+        Hat(String id, String label, String entityLabel, boolean damage) {
+            this.id = id; this.label = label; this.entityLabel = entityLabel; this.damage = damage;
+        }
+    }
+
+    public enum Profile {
+        SWORD("on-hit", List.of(Hat.SWORD_HIT, Hat.SWORD_DAMAGED)),
+        ARMOUR("on-hurt", List.of(Hat.ARMOUR_HURT, Hat.ARMOUR_WORN, Hat.ARMOUR_FIRE)),
+        MOB("", List.of(Hat.MOB_SPAWN, Hat.MOB_ATTACK, Hat.MOB_HURT, Hat.MOB_DEATH));
+        final String trigger;
+        final List<Hat> hats;
+        Profile(String trigger, List<Hat> hats) { this.trigger = trigger; this.hats = hats; }
+        public static Profile forTrigger(String trigger) {
+            return "on-hit".equals(trigger) ? SWORD : "on-hurt".equals(trigger) ? ARMOUR : null;
+        }
+    }
+
+    private AttachedScripts() {}
+
+    public static boolean running() { return RUNNING.get(); }
+
+    public static Profile gearProfile(Material material) {
+        if (material == null) return null;
+        String id = material.name();
+        if (id.endsWith("_SWORD")) return Profile.SWORD;
+        if (id.matches(".*_(HELMET|CHESTPLATE|LEGGINGS|BOOTS)") || id.equals("TURTLE_HELMET")) return Profile.ARMOUR;
+        return null;
+    }
+
+    public static String[] materials(Profile profile) {
+        return java.util.Arrays.stream(Material.values()).filter(m -> gearProfile(m) == profile)
+            .map(Material::name).toArray(String[]::new);
+    }
+
+    public record Program(Map<Hat, List<RuleBlock>> hats) {
+        public Program { hats = Map.copyOf(hats); }
+        public boolean has(Hat hat) { return !hats.getOrDefault(hat, List.of()).isEmpty(); }
+        public void run(Hat hat, LivingEntity owner, Entity other, Player observer, EntityDamageEvent incoming) {
+            List<RuleBlock> blocks = hats.get(hat);
+            if (blocks == null || blocks.isEmpty() || running() || owner == null) return;
+            RUNNING.set(true);
+            try {
+                ConsumableScriptInterpreter<LivingEntity> interpreter = new ConsumableScriptInterpreter<>(new Host(observer, hat == Hat.ARMOUR_WORN));
+                ConsumableScriptInterpreter.Damage context = incoming == null ? null : new ConsumableScriptInterpreter.Damage(
+                    other == null ? "" : other instanceof Player ? "player" : "mob",
+                    other == null ? null : other.getName(), damageHearts(hat, incoming),
+                    () -> { if (canCancel(hat)) incoming.setCancelled(true); },
+                    amount -> {
+                        if (other instanceof LivingEntity target && target.isValid() && !target.isDead() && Double.isFinite(amount))
+                            target.damage(Math.clamp(amount, 0, 10) * 2,
+                                DamageSource.builder(DamageType.GENERIC).build());
+                    }, incoming.getCause().name().toLowerCase(Locale.ROOT));
+                LivingEntity target = (hat == Hat.SWORD_HIT || hat == Hat.SWORD_DAMAGED || hat == Hat.MOB_ATTACK) && other instanceof LivingEntity hit ? hit : owner;
+                interpreter.runEvent(blocks, owner, target, new ConsumableScriptInterpreter.EventValues<>(
+                    Map.of(), null, null, context));
+            } finally { RUNNING.remove(); }
+        }
+    }
+
+    static double appliedDamageHearts(double finalDamage, double remainingHealth) {
+        return Math.max(0, Math.min(finalDamage, remainingHealth)) / 2.0;
+    }
+
+    private static double damageHearts(Hat hat, EntityDamageEvent event) {
+        if (hat == Hat.SWORD_DAMAGED && event.getEntity() instanceof LivingEntity target)
+            return appliedDamageHearts(event.getFinalDamage(), target.getHealth());
+        return Math.max(0, event.getFinalDamage()) / 2.0;
+    }
+
+    private static final class Host implements ConsumableScriptInterpreter.Host<LivingEntity> {
+        private final Player observer;
+        private final boolean equipped;
+        Host(Player observer, boolean equipped) { this.observer = observer; this.equipped = equipped; }
+        @Override public void timer(LivingEntity entity, int seconds, int every, List<RuleBlock> children) {}
+        @Override public void mining(LivingEntity entity, int seconds, List<RuleBlock> children) {}
+        @Override public Iterable<LivingEntity> nearby(LivingEntity owner, int radius) {
+            var location = owner.getLocation();
+            return location.getNearbyPlayers(radius).stream().filter(p -> !p.equals(owner) &&
+                p.getLocation().distanceSquared(location) <= radius * radius).limit(24).map(LivingEntity.class::cast).toList();
+        }
+        @Override public double health(LivingEntity entity) { return entity == null ? Double.NaN : entity.getHealth() / 2; }
+        @Override public double maxHealth(LivingEntity entity) {
+            var attribute = entity == null ? null : entity.getAttribute(Attribute.MAX_HEALTH);
+            return attribute == null ? Double.NaN : attribute.getValue() / 2;
+        }
+        @Override public boolean hurt(LivingEntity entity) { return health(entity) < maxHealth(entity); }
+        @Override public void heal(LivingEntity entity, int hearts) { healExact(entity, hearts); }
+        @Override public void healExact(LivingEntity entity, double hearts) {
+            if (Double.isFinite(hearts) && hearts > 0 && entity != null && !entity.isDead() && hurt(entity))
+                entity.setHealth(Math.min(maxHealth(entity) * 2, entity.getHealth() + hearts * 2));
+        }
+        @Override public void giveEffect(LivingEntity entity, String effect, int level, int seconds) {
+            if (entity == null || entity.isDead()) return;
+            var type = switch (effect) {
+                case "speed" -> PotionEffectType.SPEED;
+                case "jump_boost" -> PotionEffectType.JUMP_BOOST;
+                case "night_vision" -> PotionEffectType.NIGHT_VISION;
+                case "slow_falling" -> PotionEffectType.SLOW_FALLING;
+                case "water_breathing" -> PotionEffectType.WATER_BREATHING;
+                case "fire_resistance" -> PotionEffectType.FIRE_RESISTANCE;
+                default -> null;
+            };
+            // Periodic equipment refreshes leases only. Do not replace a longer or stronger external effect.
+            if (type == null) return;
+            int ticks = equipped ? Math.min(25, seconds * 20) : seconds * 20;
+            PotionEffect current = entity.getPotionEffect(type);
+            if (!equipped || current == null ||
+                current.getAmplifier() <= level - 1 && !current.isInfinite() && current.getDuration() < ticks)
+                entity.addPotionEffect(new PotionEffect(type, ticks, level - 1));
+        }
+        @Override public void message(LivingEntity entity, String message) {
+            Player player = entity instanceof Player p ? p : observer;
+            if (player != null && player.isOnline()) player.sendMessage(Component.text(message));
+        }
+        @Override public String playerName(LivingEntity entity) { return entity == null ? "" : entity.getName(); }
+        @Override public int itemCount(LivingEntity entity, String material) {
+            if (!(entity instanceof Player player)) return 0;
+            Material type = Material.matchMaterial(material);
+            if (type == null) return 0;
+            int count = 0;
+            for (var item : player.getInventory().getContents()) if (item != null && item.getType() == type) count += item.getAmount();
+            return count;
+        }
+        @Override public String heldItem(LivingEntity entity, String hand) {
+            if (entity == null || entity.getEquipment() == null) return "minecraft:air";
+            var stack = entity.getEquipment().getItem("off".equals(hand) ? EquipmentSlot.OFF_HAND : EquipmentSlot.HAND);
+            return stack.getType().getKey().toString();
+        }
+        @Override public double worldTime(LivingEntity entity) { return entity == null ? Double.NaN : entity.getWorld().getTime(); }
+        @Override public String worldText(LivingEntity entity, String property) {
+            if (entity == null) return "";
+            var world = entity.getWorld();
+            return switch (property) {
+                case "name" -> world.getName();
+                case "dimension" -> world.getKey().toString();
+                case "biome" -> entity.getLocation().getBlock().getBiome().getKey().toString();
+                case "weather" -> world.isThundering() ? "thunder" : world.hasStorm() ? "rain" : "clear";
+                default -> "";
+            };
+        }
+        @Override public RulePositions.Point position(LivingEntity entity) {
+            if (entity == null) return null;
+            var pos = entity.getLocation();
+            return new RulePositions.Point(pos.getX(), pos.getY(), pos.getZ());
+        }
+    }
+
+    public static Program compile(Object raw, Profile profile) {
+        if (raw == null || raw instanceof List<?> empty && empty.isEmpty()) return new Program(Map.of());
+        if (!(raw instanceof List<?> roots) || roots.size() != 1 || !(roots.getFirst() instanceof Map<?, ?> root)
+            || !ROOT.equals(root.get("type")) || !(root.get("children") instanceof List<?> hats))
+            throw new IllegalArgumentException("Open this script in ScriptBlocks before saving.");
+        Map<Hat, List<RuleBlock>> result = new LinkedHashMap<>();
+        int[] count = {1};
+        for (Object row : hats) {
+            if (++count[0] > 24 || !(row instanceof Map<?, ?> node))
+                throw new IllegalArgumentException("Use at most 24 blocks.");
+            Hat hat = profile.hats.stream().filter(h -> h.id.equals(node.get("type"))).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("That event does not run for this item or mob."));
+            Object children = node.containsKey("children") ? node.get("children") : List.of();
+            var validated = ConsumableScriptBlocks.checkAttachmentBody(children, hat.damage, count);
+            validateBody(validated, hat);
+            ConsumableScriptBlocks.checkAttachmentValues(validated, eventValues(hat));
+            result.computeIfAbsent(hat, ignored -> new ArrayList<>()).addAll(validated);
+        }
+        result.replaceAll((hat, blocks) -> List.copyOf(blocks));
+        return new Program(result);
+    }
+
+    private static boolean canCancel(Hat hat) {
+        return hat == Hat.ARMOUR_HURT || hat == Hat.ARMOUR_FIRE || hat == Hat.MOB_HURT;
+    }
+
+    private static void validateBody(List<RuleBlock> blocks, Hat hat) {
+        for (RuleBlock block : blocks) {
+            if (!BODY.contains(block.type()) || "cancel-hit".equals(block.type()) &&
+                !canCancel(hat))
+                throw new IllegalArgumentException("That action does not run under “" + hat.label + "”.");
+            validateBody(block.children(), hat);
+        }
+    }
+
+    private static Map<String, String> eventValues(Hat hat) {
+        return switch (hat) {
+                case SWORD_DAMAGED -> Map.of("applied-damage", "Damage dealt", "damager", hat.entityLabel);
+                case ARMOUR_HURT, MOB_HURT -> Map.of("damage", "Damage", "damager", hat.entityLabel, "cause", "Damage cause");
+                default -> hat.damage ? Map.of("damage", "Damage", "damager", hat.entityLabel) : Map.of();
+            };
+    }
+
+    public static WebViewField editor(String field, Object raw, Profile profile) {
+        var source = ConsumableScriptBlocks.editor(null).attributes();
+        Gson gson = new Gson();
+        List<Map<String, Object>> standard = gson.fromJson(source.get("$catalogue"),
+            new TypeToken<List<Map<String, Object>>>() {}.getType());
+        List<Map<String, Object>> catalogue = new ArrayList<>();
+        for (Hat hat : profile.hats) {
+            catalogue.add(Map.of("id", hat.id, "label", hat.label, "category", "event", "contexts", List.of(ATTACH),
+                "children", hat.damage ? "DAMAGE" : "TIMER", "event-values", eventValues(hat), "fields", List.of()));
+        }
+        for (Map<String, Object> block : standard)
+            if (BODY.contains(block.get("id")) && (!"cancel-hit".equals(block.get("id")) || profile != Profile.SWORD))
+                catalogue.add(block);
+        var options = new LinkedHashMap<String, Object>();
+        options.put("root-type", ROOT);
+        options.put("root-context", ATTACH);
+        options.put("root-default", Map.of("type", ROOT));
+        options.put("reporters", source.get("$reporters"));
+        options.put("max-blocks", 24);
+        options.put("max-depth", 6);
+        return RuleWorkspace.field(field, raw == null ? List.of() : raw, catalogue, options);
+    }
+
+    private static List<?> rows(Object raw) { return raw instanceof List<?> list ? list : raw == null ? List.of() : List.of(raw); }
+
+    private static boolean owned(Object value) {
+        return value instanceof Map<?, ?> row && Boolean.TRUE.equals(row.get("gear-script"));
+    }
+
+    public static Object gearBlocks(Object original, Profile profile) {
+        if (original instanceof Map<?, ?> map)
+            for (Object entry : rows(map.get(profile.trigger)))
+                if (owned(entry) && entry instanceof Map<?, ?> row)
+                    for (Object action : rows(row.get("actions")))
+                        if (action instanceof Map<?, ?> mapAction && ACTION.equals(mapAction.get("type")))
+                            return mapAction.get("blocks");
+        return List.of();
+    }
+
+    public static void saveGear(Map<String, Object> item, Object original, Profile profile, Object raw) {
+        compile(raw, profile);
+        Map<String, Object> abilities = new LinkedHashMap<>();
+        if (original instanceof Map<?, ?> map) map.forEach((key, value) -> abilities.put(String.valueOf(key), value));
+        var saved = new ArrayList<Object>(rows(abilities.get(profile.trigger)));
+        saved.removeIf(AttachedScripts::owned);
+        if (raw instanceof List<?> roots && !roots.isEmpty() && roots.getFirst() instanceof Map<?, ?> root
+            && root.get("children") instanceof List<?> hats && !hats.isEmpty())
+            saved.add(Map.of("gear-script", true, "slot", profile == Profile.ARMOUR ? "armor" : "hand",
+                "actions", List.of(Map.of("type", ACTION, "blocks", raw))));
+        if (saved.isEmpty()) abilities.remove(profile.trigger); else abilities.put(profile.trigger, saved);
+        if (abilities.isEmpty()) item.remove("abilities"); else item.put("abilities", abilities);
+    }
+}

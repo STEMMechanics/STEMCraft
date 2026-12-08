@@ -34,9 +34,14 @@ public final class Afk extends BaseFeature {
     private boolean enabled;
     private long idleMillis;
     private long kickMillis;
+    private long settingsChangedAt = Long.MIN_VALUE;
 
     public Afk(STEMCraftAPI api) { this(api, () -> System.nanoTime() / 1_000_000); }
     Afk(STEMCraftAPI api, LongSupplier clock) { super(api); this.clock = clock; }
+
+    @Override public boolean canEnableLive() { return true; }
+
+    @Override public boolean supportsLiveSettings() { return true; }
 
     @Override public void onEnable() {
         loadSettings();
@@ -94,8 +99,23 @@ public final class Afk extends BaseFeature {
 
     @Override public void onReload() {
         super.onReload();
+        boolean previouslyEnabled = enabled;
+        long previousIdle = idleMillis;
+        long previousKick = kickMillis;
         loadSettings();
-        if (!enabled) clear();
+        if (!enabled) {
+            if (previouslyEnabled) clear();
+            return;
+        }
+        if (!previouslyEnabled || previousIdle != idleMillis || previousKick != kickMillis) {
+            settingsChangedAt = clock.getAsLong();
+            for (State state : players.values()) {
+                if (state.afk) {
+                    state.afkSince = settingsChangedAt;
+                    state.nextKick = settingsChangedAt;
+                }
+            }
+        }
     }
 
     @Override public void onDisable() {
@@ -140,7 +160,7 @@ public final class Afk extends BaseFeature {
         for (Player player : new ArrayList<>(Bukkit.getOnlinePlayers())) {
             State state = players.computeIfAbsent(player.getUniqueId(), id -> new State(now));
             if (!state.afk && now - state.lastActivity >= idleMillis) {
-                change(player, state, true, state.lastActivity + idleMillis);
+                change(player, state, true, Math.max(state.lastActivity + idleMillis, settingsChangedAt));
             }
             if (state.afk && kickMillis > 0 && now - state.afkSince >= kickMillis
                 && now >= state.nextKick && !player.hasPermission("stemcraft.afk.kick-exempt")) {

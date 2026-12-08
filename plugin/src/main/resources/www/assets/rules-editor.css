@@ -1,0 +1,149 @@
+/* Panel and fullscreen shell. Blockly draws the blocks, connections and flyouts. */
+#item-form .webview-panel:has([data-rule-list]):not(:has([data-when-field]:not([hidden]) [data-rule-list])) { display:none; }
+.blockly-studio {
+    display:flex; flex-direction:column; overflow:hidden; min-width:0;
+    border:1px solid #c4d3e1; border-radius:.7rem; background:#f5faff;
+}
+.blockly-stem-toolbar {
+    display:flex; justify-content:flex-end; align-items:center; gap:.65rem;
+    padding:.42rem .65rem; border-bottom:1px solid #c4d3e1; background:#e9f3fd;
+}
+.blockly-stem-mount { position:relative; min-width:0; height:clamp(380px,60vh,650px); flex:1 0 auto; }
+.blockly-stem-status { min-height:1.7rem; margin:0; padding:.32rem .62rem; font-size:.8rem; color:var(--muted); border-top:1px solid #c4d3e1; }
+.blockly-stem-status.is-error { color:#8d3329; background:#fff2eb; }
+.blockly-stem-full-page { overflow:hidden; }
+.blockly-studio.blockly-stem-expanded {
+    position:fixed; z-index:1100; inset:0; width:100%; height:100%; border-radius:0;
+    background:#f5faff;
+}
+.blockly-stem-expanded .blockly-stem-mount { height:auto; min-height:0; flex:1 1 auto; }
+.blocklyWidgetDiv, .blocklyDropDownDiv, .blocklyTooltipDiv { z-index:1200 !important; }
+@media (max-width:44rem) {
+    .blockly-stem-mount { height:450px; }
+    .blockly-stem-expanded .blockly-stem-mount { height:auto; }
+}
+
+/* Scratch-style category rail, neutral canvas. */
+.blockly-studio { border-color:#c9c5d4; background:#f6f6f8; }
+.blockly-stem-toolbar { padding:.28rem .6rem; min-height:42px; background:#e8effa; border-bottom-color:#ccc8d6; }
+/* Override the toolbox's own inset, row margins and inherited line height here. */
+.blockly-studio .blocklyToolbox[layout="v"] {
+    box-sizing:border-box;
+    width:78px;
+    padding:5px 4px;
+    overflow-x:hidden;
+    overflow-y:auto;
+}
+/* The native rail stays the only delete target; this overlay is just feedback. */
+.blockly-studio .blocklyTrash { display:none !important; }
+.blockly-stem-canvas::after {
+    content:"";
+    position:absolute;
+    z-index:1250;
+    inset:0;
+    pointer-events:none;
+    opacity:0;
+    transition:opacity 110ms ease-out;
+    background:#c62d3ee8 center / clamp(76px, 17vmin, 144px) no-repeat
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48' fill='none' stroke='%23fff' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 13h32M18 13V8h12v5m7 0-2 27H13l-2-27m9 7v12m8-12v12'/%3E%3C/svg%3E");
+}
+.blockly-stem-canvas:has(.blocklyToolbox[layout="v"].blocklyToolboxDelete)::after { opacity:1; }
+@media (prefers-reduced-motion:reduce) {
+    .blockly-stem-canvas::after { transition:none; }
+}
+.blockly-studio .blocklyToolbox[layout="v"] .blocklyToolboxCategoryContainer { margin:0; }
+.blockly-studio .blocklyToolbox[layout="v"] .blocklyToolboxCategory {
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    box-sizing:border-box;
+    height:46px;
+    margin:0;
+    padding:3px 2px !important;
+    border:0 !important;
+    border-radius:6px;
+    line-height:1;
+}
+.blockly-studio .blocklyToolbox[layout="v"] .blocklyToolboxCategory:not(.blocklyToolboxSelected):hover {
+    background:#f1f3f9;
+}
+.blockly-studio .blocklyToolbox[layout="v"] .blocklyToolboxCategory.blocklyToolboxSelected {
+    background:#e8eaf0 !important;
+}
+.blockly-studio .scratch-category-content {
+    display:flex;
+    flex-flow:column nowrap;
+    align-items:center;
+    justify-content:center;
+    gap:4px;
+}
+.blockly-studio .blocklyToolboxCategoryContainer:focus-visible > .blocklyToolboxCategory {
+    outline:2px solid #774dcb;
+    outline-offset:-2px;
+    border-radius:3px;
+}
+/* Blockly applies display:inline-block inline. A hidden icon must not take space in the custom stack. */
+.blockly-studio .scratch-category-content .blocklyToolboxCategoryIcon { display:none !important; }
+.blockly-studio .scratch-category-dot {
+    display:block;
+    box-sizing:border-box;
+    width:18px;
+    height:18px;
+    flex:none;
+    border:1px solid #0002;
+    border-radius:50%;
+}
+.blockly-studio .blocklyToolboxCategoryLabel {
+    color:#575e75;
+    font:500 12px/14px system-ui,sans-serif;
+    padding:0;
+}
+.blockly-studio .blocklyFlyoutBackground { stroke:#d7d6de; stroke-width:1px; }
+/* Preserve legibility on the bright Scratch event and operator colors. */
+.blockly-studio .blocklyDraggable:has(> .blocklyPath[fill="#ffbf00"]) > .blocklyText,
+.blockly-studio .blocklyDraggable:has(> .blocklyPath[fill="#ffab19"]) > .blocklyText,
+.blockly-studio .blocklyDraggable:has(> .blocklyPath[fill="#59c059"]) > .blocklyText {
+    fill:#252633;
+}
+.blockly-stem-controls { display:flex; align-items:center; gap:.4rem; }
+.blockly-stem-controls button { margin:0; }
+.blockly-stem-canvas { position:relative; min-width:0; }
+.blockly-stem-expanded .blockly-stem-canvas { flex:1 1 auto; min-height:0; }
+.blockly-stem-expanded .blockly-stem-mount { height:100%; }
+.blockly-stem-status[hidden], [data-rule-choose-event][hidden] { display:none !important; }
+[data-rule-choose-event] {
+    position:absolute; z-index:4; top:22px; right:24px;
+    background:#855cd6 !important; border-color:#774dcb !important;
+}
+.blockly-stem-toolbar { border-top:3px solid #855cd6; }
+
+.blockly-studio .blocklyWarningIcon .blocklyIconShape { fill:#ffdf54; stroke:#734600; stroke-width:1.3px; }
+.blockly-studio .blocklyWarningIcon .blocklyIconSymbol { fill:#3b2600; }
+
+/* The event's original chips stay put; the floating copy follows the pointer. */
+.blockly-studio .stem-event-chip-display .stem-event-chip-pill {
+    fill:var(--stem-chip-fill); stroke:var(--stem-chip-border); stroke-width:1.3px;
+}
+.blockly-studio .stem-event-chip-display .stem-event-chip-text {
+    fill:#fff; stroke:none; font-weight:700; paint-order:normal;
+}
+.blockly-studio .stem-event-chip { cursor:grab; }
+.blockly-studio .stem-event-chip:active { cursor:grabbing; }
+.blockly-studio .stem-event-chip:hover .stem-event-chip-pill,
+.blockly-studio .stem-event-chip:focus-visible .stem-event-chip-pill {
+    stroke:#fff; stroke-width:2px;
+}
+.stem-event-chip-ghost {
+    position:fixed; z-index:1300; pointer-events:none; transform:translate(-50%,-50%);
+    background:var(--stem-chip-fill); color:#fff; padding:5px 11px; border:1px solid var(--stem-chip-border);
+    border-radius:16px; font:bold 13px system-ui,sans-serif; box-shadow:0 2px 8px #0003;
+}
+/* Highlight only the socket or replaceable shadow, not the whole block. */
+.blockly-studio .stem-event-drop-outline,
+.blockly-studio .stem-event-drop-shadow > .blocklyPath,
+.blockly-studio .stem-event-drop-connection > .blocklyHighlightedConnectionPath {
+    stroke:#fff !important;
+    stroke-width:3px;
+    filter:drop-shadow(0 0 1px #243148);
+}
+.blockly-studio .stem-invalid-value > .blocklyPath { stroke:#a3261b !important; stroke-width:3px; }

@@ -34,6 +34,7 @@ import dev.stemcraft.api.service.distance.DistanceDifficultyService;
 import dev.stemcraft.api.service.itemeditor.ItemEditorService;
 import dev.stemcraft.api.service.loot.LootService;
 import dev.stemcraft.api.service.mailbox.MailboxService;
+import dev.stemcraft.service.rules.RulesServiceImpl;
 import dev.stemcraft.service.resourcepack.ResourcePackServiceImpl;
 import dev.stemcraft.service.SelectionServiceImpl;
 import dev.stemcraft.service.SaveServiceImpl;
@@ -113,6 +114,7 @@ class STEMCraftAPIImplTest {
         "selections",
         "stemBot",
         "regions",
+        "rules",
         "tabComplete",
         "tasks",
         "web",
@@ -214,6 +216,8 @@ class STEMCraftAPIImplTest {
         when(plugin.saves()).thenReturn(saves);
         when(plugin.selections()).thenReturn(selections);
         when(plugin.regions()).thenReturn(regions);
+        var rules = mock(RulesServiceImpl.class);
+        when(plugin.rules()).thenReturn(rules);
         when(plugin.tabComplete()).thenReturn(tabComplete);
         when(plugin.tasks()).thenReturn(tasks);
         when(plugin.web()).thenReturn(web);
@@ -265,6 +269,7 @@ class STEMCraftAPIImplTest {
         expectedDelegates.put("saves", saves);
         expectedDelegates.put("selections", selections);
         expectedDelegates.put("regions", regions);
+        expectedDelegates.put("rules", rules);
         expectedDelegates.put("tabComplete", tabComplete);
         expectedDelegates.put("tasks", tasks);
         expectedDelegates.put("web", web);

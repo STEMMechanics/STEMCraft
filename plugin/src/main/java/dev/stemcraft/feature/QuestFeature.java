@@ -11,12 +11,16 @@ import dev.stemcraft.api.service.mailbox.MailSendRequest;
 import dev.stemcraft.api.service.playerstats.PlayerStatDefinition;
 import dev.stemcraft.api.service.playerreset.*;
 import dev.stemcraft.api.service.mailbox.MailSendResult;
+import dev.stemcraft.api.service.editor.WebViewAdvanced;
+import dev.stemcraft.api.service.editor.WebViewStarters;
 import dev.stemcraft.api.service.editor.EditorWebContext;
 import dev.stemcraft.api.service.editor.EditorWebModule;
 import dev.stemcraft.api.service.editor.EditorWebResponse;
 import dev.stemcraft.api.service.editor.WebView;
 import dev.stemcraft.api.service.editor.WebViewBadge;
 import dev.stemcraft.api.service.editor.WebViewButton;
+import dev.stemcraft.api.service.editor.WebViewCards;
+import dev.stemcraft.api.service.editor.WebViewNotice;
 import dev.stemcraft.api.service.editor.WebViewComponent;
 import dev.stemcraft.api.service.editor.WebViewDialog;
 import dev.stemcraft.api.service.editor.WebViewEmpty;
@@ -1132,7 +1136,13 @@ public final class QuestFeature extends BaseFeature {
             try {
                 Map<?, ?> body = EDITOR_GSON.fromJson(request.bodyAsString(), Map.class);
                 String type = Objects.toString(body.get("type"), "quest");
-                String id = requireEditorId(Objects.toString(body.get("id"), ""), "quest".equals(type) ? "Quest" : "NPC");
+                String title = Objects.toString(body.get("title"), "").trim();
+                String requestedId = Objects.toString(body.get("id"), "").trim();
+                if (requestedId.isBlank()) {
+                    requestedId = title.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-|-$", "");
+                    if (requestedId.isBlank()) throw new IllegalArgumentException("Give it a name containing a letter or number.");
+                }
+                String id = requireEditorId(requestedId, "quest".equals(type) ? "Quest" : "NPC");
                 EditorData current = editorData();
                 List<EditorQuest> questValues = new ArrayList<>(current.quests());
                 List<EditorNpc> npcValues = new ArrayList<>(current.npcs());
@@ -1140,17 +1150,28 @@ public final class QuestFeature extends BaseFeature {
                     if (questValues.stream().anyMatch(value -> value.id().equals(id))) throw new IllegalArgumentException("That quest ID already exists.");
                     Map<String, List<String>> dialogue = new LinkedHashMap<>();
                     for (String state : List.of("offer", "idle", "incomplete", "objective", "complete")) dialogue.put(state, List.of());
-                    questValues.add(new EditorQuest(id, "New Quest", "Quest Giver", "Tell this quest as a story.", "",
-                        "A reward awaits.", false, false, 0, 0, 0, null, null, "Quest Giver", "Quest Contact",
-                        dialogue, List.of(), List.of(), List.of(), List.of()));
+                    String starter = Objects.toString(body.get("starter"), "");
+                    boolean gather = "gather-logs".equals(starter);
+                    boolean defend = "defend-village".equals(starter);
+                    questValues.add(new EditorQuest(id, title.isBlank() ? "New Quest" : title, "Quest Giver",
+                        gather ? "Bring back five oak logs to help build the village."
+                            : defend ? "Defeat three zombies to protect the village." : "Tell this quest as a story.", "",
+                        gather ? "Earn an emerald." : defend ? "Earn a golden apple." : "A reward awaits.", false, false, 0, 0, 0, null, null, "Quest Giver", "Quest Contact",
+                        dialogue, List.of(),
+                        gather ? List.of(new EditorObjective("COLLECT", "OAK_LOG", 5, false, "Collect oak logs", null, 0, 64, 0, 2))
+                            : defend ? List.of(new EditorObjective("KILL", "ZOMBIE", 3, false, "Defeat zombies", null, 0, 64, 0, 2)) : List.of(),
+                        gather || defend ? List.of(new EditorReward(gather ? "EMERALD" : "GOLDEN_APPLE", 1, "", List.of(), false))
+                            : List.of(), List.of()));
                 } else if ("npc".equals(type)) {
                     if (npcValues.stream().anyMatch(value -> value.id().equals(id))) throw new IllegalArgumentException("That NPC ID already exists.");
-                    npcValues.add(new EditorNpc(id, "New NPC", "VILLAGER", true, "survival", 30, 100,
+                    npcValues.add(new EditorNpc(id, title.isBlank() ? "New NPC" : title, "VILLAGER", true, "survival", 30, 100,
                         1200, 150, 0, 0, 24000, .25, 0, List.of(), List.of()));
                 } else throw new IllegalArgumentException("Choose quest or npc.");
-                String result = saveStructuredEditor(EDITOR_GSON.toJson(new EditorData("quests", questValues, npcValues,
-                    current.materials(), current.entityTypes())));
-                return editorJson(200, Map.of("message", result));
+                String result = saveStructuredEditor(new EditorData("quests", questValues, npcValues,
+                    current.materials(), current.entityTypes()), type, id, false);
+                return editorJson(200, Map.of("message", "quest".equals(type) ?
+                    "Quest draft saved. It won’t appear in Minecraft until you turn it on." : result,
+                    "editorQuery", "quest".equals(type) ? Map.of("quest", id, "list", "quests") : Map.of("npc", id, "list", "npcs")));
             } catch (Exception exception) {
                 return new EditorWebResponse(400, "text/plain; charset=utf-8", "Not created: " + exception.getMessage());
             }
@@ -1167,8 +1188,8 @@ public final class QuestFeature extends BaseFeature {
                 boolean removed = "quest".equals(type) ? questValues.removeIf(value -> value.id().equals(id))
                     : "npc".equals(type) && npcValues.removeIf(value -> value.id().equals(id));
                 if (!removed) throw new IllegalArgumentException("The selected definition no longer exists.");
-                String result = saveStructuredEditor(EDITOR_GSON.toJson(new EditorData("quests", questValues, npcValues,
-                    current.materials(), current.entityTypes())));
+                String result = saveStructuredEditor(new EditorData("quests", questValues, npcValues,
+                    current.materials(), current.entityTypes()), type, id, true);
                 return editorJson(200, Map.of("message", result));
             } catch (Exception exception) {
                 return new EditorWebResponse(400, "text/plain; charset=utf-8", "Not deleted: " + exception.getMessage());
@@ -1182,7 +1203,7 @@ public final class QuestFeature extends BaseFeature {
                 if (!context.writable()) return new EditorWebResponse(403, "text/plain; charset=utf-8", "This editor is read-only.");
                 if (request.body().length > 2_000_000) return new EditorWebResponse(413, "text/plain; charset=utf-8", "Editor data is too large");
                 try {
-                    String result = onServerThread(() -> saveStructuredEditor(request.bodyAsString()));
+                    String result = onServerThread(() -> saveEditorRequest(request.bodyAsString()));
                     return editorJson(200, Map.of("message", result));
                 } catch (Exception ex) {
                     return new EditorWebResponse(400, "text/plain; charset=utf-8", "Not saved: " + ex.getMessage());
@@ -1227,48 +1248,77 @@ public final class QuestFeature extends BaseFeature {
                 new WebViewSubview(questId, WebViewButton.navigate("back", "Back", Map.of("list", "quests"))),
                 new WebViewEmpty("Quest not found."))).withSidebarItems(questSidebarItems("quests"));
             EditorQuest quest = data.quests().get(index);
-            return questDetailView(context, data, quest, index, request.queryParam("list"));
+            return questDetailView(context, data, quest, request.queryParam("list"));
         }
         if (npcId != null && !npcId.isBlank()) {
             int index = indexOfNpc(data.npcs(), npcId);
             if (index < 0) return new WebView("quests", "Quests", "", context.writable(), List.of(
                 new WebViewSubview(npcId, WebViewButton.navigate("back", "Back", Map.of("list", "npcs"))),
-                new WebViewEmpty("NPC profile not found."))).withSidebarItems(questSidebarItems("npcs"));
-            return npcDetailView(context, data, data.npcs().get(index), index);
+                new WebViewEmpty("Character not found."))).withSidebarItems(questSidebarItems("npcs"));
+            return npcDetailView(context, data, data.npcs().get(index));
         }
 
         boolean showNpcs = "npcs".equalsIgnoreCase(request.queryParam("list"));
         List<WebViewTabs.Tab> tabs = List.of(
             new WebViewTabs.Tab("quests", "Quests", WebViewButton.navigate("quests-tab", "Quests", Map.of("list", "quests")), !showNpcs),
-            new WebViewTabs.Tab("npcs", "NPCs", WebViewButton.navigate("npcs-tab", "NPCs", Map.of("list", "npcs")), showNpcs)
+            new WebViewTabs.Tab("npcs", "Characters", WebViewButton.navigate("npcs-tab", "Characters", Map.of("list", "npcs")), showNpcs)
         );
         List<WebViewItem> items = showNpcs ? data.npcs().stream()
-            .map(npc -> new WebViewItem(npc.id(), npc.name(), npc.id() + " · " + npc.entityType(),
-                List.of(new WebViewBadge(npc.entityType(), "default")),
-                WebViewButton.navigate("npc-" + npc.id(), "Open", Map.of("npc", npc.id(), "list", "npcs")))).toList()
-            : List.of();
-        List<WebViewButton> actions = context.writable() ? List.of(createQuestDefinitionAction(showNpcs)) : List.of();
-        List<WebViewComponent> listContent = new ArrayList<>();
-        if (showNpcs) {
-            listContent.add(new WebViewList("NPC profiles", items, true, "Search NPCs", "No profiles found."));
-        } else {
-            listContent.add(questDefinitionTree(data.quests()));
+            .sorted(Comparator.comparing(EditorNpc::name, String.CASE_INSENSITIVE_ORDER))
+            .map(npc -> new WebViewItem(npc.id(), npc.name(), minecraftLabel(npc.entityType()), List.of(),
+                WebViewButton.navigate("npc-" + npc.id(), "Open character", Map.of("npc", npc.id(), "list", "npcs")))).toList()
+            : data.quests().stream()
+                .sorted(Comparator.comparing(EditorQuest::title, String.CASE_INSENSITIVE_ORDER))
+                .map(quest -> new WebViewItem(quest.id(), quest.title(), questSummary(quest),
+                    List.of(new WebViewBadge(quest.enabled() ? "On in Minecraft" : "Off", quest.enabled() ? "good" : "default")),
+                    WebViewButton.navigate("quest-" + quest.id(), "Open quest", Map.of("quest", quest.id(), "list", "quests")))).toList();
+        List<WebViewComponent> components = new ArrayList<>(List.of(new WebViewTabs(tabs)));
+        if (context.writable()) {
+            components.add(showNpcs
+                ? new WebViewPanel("Make a character", "Create a character players can meet and talk to in a quest.", 1,
+                    List.of(new WebViewStarters(List.of(new WebViewStarters.Starter("New character", "Name your character and choose what they look like.", "users",
+                        createQuestDefinitionAction(true, ""))))), List.of(), "")
+                : new WebViewPanel("Make a quest", "Pick an example to change, or start from scratch. New quests start off.", 1,
+                    List.of(new WebViewStarters(List.of(
+                        new WebViewStarters.Starter("Gather oak logs", "Collect five logs to earn an emerald.", "tree",
+                            createQuestDefinitionAction(false, "gather-logs")),
+                        new WebViewStarters.Starter("Defend the village", "Defeat three zombies to earn a golden apple.", "sword",
+                            createQuestDefinitionAction(false, "defend-village")),
+                        new WebViewStarters.Starter("Start from scratch", "Write a story and add your own goals and rewards.", "scroll",
+                            createQuestDefinitionAction(false, ""))))), List.of(), ""));
         }
-        int itemCount = showNpcs ? data.npcs().size() : data.quests().size();
-        List<WebViewComponent> components = List.of(new WebViewTabs(tabs),
-            new WebViewPanel(showNpcs ? "NPC profiles" : "Quest definitions", 1,
-                listContent, List.of(), itemCount + " definition" + (itemCount == 1 ? "" : "s")));
-        return new WebView("quests", "Quests", "", context.writable(), components)
-            .withSidebarItems(questSidebarItems(showNpcs ? "npcs" : "quests"))
-            .withTopbarActions(actions);
+        components.add(new WebViewPanel(showNpcs ? "Your characters" : "Your quests", 1,
+            List.of(new WebViewCards(items, 3,
+                showNpcs ? "No characters yet." : "No quests yet.",
+                showNpcs ? "Find a character" : "Find a quest"))));
+        if (!showNpcs && data.quests().stream().anyMatch(quest -> !quest.requirements().isEmpty()))
+            components.add(new WebViewAdvanced("See how quests unlock", List.of(questDefinitionTree(data.quests()))));
+        return new WebView("quests", showNpcs ? "Quest characters" : "Quests", "", context.writable(), components)
+            .withSidebarItems(questSidebarItems(showNpcs ? "npcs" : "quests"));
+    }
+
+    private static String questSummary(EditorQuest quest) {
+        int goals = quest.objectives().size();
+        String count = goals + (goals == 1 ? " goal" : " goals");
+        String overview = quest.shortDescription();
+        if (overview == null || overview.isBlank()) return count;
+        String shortText = overview.strip().replaceAll("\\s+", " ");
+        return (shortText.length() > 120 ? shortText.substring(0, 117) + "…" : shortText) + " · " + count;
+    }
+
+    private static String minecraftLabel(String id) {
+        return java.util.Arrays.stream(id.toLowerCase(Locale.ROOT).replaceFirst("^minecraft:", "").split("_"))
+            .filter(word -> !word.isEmpty())
+            .map(word -> Character.toUpperCase(word.charAt(0)) + word.substring(1))
+            .collect(java.util.stream.Collectors.joining(" "));
     }
 
     private static List<WebViewSidebarItem> questSidebarItems(String active) {
         return List.of(
-            new WebViewSidebarItem("quests", "Quests", "scroll",
-                WebViewButton.navigate("sidebar-quests", "Quests", Map.of("list", "quests")), "quests".equals(active)),
-            new WebViewSidebarItem("npcs", "NPCs", "users",
-                WebViewButton.navigate("sidebar-npcs", "NPCs", Map.of("list", "npcs")), "npcs".equals(active))
+            new WebViewSidebarItem("quests", "Quest list", "scroll",
+                WebViewButton.navigate("sidebar-quests", "Quest list", Map.of("list", "quests")), "quests".equals(active)),
+            new WebViewSidebarItem("npcs", "Characters", "users",
+                WebViewButton.navigate("sidebar-npcs", "Characters", Map.of("list", "npcs")), "npcs".equals(active))
         );
     }
 
@@ -1318,75 +1368,84 @@ public final class QuestFeature extends BaseFeature {
             WebViewButton.navigate("quest-" + quest.id(), "Open", Map.of("quest", quest.id(), "list", "quests")), false);
     }
 
-    private @NotNull WebViewButton createQuestDefinitionAction(boolean npc) {
-        return WebViewButton.dialog("create", npc ? "New NPC" : "New quest", "primary", "create",
-            Map.of("type", npc ? "npc" : "quest"),
-            new WebViewDialog(npc ? "New NPC profile" : "New quest", npc ? "Create NPC" : "Create quest",
-                List.of(WebViewField.text("id", npc ? "NPC profile ID" : "Quest ID", npc ? "quest-giver" : "new-quest", true,
-                    "[a-z0-9][a-z0-9_-]*").withHelp("A short name used to connect this quest or NPC to other settings.")), 1));
+    private @NotNull WebViewButton createQuestDefinitionAction(boolean npc, String starter) {
+        String title = npc ? "New character" : switch (starter) {
+            case "gather-logs" -> "Gather oak logs";
+            case "defend-village" -> "Defend the village";
+            default -> "New quest";
+        };
+        String example = npc ? "The Village Carpenter" : "Help the village";
+        return WebViewButton.dialog(starter.isBlank() ? "create" : "create-" + starter, title, "primary", "create",
+            starter.isBlank() ? Map.of("type", npc ? "npc" : "quest") : Map.of("type", "quest", "starter", starter),
+            new WebViewDialog(title, npc ? "Create character" : "Create draft",
+                List.of(WebViewField.text("title", npc ? "Character name" : "Quest name", example, true, null)
+                    .withValue(starter.isBlank() ? "" : title)), 1));
     }
 
-    private @NotNull WebView questDetailView(EditorWebContext context, EditorData data, EditorQuest quest, int index,
+    private @NotNull WebView questDetailView(EditorWebContext context, EditorData data, EditorQuest quest,
                                               String requestedBackList) {
         String backList = "npcs".equalsIgnoreCase(requestedBackList) ? "npcs" : "quests";
-        String prefix = "quests." + index + ".";
+        String prefix = "quests.0.";
         List<WebViewOption> npcOptions = new ArrayList<>();
         npcOptions.add(new WebViewOption("", "None"));
-        data.npcs().forEach(npc -> npcOptions.add(new WebViewOption(npc.id(), npc.name() + " (" + npc.id() + ")")));
+        data.npcs().forEach(npc -> npcOptions.add(new WebViewOption(npc.id(), npc.name())));
         List<WebViewOption> questOptions = data.quests().stream().filter(value -> !value.id().equals(quest.id()))
-            .map(value -> new WebViewOption(value.id(), value.title() + " (" + value.id() + ")")).toList();
-        List<WebViewOption> objectiveTypes = List.of("COLLECT", "KILL", "LOCATION", "NPC", "BIOME", "ALTITUDE_ABOVE",
-            "ALTITUDE_BELOW", "STRUCTURE", "SLEEP", "INTERACT", "UNDERWATER", "NIGHT").stream()
-            .map(value -> new WebViewOption(value, value.replace('_', ' '))).toList();
-        List<WebViewOption> targets = new ArrayList<>();
-        data.materials().forEach(value -> targets.add(new WebViewOption(value, value)));
-        data.entityTypes().forEach(value -> targets.add(new WebViewOption(value, value)));
-        data.npcs().forEach(value -> targets.add(new WebViewOption("profile:" + value.id(), value.name())));
+            .map(value -> new WebViewOption(value.id(), value.title())).toList();
+        List<WebViewOption> objectiveTypes = List.of(
+            new WebViewOption("COLLECT", "Collect items"), new WebViewOption("KILL", "Defeat mobs"),
+            new WebViewOption("LOCATION", "Visit a location"), new WebViewOption("NPC", "Talk to a character"),
+            new WebViewOption("BIOME", "Find a biome"), new WebViewOption("ALTITUDE_ABOVE", "Go above a height"),
+            new WebViewOption("ALTITUDE_BELOW", "Go below a height"), new WebViewOption("STRUCTURE", "Find a structure"),
+            new WebViewOption("SLEEP", "Sleep in a bed"), new WebViewOption("INTERACT", "Interact with a mob"),
+            new WebViewOption("UNDERWATER", "Go underwater"), new WebViewOption("NIGHT", "Wait for night"));
+        List<WebViewOption> items = data.materials().stream().map(value -> new WebViewOption(value, minecraftLabel(value))).toList();
+        List<WebViewOption> mobs = data.entityTypes().stream().map(value -> new WebViewOption(value, minecraftLabel(value))).toList();
+        List<WebViewOption> npcs = data.npcs().stream().map(value -> new WebViewOption("profile:" + value.id(), value.name())).toList();
         List<WebViewField> objectiveFields = List.of(
             new WebViewField("select", "type", "What should the player do?", "COLLECT", "", true, null, objectiveTypes),
-            WebViewField.suggestion("target", "What should they collect, defeat or visit?", "Search Minecraft targets or NPCs", targets, false)
-                .withHelp("Choose a Minecraft item, mob, biome, structure or NPC profile. For an NPC profile, use the … button to open it.")
-                .withLink(new WebViewLink("quests", "npc", "Open NPC profile", Map.of("list", "npcs"), "profile:")),
-            WebViewField.number("amount", "How many?", "1", "For example: 10", true, "1", null, "1")
-                .withHelp("For collect and defeat goals, enter the number the player must reach."),
-            WebViewField.checkbox("consume", "Take collected items from the player", false)
-                .withHelp("Turn this on if the player must hand over the items."),
+            WebViewField.suggestion("target", "Item to collect", "Search Minecraft items", items, true).visibleWhen("type", "COLLECT"),
+            WebViewField.suggestion("target", "Which mob?", "Search Minecraft mobs", mobs, true).visibleWhen("type", "KILL", "INTERACT"),
+            WebViewField.suggestion("target", "Which character?", "Search characters", npcs, true).visibleWhen("type", "NPC")
+                .withLink(new WebViewLink("quests", "npc", "Open character", Map.of("list", "npcs"), "profile:")),
+            WebViewField.text("target", "Biome", "For example: minecraft:forest", true, null).visibleWhen("type", "BIOME"),
+            WebViewField.suggestion("target", "Structure", "Search structures",
+                List.of("SHIPWRECK", "SHIPWRECK_BEACHED", "PILLAGER_OUTPOST", "OCEAN_RUIN_COLD", "OCEAN_RUIN_WARM",
+                    "RUINED_PORTAL", "MINESHAFT", "BURIED_TREASURE").stream().map(key -> new WebViewOption(key, key)).toList(), true)
+                .visibleWhen("type", "STRUCTURE"),
+            WebViewField.text("target", "Height or depth in blocks", "For example: 20", true, "-?[0-9]+")
+                .visibleWhen("type", "ALTITUDE_ABOVE", "ALTITUDE_BELOW", "UNDERWATER"),
+            WebViewField.number("amount", "How many?", "1", "For example: 10", true, "1", null, "1").visibleWhen("type", "COLLECT", "KILL"),
+            WebViewField.checkbox("consume", "Take the collected items from the player", false).visibleWhen("type", "COLLECT"),
             WebViewField.text("label", "Goal shown to players", "For example: Collect oak logs", false, null),
-            WebViewField.text("world", "World (for location goals)", "survival", false, null),
-            WebViewField.number("x", "Location X", "0", "", false, null, null, "1"),
-            WebViewField.number("y", "Location Y", "64", "", false, null, null, "1"),
-            WebViewField.number("z", "Location Z", "0", "", false, null, null, "1"),
-            WebViewField.number("radius", "How close the player must get (blocks)", "2", "", false, "0", null, "1")
+            WebViewField.text("world", "World", "survival", false, null).visibleWhen("type", "LOCATION"),
+            WebViewField.number("x", "Location X", "0", "", false, null, null, "any").visibleWhen("type", "LOCATION"),
+            WebViewField.number("y", "Location Y", "64", "", false, null, null, "any").visibleWhen("type", "LOCATION"),
+            WebViewField.number("z", "Location Z", "0", "", false, null, null, "any").visibleWhen("type", "LOCATION"),
+            WebViewField.number("radius", "How close the player must get (blocks)", "2", "", false, "0", null, "any").visibleWhen("type", "LOCATION")
         );
         List<WebViewField> rewardFields = List.of(
             WebViewField.suggestion("material", "Minecraft item", "Search items", data.materials().stream()
-                .map(value -> new WebViewOption(value, value)).toList(), true)
+                .map(value -> new WebViewOption(value, minecraftLabel(value))).toList(), true)
                 .withHelp("Choose the item players receive. Long lists are searchable."),
             WebViewField.number("amount", "How many items?", "1", "", true, "1", null, "1"),
             WebViewField.text("name", "Custom name (optional)", "For example: Explorer's Pickaxe", false, null),
             new WebViewField("lines", "lore", "Item description (one line per row)", "", "", false, null, List.of(), Map.of(), true),
             WebViewField.checkbox("unbreakable", "Never breaks", false)
         );
-        List<WebViewComponent> sections = List.of(
-            new WebViewPanel("Story", 1, List.of(new WebViewFields(List.of(
-                editorField("text", prefix + "title", "Title", quest.title()),
-                editorField("text", prefix + "author", "Quest giver's name", quest.author()),
-                WebViewField.checkbox(prefix + "enabled", "Enabled", quest.enabled()),
-                WebViewField.checkbox(prefix + "repeatable", "Repeatable", quest.repeatable()),
-                editorField("textarea", prefix + "description", "Story told by the quest giver", quest.description(), true),
-                editorField("textarea", prefix + "shortDescription", "Short story shown in the quest book", quest.shortDescription(), true)
-            ), 2))),
-            new WebViewPanel("Characters", 1, List.of(new WebViewFields(List.of(
-                editorSelect(prefix + "startNpcProfile", "NPC who gives the quest", quest.startNpcProfile(), npcOptions)
-                    .withHelp("Choose the NPC players talk to first. The … button opens that NPC profile.")
-                    .withLink(new WebViewLink("quests", "npc", "Open NPC profile", Map.of("list", "npcs"))),
-                editorSelect(prefix + "endNpcProfile", "NPC who receives the quest", quest.endNpcProfile(), npcOptions)
-                    .withHelp("Choose the NPC players return to when they finish. The … button opens that NPC profile.")
-                    .withLink(new WebViewLink("quests", "npc", "Open NPC profile", Map.of("list", "npcs"))),
+        List<WebViewComponent> allSections = List.of(
+            new WebViewPanel("1. Tell the story", "Give your quest a name and tell players why they are doing it.", 1,
+                List.of(new WebViewFields(List.of(
+                    editorField("text", prefix + "title", "Quest name", quest.title()),
+                    editorField("textarea", prefix + "description", "What’s happening in the story?", quest.description(), true),
+                    editorField("textarea", prefix + "shortDescription", "Short note for the quest book", quest.shortDescription(), true)
+                ), 1)), List.of(), ""),
+            new WebViewPanel("Names above characters", 1, List.of(new WebViewFields(List.of(
                 editorField("text", prefix + "startNpcName", "Name shown above the starting NPC", quest.startNpcName()),
                 editorField("text", prefix + "endNpcName", "Name shown above the turn-in NPC", quest.endNpcName())
             ), 2))),
-            new WebViewPanel("Availability", 1, List.of(new WebViewFields(List.of(
+            new WebViewPanel("Extra rules", 1, List.of(new WebViewFields(List.of(
+                editorField("text", prefix + "author", "Quest giver’s name", quest.author()),
+                WebViewField.checkbox(prefix + "repeatable", "Players can do this quest again", quest.repeatable()),
                 editorNumber(prefix + "timeLimitSeconds", "Time to finish (seconds; 0 = no limit)", quest.timeLimitSeconds(), "0", null),
                 editorNumber(prefix + "restartCooldownSeconds", "Wait before the quest can be repeated (seconds)", quest.restartCooldownSeconds(), "0", null),
                 editorNumber(prefix + "globalMaxCompletions", "Maximum completions by all players (0 = unlimited)", quest.globalMaxCompletions(), "0", null)
@@ -1397,14 +1456,12 @@ public final class QuestFeature extends BaseFeature {
                     Map.of("size", "5"), true)
                     .withHelp("Choose quests players must finish first. Search the list and tick every required quest.")
             ), 1))),
-            new WebViewPanel("Objectives", 1, List.of(new WebViewRepeater(prefix + "objectives", "Objectives", "Objective",
-                "Add objective", objectiveFields, Map.of("type", "COLLECT", "target", "OAK_LOG", "amount", 1,
-                    "consume", false, "label", "Collect an item", "world", "survival", "x", 0, "y", 64, "z", 0, "radius", 2), 2, true))),
-            new WebViewPanel("Rewards", 1, List.of(
-                new WebViewFields(List.of(editorField("textarea", prefix + "rewardText", "Reward description", quest.rewardText(), true),
-                    new WebViewField("lines", prefix + "rewardCommands", "Console commands (one per line)",
-                        String.join("\n", quest.rewardCommands()), "", false, null, List.of(), Map.of(), true)), 2),
-                new WebViewRepeater(prefix + "rewardItems", "Item rewards", "Item reward", "Add item reward", rewardFields,
+            new WebViewPanel("2. Add goals", 1, List.of(new WebViewRepeater(prefix + "objectives", "", "Goal",
+                "Add goal", objectiveFields, Map.of("type", "COLLECT", "target", "OAK_LOG", "amount", 1,
+                    "consume", false, "label", "", "world", "survival", "x", 0, "y", 64, "z", 0, "radius", 2), 2, true))),
+            new WebViewPanel("3. Give a reward", 1, List.of(
+                new WebViewFields(List.of(editorField("textarea", prefix + "rewardText", "Reward message in the quest book", quest.rewardText(), true)), 1),
+                new WebViewRepeater(prefix + "rewardItems", "", "Reward item", "Add reward item", rewardFields,
                     Map.of("material", "EMERALD", "amount", 1, "name", "", "lore", List.of(), "unbreakable", false), 2, false)
             )),
             new WebViewPanel("Dialogue", 1, List.of(new WebViewFields(List.of(
@@ -1415,22 +1472,43 @@ public final class QuestFeature extends BaseFeature {
                 editorLines(prefix + "dialogue.complete", "Complete", quest.dialogue().get("complete"))
             ), 2)))
         );
+        List<WebViewComponent> sections = List.of(allSections.get(0), allSections.get(4), allSections.get(5),
+            new WebViewPanel("4. Try it in Minecraft", "Choose who gives the quest, then save and talk to them in Minecraft.", 1,
+                List.of(new WebViewFields(List.of(
+                    editorSelect(prefix + "startNpcProfile", "Who gives the quest?", quest.startNpcProfile(), npcOptions)
+                        .withHelp("Make a character in the Characters tab if you don’t have one yet.")
+                        .withLink(new WebViewLink("quests", "npc", "Open character", Map.of("list", "npcs"))),
+                    editorSelect(prefix + "endNpcProfile", "Who receives the completed quest?", quest.endNpcProfile(), npcOptions)
+                        .withHelp("Choose the same character if players should return to the person who gave them the quest.")
+                        .withLink(new WebViewLink("quests", "npc", "Open character", Map.of("list", "npcs"))),
+                    WebViewField.checkbox(prefix + "enabled", "Turn this quest on in Minecraft", quest.enabled())
+                        .withHelp("Leave this off if you’re still working on the quest.")
+                ), 2)), List.of(), ""),
+            new WebViewAdvanced("Advanced quest options", List.of(allSections.get(1), allSections.get(2),
+                allSections.get(3), allSections.get(6), new WebViewFields(List.of(
+                    new WebViewField("lines", prefix + "rewardCommands", "Console reward commands (one per line)",
+                        String.join("\n", quest.rewardCommands()), "", false, null, List.of(), Map.of(), true)), 1))));
         WebViewButton save = new WebViewButton("request", "save", "Save quest", "primary", "data", "PUT",
-            Map.of(), Map.of(), null, Map.of());
+            Map.of("recordType", "quest", "recordId", quest.id(), "recordRevision", editorRecordRevision(quest)),
+            Map.of(), null, Map.of());
         WebViewButton delete = new WebViewButton("request", "delete", "Delete quest", "danger", "delete", "POST",
             Map.of("type", "quest", "id", quest.id()), Map.of(), null, Map.of("query", Map.of("list", backList)),
             "Delete quest '" + quest.id() + "'?");
-        WebViewForm form = new WebViewForm("quest-editor", List.of(), sections, List.of(save), 1, "", true, "");
+        WebViewForm form = new WebViewForm("quest-editor", List.of(), sections, context.writable() ? List.of(save) : List.of(), 1, "", true, "");
         return new WebView("quests", quest.title(), "", context.writable(), List.of(
-            new WebViewSubview(quest.title(), WebViewButton.navigate("back", "Back", Map.of("list", backList))),
-            new WebViewPanel("Quest", 1, List.of(form), context.writable() ? List.of(delete) : List.of(), "")), data)
+            new WebViewSubview("", WebViewButton.navigate("back", "npcs".equals(backList) ? "Back to characters" : "Back to quests", Map.of("list", backList))),
+            form,
+            new WebViewAdvanced("Quest ID and removal", context.writable()
+                ? List.of(new WebViewPanel("Manage quest", 1, List.of(new WebViewNotice("Quest ID: " + quest.id())), List.of(delete), ""))
+                : List.of(new WebViewNotice("Quest ID: " + quest.id())))),
+            new EditorData("quests", List.of(quest), List.of(), List.of(), List.of()))
             .withSidebarItems(questSidebarItems(backList));
     }
 
-    private @NotNull WebView npcDetailView(EditorWebContext context, EditorData data, EditorNpc npc, int index) {
-        String prefix = "npcs." + index + ".";
+    private @NotNull WebView npcDetailView(EditorWebContext context, EditorData data, EditorNpc npc) {
+        String prefix = "npcs.0.";
         List<WebViewOption> entityOptions = data.entityTypes().stream()
-            .map(value -> new WebViewOption(value, value)).toList();
+            .map(value -> new WebViewOption(value, minecraftLabel(value))).toList();
         List<WebViewOption> biomeOptions = RegistryAccess.registryAccess().getRegistry(RegistryKey.BIOME).keyStream().sorted()
             .map(key -> new WebViewOption(key.toString(), key.getKey().replace('_', ' '))).toList();
         List<WebViewField> fields = List.of(
@@ -1457,7 +1535,7 @@ public final class QuestFeature extends BaseFeature {
             new WebViewField("multiselect", prefix + "biomes", "Biomes where this NPC can appear",
                 String.join("|", npc.biomes()), "", false, null, biomeOptions, Map.of(), true)
                 .withHelp("Tick the biomes where this NPC may appear. Leave all unchecked to allow every biome."),
-            editorLines(prefix + "idleDialogue", "Things this NPC says while idle (one line at a time)", npc.idleDialogue())
+            editorLines(prefix + "idleDialogue", "What can this character say?", npc.idleDialogue())
                 .withHelp("Add one short sentence per line. The NPC can choose any of these while idle.")
         );
         List<WebViewItem> linkedQuests = new ArrayList<>();
@@ -1467,19 +1545,29 @@ public final class QuestFeature extends BaseFeature {
                     WebViewButton.navigate("open-" + quest.id(), "Open", Map.of("quest", quest.id(), "list", "npcs"))));
             }
         }
-        WebViewForm form = new WebViewForm("npc-editor", fields, List.of(), List.of(
-            new WebViewButton("request", "save", "Save NPC", "primary", "data", "PUT", Map.of(), Map.of(), null, Map.of())
-        ), 2, "", true, "");
-        WebViewButton delete = new WebViewButton("request", "delete", "Delete NPC", "danger", "delete", "POST",
+        WebViewForm form = new WebViewForm("npc-editor", List.of(), List.of(
+            new WebViewPanel("Meet your character", 1, List.of(new WebViewFields(fields.subList(0, 4), 2),
+                new WebViewFields(List.of(fields.getLast()), 1))),
+            new WebViewAdvanced("Where and when they appear", List.of(new WebViewFields(fields.subList(4, fields.size() - 1), 2)))
+        ), context.writable() ? List.of(
+            new WebViewButton("request", "save", "Save character", "primary", "data", "PUT",
+                Map.of("recordType", "npc", "recordId", npc.id(), "recordRevision", editorRecordRevision(npc)),
+                Map.of(), null, Map.of())
+        ) : List.of(), 2, "", true, "");
+        WebViewButton delete = new WebViewButton("request", "delete", "Delete character", "danger", "delete", "POST",
             Map.of("type", "npc", "id", npc.id()), Map.of(), null, Map.of("query", Map.of("list", "npcs")),
             "Delete NPC profile '" + npc.id() + "'?");
         List<WebViewComponent> components = List.of(
-            new WebViewSubview(npc.name(), WebViewButton.navigate("back", "Back", Map.of("list", "npcs"))),
-            new WebViewPanel("NPC profile", 1, List.of(form), context.writable() ? List.of(delete) : List.of(), ""),
-            new WebViewPanel("Linked quests", 1, List.of(new WebViewList("Quests that use this NPC", linkedQuests,
-                false, "Search quests", "No quests are linked to this NPC.")))
+            new WebViewSubview("", WebViewButton.navigate("back", "Back to characters", Map.of("list", "npcs"))),
+            form,
+            new WebViewPanel("Quests with this character", 1, List.of(new WebViewList("", linkedQuests,
+                false, "Search quests", "This character isn’t part of a quest yet."))),
+            new WebViewAdvanced("Character ID and removal", context.writable()
+                ? List.of(new WebViewPanel("Manage character", 1, List.of(new WebViewNotice("Character ID: " + npc.id())), List.of(delete), ""))
+                : List.of(new WebViewNotice("Character ID: " + npc.id())))
         );
-        return new WebView("quests", npc.name(), "", context.writable(), components, data)
+        return new WebView("quests", npc.name(), "", context.writable(), components,
+            new EditorData("quests", List.of(), List.of(npc), List.of(), List.of()))
             .withSidebarItems(questSidebarItems("npcs"));
     }
 
@@ -1515,14 +1603,40 @@ public final class QuestFeature extends BaseFeature {
             null, List.of(), Map.of(), true);
     }
 
-    private String saveStructuredEditor(String json) throws IOException {
-        EditorData data;
-        try { data = EDITOR_GSON.fromJson(json, EditorData.class); }
-        catch (RuntimeException ex) { throw new IllegalArgumentException("Invalid editor data", ex); }
-        if (data == null || data.quests() == null || data.npcs() == null) throw new IllegalArgumentException("Quest and NPC lists are required");
+    private static String editorRecordRevision(Object record) {
+        return UUID.nameUUIDFromBytes(EDITOR_GSON.toJson(record).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+    }
 
-        Map<String, QuestNpcProfile> newProfiles = new LinkedHashMap<>();
+    private String saveEditorRequest(String json) throws IOException {
+        EditorData data;
+        com.google.gson.JsonObject request;
+        try {
+            request = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+            data = EDITOR_GSON.fromJson(request, EditorData.class);
+        } catch (RuntimeException ex) { throw new IllegalArgumentException("Invalid editor data", ex); }
+        if (!request.has("recordType")) return saveStructuredEditor(data, "", "", false);
+        String type = request.get("recordType").getAsString();
+        if (!Set.of("quest", "npc").contains(type)) throw new IllegalArgumentException("Choose a quest or NPC to save.");
+        String id = requireEditorId(request.get("recordId").getAsString(), type);
+        EditorData latest = editorData();
+        Object current = "quest".equals(type) ? latest.quests().stream().filter(q -> q.id().equals(id)).findFirst().orElse(null)
+            : latest.npcs().stream().filter(n -> n.id().equals(id)).findFirst().orElse(null);
+        if (current == null || !editorRecordRevision(current).equals(request.get("recordRevision").getAsString()))
+            throw new IllegalArgumentException("This record changed elsewhere. Reload it before saving.");
+        return saveStructuredEditor(data, type, id, false);
+    }
+
+    private String saveStructuredEditor(EditorData data, String recordType, String recordId, boolean delete) throws IOException {
+        if (data == null || data.quests() == null || data.npcs() == null) throw new IllegalArgumentException("Quest and NPC lists are required");
+        boolean bulk = recordType.isEmpty();
+        boolean writeQuests = bulk || "quest".equals(recordType);
+        boolean writeNpcs = bulk || "npc".equals(recordType);
+        if (!writeQuests && !writeNpcs) throw new IllegalArgumentException("Choose a quest or NPC.");
+
+        Map<String, QuestNpcProfile> newProfiles = new LinkedHashMap<>(bulk ? Map.of() : npcProfiles);
+        if (!bulk && writeNpcs) newProfiles.remove(recordId);
         for (EditorNpc value : data.npcs()) {
+            if (!bulk && (!writeNpcs || delete || !recordId.equals(value.id()))) continue;
             String id = requireEditorId(value.id(), "NPC");
             if (newProfiles.containsKey(id)) throw new IllegalArgumentException("Duplicate NPC ID: " + id);
             EntityType entityType;
@@ -1549,8 +1663,10 @@ public final class QuestFeature extends BaseFeature {
             newProfiles.put(id, profile);
         }
 
-        Map<String, QuestDefinition> newQuests = new LinkedHashMap<>();
+        Map<String, QuestDefinition> newQuests = new LinkedHashMap<>(bulk ? Map.of() : quests);
+        if (!bulk && writeQuests) newQuests.remove(recordId);
         for (EditorQuest value : data.quests()) {
+            if (!bulk && (!writeQuests || delete || !recordId.equals(value.id()))) continue;
             String id = requireEditorId(value.id(), "Quest");
             if (newQuests.containsKey(id)) throw new IllegalArgumentException("Duplicate quest ID: " + id);
             QuestDefinition quest = new QuestDefinition(id, required(value.title(), "title", id));
@@ -1581,12 +1697,19 @@ public final class QuestFeature extends BaseFeature {
                         target = material.name();
                     }
                     case KILL -> {
-                        try { if (!EntityType.valueOf(target).isAlive()) throw new IllegalArgumentException(); }
-                        catch (RuntimeException ex) { throw new IllegalArgumentException("Invalid kill entity in " + id); }
+                        try { if (!"HOSTILE".equals(target) && !EntityType.valueOf(target).isAlive()) throw new IllegalArgumentException(); }
+                        catch (RuntimeException ex) { throw new IllegalArgumentException("Choose a mob for " + id + "."); }
                     }
                     case NPC -> {
-                        if (!target.startsWith("profile:") || !newProfiles.containsKey(target.substring(8)))
-                            throw new IllegalArgumentException("Invalid NPC objective target in " + id);
+                        if (target.startsWith("profile:")) {
+                            if (!newProfiles.containsKey(target.substring(8)))
+                                throw new IllegalArgumentException("Choose an existing character for " + id + ".");
+                        } else {
+                            try { UUID.fromString(target); }
+                            catch (IllegalArgumentException ex) {
+                                throw new IllegalArgumentException("Choose a character for " + id + ".");
+                            }
+                        }
                     }
                     case BIOME -> { if (target.isBlank()) throw new IllegalArgumentException("Missing biome target in " + id); }
                     case ALTITUDE_ABOVE, ALTITUDE_BELOW, UNDERWATER -> {
@@ -1616,21 +1739,44 @@ public final class QuestFeature extends BaseFeature {
             if (value.rewardCommands() != null) quest.rewardCommands().addAll(value.rewardCommands().stream().filter(Objects::nonNull).map(String::trim).filter(command -> !command.isEmpty()).toList());
             newQuests.put(id, quest);
         }
-        for (QuestDefinition quest : newQuests.values()) for (String required : quest.requirements())
-            if (!newQuests.containsKey(required)) throw new IllegalArgumentException("Quest " + quest.id() + " requires unknown quest " + required);
+        if (!bulk && !delete && (writeQuests ? !newQuests.containsKey(recordId) : !newProfiles.containsKey(recordId)))
+            throw new IllegalArgumentException("The editor did not submit the selected record.");
+        for (QuestDefinition quest : newQuests.values()) {
+            if (bulk || (writeQuests && recordId.equals(quest.id()))) {
+                for (String required : quest.requirements()) if (!newQuests.containsKey(required))
+                    throw new IllegalArgumentException("Quest " + quest.id() + " requires unknown quest " + required);
+            } else if (delete && writeQuests && quest.requirements().contains(recordId)) {
+                throw new IllegalArgumentException("Remove this quest from “" + quest.title() + "” before deleting it.");
+            } else if (delete && writeNpcs && (recordId.equals(quest.startNpcProfile()) || recordId.equals(quest.endNpcProfile())
+                    || quest.objectives().stream().anyMatch(objective -> ("profile:" + recordId).equals(objective.target())))) {
+                throw new IllegalArgumentException("Remove this NPC from “" + quest.title() + "” before deleting it.");
+            }
+        }
 
-        File questTemp = File.createTempFile("quests-", ".yml", questFile.getParentFile());
-        File npcTemp = File.createTempFile("npcs-", ".yml", npcFile.getParentFile());
-        try {
-            QuestDefinitionStore.save(questTemp, newQuests); QuestNpcProfileStore.save(npcTemp, newProfiles);
-            if (questFile.exists()) Files.copy(questFile.toPath(), questFile.toPath().resolveSibling("quests.yml.bak"), StandardCopyOption.REPLACE_EXISTING);
-            if (npcFile.exists()) Files.copy(npcFile.toPath(), npcFile.toPath().resolveSibling("npcs.yml.bak"), StandardCopyOption.REPLACE_EXISTING);
-            Files.move(questTemp.toPath(), questFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
-            Files.move(npcTemp.toPath(), npcFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
-        } finally { Files.deleteIfExists(questTemp.toPath()); Files.deleteIfExists(npcTemp.toPath()); }
+        if (writeQuests) {
+            File temp = File.createTempFile("quests-", ".yml", questFile.getParentFile());
+            try {
+                QuestDefinitionStore.save(temp, newQuests);
+                replaceEditorFile(temp, questFile);
+            } finally { Files.deleteIfExists(temp.toPath()); }
+        }
+        if (writeNpcs) {
+            File temp = File.createTempFile("npcs-", ".yml", npcFile.getParentFile());
+            try {
+                QuestNpcProfileStore.save(temp, newProfiles);
+                replaceEditorFile(temp, npcFile);
+            } finally { Files.deleteIfExists(temp.toPath()); }
+        }
         for (QuestNpcProfile existing : npcProfiles.values()) if (!newProfiles.containsKey(existing.id())) removeProfileEntities(existing);
         quests.clear(); quests.putAll(newQuests); npcProfiles.clear(); npcProfiles.putAll(newProfiles); registerMarkers();
-        return "Saved " + quests.size() + " quests and " + npcProfiles.size() + " NPC profiles";
+        return bulk ? "Saved " + quests.size() + " quests and " + npcProfiles.size() + " NPC profiles" :
+            (delete ? "Removed " : "Saved ") + (writeQuests ? "quest." : "NPC.");
+    }
+
+    private static void replaceEditorFile(File temp, File destination) throws IOException {
+        if (destination.exists()) Files.copy(destination.toPath(), destination.toPath().resolveSibling(destination.getName() + ".bak"),
+            StandardCopyOption.REPLACE_EXISTING);
+        Files.move(temp.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING);
     }
 
     private String requireEditorId(String raw, String type) {
@@ -2241,7 +2387,7 @@ public final class QuestFeature extends BaseFeature {
             npcProfiles.put(id, new QuestNpcProfile(id, join(ctx.args(), 4))); saveNpcProfiles(); showNpcProfiles(ctx); return;
         }
         QuestNpcProfile profile = npcProfiles.get(id);
-        if (profile == null) { ctx.error("NPC profile not found."); return; }
+        if (profile == null) { ctx.error("Character not found."); return; }
         switch (action) {
             case "edit" -> editNpcProfile(ctx, profile);
             case "teleport" -> {

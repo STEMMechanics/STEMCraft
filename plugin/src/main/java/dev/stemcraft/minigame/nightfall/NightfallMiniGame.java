@@ -1,5 +1,7 @@
 package dev.stemcraft.minigame.nightfall;
 
+import dev.stemcraft.minigame.MinigameEditorDefinition.Setting;
+import dev.stemcraft.minigame.MinigameEditorDefinition;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.config.ConfigFile;
 import dev.stemcraft.api.config.ConfigSection;
@@ -11,6 +13,7 @@ import dev.stemcraft.api.service.world.WorldChangeSession;
 import dev.stemcraft.api.util.PlaceholderUtil;
 import dev.stemcraft.api.util.StringUtil;
 import dev.stemcraft.exception.MiniGameInvalidArenaConfigException;
+import dev.stemcraft.minigame.MiniGameConfigSupport;
 import dev.stemcraft.minigame.BaseMiniGame;
 import dev.stemcraft.minigame.MiniGameHudConfigSupport;
 import org.bukkit.Location;
@@ -76,7 +79,7 @@ public class NightfallMiniGame extends BaseMiniGame {
             .registerArenaPlaceholder("phase-line", (arena, team, player) -> arena == null ? "-" : phaseLine(arena))
             .registerPlayerPlaceholder("lives-left", (arena, team, player) -> player == null ? "0" : Integer.toString(livesLeft(player)));
 
-        configFile = api.config().load("nightfall.yml");
+        configFile = MiniGameConfigSupport.loadFile(api, "nightfall", true);
         if (configFile == null) {
             api.messages().warn("Nightfall config could not be loaded.");
             return;
@@ -1075,5 +1078,40 @@ public class NightfallMiniGame extends BaseMiniGame {
             section.set(key, newValue);
             return true;
         }
+    }
+
+    @Override public MinigameEditorDefinition editorDefinition() {
+        return new MinigameEditorDefinition("nightfall", "Nightfall", configFile, java.util.List.of(
+            Setting.text("name", "Arena name", "Arena details", 80),
+            Setting.integer("min-players", "Minimum players to start", "Arena details", 1, 64),
+            Setting.integer("start-countdown-seconds", "Lobby countdown (seconds)", "Round timing", 1, 60, 30),
+            Setting.integer("ending-seconds", "Results screen (seconds)", "Round timing", 1, 300),
+            Setting.integer("prep-seconds", "Time to prepare (seconds)", "Round timing", 0, 3600, 300),
+            Setting.integer("lives", "Lives per player", "Game rules", 1, 50, 3),
+            Setting.toggle("allow-late-join", "Allow players to join after the round starts", "Game rules", false),
+            Setting.integer("zombie-base-nightly-spawns", "Zombies on the first night", "Zombies", 0, 128, 4),
+            Setting.integer("zombie-nightly-spawn-increase", "Extra zombies each night", "Zombies", 0, 64, 3),
+            Setting.integer("zombie-wave-size", "Zombies per wave", "Zombies", 1, 64, 2),
+            Setting.integer("zombie-wave-interval-seconds", "Time between waves (seconds)", "Zombies", 1, 300, 8),
+            Setting.decimal("zombie-nightly-health-multiplier", "Zombie health multiplier per night", "Zombies", 1, 5, 1.05),
+            Setting.integer("zombie-spawn-radius-min", "Minimum zombie spawn distance", "Zombies", 1, 128, 20),
+            Setting.integer("zombie-spawn-radius-max", "Maximum zombie spawn distance", "Zombies", 1, 128, 30),
+            Setting.integer("drop-min-seconds", "Minimum time between supply drops (seconds)", "Supply drops", 0, 300, 1).help("Set both delays to 0 to turn drops off."),
+            Setting.integer("drop-max-seconds", "Maximum time between supply drops (seconds)", "Supply drops", 0, 300, 5),
+            Setting.integer("drop-loot-min-stacks", "Minimum stacks per drop", "Supply drops", 1, 64, 2),
+            Setting.integer("drop-loot-max-stacks", "Maximum stacks per drop", "Supply drops", 1, 64, 4),
+            Setting.integer("drop-max-active-items", "Maximum active drops", "Supply drops", 0, 128, 10),
+            Setting.integer("drop-group-distance", "Supply drop group distance (blocks)", "Supply drops", 0, 256, 100),
+            Setting.integer("blood-moon-chance", "Chance of a blood moon (%)", "Blood moons", 0, 100, 0),
+            Setting.decimal("blood-moon-zombie-spawn-multiplier", "Blood moon zombie multiplier", "Blood moons", 1, 10, 2.0),
+            Setting.integer("blood-moon-baby-zombie-chance", "Chance of a baby zombie (%)", "Blood moons", 0, 100, 20),
+            Setting.integer("blood-moon-tnt-zombie-chance", "Chance of a TNT zombie (%)", "Blood moons", 0, 100, 3)), java.util.List.of(), edits -> {
+            edits.ascending("drop-min-seconds", 1, "drop-max-seconds", 5, "Maximum drop delay cannot be lower than minimum drop delay.");
+            edits.ascending("drop-loot-min-stacks", 2, "drop-loot-max-stacks", 4, "Maximum drop stacks cannot be lower than minimum drop stacks.");
+            edits.ascending("zombie-spawn-radius-min", 20, "zombie-spawn-radius-max", 30, "Maximum zombie spawn distance cannot be lower than the minimum.");
+            if ((edits.values().containsKey("drop-min-seconds") || edits.values().containsKey("drop-max-seconds"))
+                && ((edits.number("drop-min-seconds", 1) == 0) != (edits.number("drop-max-seconds", 5) == 0)))
+                throw new IllegalArgumentException("Set both drop delays to 0 to turn drops off.");
+        });
     }
 }

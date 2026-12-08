@@ -90,6 +90,8 @@ public class Coordinates extends BaseFeature {
     /**
      * Called when the feature is requested to be enabled.
      */
+    @Override public boolean supportsLiveSettings() { return true; }
+
     @Override
     public void onEnable() {
         bossBarEnabledKey = new NamespacedKey(STEMCraft.getPlugin(), "coordinate-boss-bar-enabled");
@@ -335,8 +337,18 @@ public class Coordinates extends BaseFeature {
 
     @Override public void onReload() {
         super.onReload();
+        boolean previousBossBar = defaultBossBarEnabled;
+        boolean previousActionBar = defaultActionBarEnabled;
+        defaultBossBarEnabled = getConfigSection().getBoolean("defaults.boss-bar", false);
+        defaultActionBarEnabled = getConfigSection().getBoolean("defaults.action-bar", false);
         staticSectionComponents.clear();
         for (CoordData data : coordBars.values()) data.lastBossBarTitle = null;
+        if (previousBossBar != defaultBossBarEnabled || previousActionBar != defaultActionBarEnabled) {
+            for (Player player : Bukkit.getOnlinePlayers()) {
+                removeCoordBars(player);
+                restoreCoordBars(player);
+            }
+        }
     }
 
 }

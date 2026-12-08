@@ -1,0 +1,5 @@
+pack:
+  enabled: true
+  namespace: workshop_rule_lab
+  description: "A sandbox pack for practising visual item rules on a local rehearsal server."
+  dependencies: []

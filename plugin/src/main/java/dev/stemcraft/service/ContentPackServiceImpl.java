@@ -26,6 +26,8 @@ import dev.stemcraft.api.service.editor.EditorWebContext;
 import dev.stemcraft.api.service.editor.EditorWebModule;
 import dev.stemcraft.api.service.editor.EditorWebResponse;
 import dev.stemcraft.api.service.editor.WebView;
+import dev.stemcraft.api.service.editor.WebViewAdvanced;
+import dev.stemcraft.api.service.editor.WebViewStarters;
 import dev.stemcraft.api.service.editor.WebViewBadge;
 import dev.stemcraft.api.service.editor.WebViewButton;
 import dev.stemcraft.api.service.editor.WebViewCards;
@@ -34,6 +36,7 @@ import dev.stemcraft.api.service.editor.WebViewDialog;
 import dev.stemcraft.api.service.editor.WebViewDataEditor;
 import dev.stemcraft.api.service.editor.WebViewEmpty;
 import dev.stemcraft.api.service.editor.WebViewField;
+import dev.stemcraft.api.service.editor.WebViewFields;
 import dev.stemcraft.api.service.editor.WebViewForm;
 import dev.stemcraft.api.service.editor.WebViewItem;
 import dev.stemcraft.api.service.editor.WebViewList;
@@ -316,7 +319,7 @@ public final class ContentPackServiceImpl extends BaseService implements Content
             String content = "pack:\n"
                 + "  enabled: false\n"
                 + "  namespace: " + namespace + "\n"
-                + "  description: \"Workshop content pack\"\n"
+                + "  description: \"\"\n"
                 + "  dependencies: []\n\n"
                 + "# Add custom-items, recipes, loot, and abilities under configs/*.yml.\n";
             Files.writeString(directory.toPath().resolve("config.yml"), content);
@@ -621,7 +624,12 @@ public final class ContentPackServiceImpl extends BaseService implements Content
     /** Return a mutable configuration value for a structured editor operation. */
     Object editorValue(@NotNull String packId, @NotNull String relativePath, @NotNull String path) {
         ContentPackDocument document = findDocument(packId, relativePath);
-        return document == null ? null : document.config().get(path);
+        if (document == null) return null;
+        ConfigSection config = document.config();
+        // Bukkit returns a section, rather than a Map, for values reloaded from YAML.
+        // Convert it before callers merge fields so saving one entry preserves the rest.
+        return config.isSection(path) ? configurationMap(config, path)
+            : normalizeConfigValue(config.get(path), 0);
     }
 
     /** Create a new config document inside a pack, then rediscover it safely. */
@@ -728,6 +736,9 @@ public final class ContentPackServiceImpl extends BaseService implements Content
                 Map<?, ?> body = EDITOR_GSON.fromJson(request.bodyAsString(), Map.class);
                 String action = body.get("action") == null ? "" : String.valueOf(body.get("action"));
                 String id = body.get("id") == null ? "" : String.valueOf(body.get("id"));
+                // Preserve explicit legacy IDs from API callers; only names entered in the browser are slugged.
+                if ("create".equalsIgnoreCase(action) && body.get("name") instanceof String name)
+                    id = EditorSlugs.packId(name.strip());
                 boolean success = switch (action.toLowerCase(Locale.ROOT)) {
                     case "create" -> create(id, body.get("template") == null ? null : String.valueOf(body.get("template")));
                     case "enable" -> enable(id);
@@ -747,7 +758,19 @@ public final class ContentPackServiceImpl extends BaseService implements Content
                     result.put("errors", validation.errors());
                     result.put("warnings", validation.warnings());
                 }
-                result.put("message", success ? "Done!" : "That pack action could not be completed.");
+                if ("create".equalsIgnoreCase(action) && success) result.put("editorQuery", Map.of("pack", normalizeId(id)));
+                if ("validate".equalsIgnoreCase(action)) success = Boolean.TRUE.equals(result.get("success"));
+                result.put("message", switch (action.toLowerCase(Locale.ROOT)) {
+                    case "create" -> success ? "Pack created. Turn it on when you’re ready to try it."
+                        : "That pack name may already be in use. Try a different name.";
+                    case "enable" -> success ? "Pack is on. Players can now use its changes."
+                        : "The pack couldn’t be turned on. Check that it and any packs it needs are ready.";
+                    case "disable" -> success ? "Pack is off. Your work is still saved." : "The pack couldn’t be turned off.";
+                    case "reload" -> success ? "Pack changes reloaded." : "The pack couldn’t be reloaded. The previous working version is still in use.";
+                    case "delete" -> success ? "Pack moved to server trash." : "The pack couldn’t be deleted.";
+                    case "validate" -> success ? "Pack check passed." : "This pack needs attention. Open its details to see what needs fixing.";
+                    default -> "That pack action isn’t available.";
+                });
                 return json(success ? 200 : 400, result);
             }
             return text(405, "Method not allowed.");
@@ -764,7 +787,7 @@ public final class ContentPackServiceImpl extends BaseService implements Content
         @Override public @NotNull String id() { return "packs"; }
         @Override public @NotNull String title() { return "Packs"; }
         @Override public @NotNull String icon() { return "package"; }
-        @Override public @NotNull String description() { return "Manage content packs and their files."; }
+        @Override public @NotNull String description() { return "Keep your custom items, drops and recipes together."; }
         @Override public @NotNull String readPermission() { return "stemcraft.command.stemcraft.pack"; }
         @Override public @NotNull String writePermission() { return "stemcraft.command.stemcraft.pack"; }
 
@@ -783,18 +806,26 @@ public final class ContentPackServiceImpl extends BaseService implements Content
                                                           @NotNull WebServiceRequest request) {
         String selectedId = request.queryParam("pack");
         if (selectedId == null || selectedId.isBlank()) {
-            List<WebViewItem> items = packs().stream()
-                .map(info -> new WebViewItem(info.id(), info.id(),
-                    info.description().isBlank() ? "Content pack" : info.description(),
-                    packBadges(info),
-                    WebViewButton.navigate("open-" + info.id(), "Open", Map.of("pack", info.id()))))
+            var available = packs();
+            List<WebViewItem> items = available.stream()
+                .map(info -> new WebViewItem(info.id(), EditorLabels.title(info.id()),
+                    info.description().isBlank() ? "Custom Minecraft content" : info.description(), packBadges(info),
+                    WebViewButton.navigate("open-" + info.id(), "Open pack", Map.of("pack", info.id()))))
                 .toList();
-            List<WebViewButton> actions = context.writable()
-                ? List.of(createPackAction()) : List.of();
-            return new WebView("packs", "Content packs", "", context.writable(), List.of(
-                new WebViewPanel("Content packs", 1, List.of(new WebViewCards(items, 3)), List.of(),
-                    packs().size() + " pack" + (packs().size() == 1 ? "" : "s"))
-            )).withTopbarActions(actions);
+            List<WebViewComponent> panels = new ArrayList<>();
+            if (context.writable()) {
+                List<WebViewStarters.Starter> starters = new ArrayList<>();
+                starters.add(new WebViewStarters.Starter("Blank pack", "Start with an empty pack for your own creations.", "package", createPackAction(false)));
+                var workshopExample = find("stemcraft-workshop");
+                if (workshopExample != null && workshopExample.valid())
+                    starters.add(new WebViewStarters.Starter("Workshop example", "Open a copy of a pack with ready-made ideas to change.", "cube", createPackAction(true)));
+                panels.add(new WebViewPanel("Make a pack",
+                    "A pack keeps the things you make together.", 1, List.of(new WebViewStarters(starters)), List.of(), ""));
+            }
+            panels.add(new WebViewPanel("Find a pack", 1,
+                List.of(new WebViewCards(items, 3, "There are no packs yet.", "Search packs")), List.of(),
+                available.size() + (available.size() == 1 ? " pack" : " packs")));
+            return new WebView("packs", "Packs", "", context.writable(), panels);
         }
 
         ContentPackInfo info = find(selectedId);
@@ -810,31 +841,44 @@ public final class ContentPackServiceImpl extends BaseService implements Content
             return contentPackDataView(context, info, selectedFile, Map.of("pack", info.id()));
         }
 
-        List<WebViewButton> actions = context.writable() ? packActions(info) : List.of();
+        String title = EditorLabels.title(info.id());
+        var packQuery = Map.of("pack", info.id());
+        List<WebViewItem> shortcuts = new ArrayList<>(List.of(
+            new WebViewItem("items", "Items", "Make something players can hold, eat, or use.", List.of(),
+                WebViewButton.moduleNavigate("pack-items", "Open items", "items", packQuery)),
+            new WebViewItem("drops", "Drops", "Choose what falls out when a block breaks or a mob is defeated.", List.of(),
+                WebViewButton.moduleNavigate("pack-drops", "Open drops", "loot", packQuery))));
         List<WebViewItem> documents = editorDocuments().stream()
             .filter(document -> info.id().equals(document.get("pack")))
             .map(document -> {
                 String file = String.valueOf(document.get("file"));
-                WebViewButton open = Boolean.TRUE.equals(document.get("hasItems"))
-                    ? WebViewButton.moduleNavigate("edit-items-" + file.hashCode(), "Edit items", "items", Map.of("pack", info.id()))
-                    : Boolean.TRUE.equals(document.get("hasLoot"))
-                        ? WebViewButton.moduleNavigate("edit-drops-" + file.hashCode(), "Edit drops", "loot", Map.of("pack", info.id()))
-                        : file.endsWith("agriculture.yml")
-                            ? WebViewButton.moduleNavigate("edit-agriculture-" + file.hashCode(), "Edit farming and gathering",
-                                "agriculture", Map.of("pack", info.id(), "file", file))
-                            : WebViewButton.navigate("open-file-" + file.hashCode(), "Open", Map.of("pack", info.id(), "file", file));
-                return new WebViewItem(file, documentTitle(file), documentDescription(file), List.of(), open);
-            })
-            .toList();
-        List<WebViewComponent> components = List.of(
-            new WebViewSubview(info.id(), WebViewButton.navigate("back", "Back", Map.of())),
-            new WebViewPanel(info.id(), info.description().isBlank() ? "Content pack" : info.description(), 1,
-                List.of(new WebViewValidation(info.validationErrors(), "No validation issues found."),
-                    new WebViewMetadata(info.dependencies(), info.resourcePackRebuildRequired())), actions, ""),
-            new WebViewPanel("Configuration files", 1,
-                List.of(new WebViewList("", documents, true, "Search files", "This pack has no configuration files.")))
-        );
-        return new WebView("packs", info.id(), "", context.writable(), components);
+                var query = Map.of("pack", info.id(), "file", file);
+                if (file.endsWith("agriculture.yml"))
+                    shortcuts.add(new WebViewItem(file, "Farming and gathering", documentDescription(file), List.of(),
+                        WebViewButton.moduleNavigate("pack-farming-" + file.hashCode(), "Open farming", "agriculture", query)));
+                if (file.endsWith("recipes.yml"))
+                    shortcuts.add(new WebViewItem(file, "Crafting recipes", documentDescription(file), List.of(),
+                        WebViewButton.navigate("pack-recipes-" + file.hashCode(), "Open recipes", query)));
+                return new WebViewItem(file, EditorLabels.title(documentTitle(file)), file, List.of(),
+                    WebViewButton.navigate("open-file-" + file.hashCode(), "Open file", query));
+            }).toList();
+        List<WebViewComponent> components = new ArrayList<>();
+        components.add(new WebViewSubview(title, WebViewButton.navigate("back", "All packs", Map.of())));
+        String status = !info.valid() ? "This pack needs attention before it can run."
+            : info.enabled() ? "This pack is on. Players can use its changes in Minecraft."
+            : "This pack is off. You can still edit it. Turn it on to use your changes in Minecraft.";
+        List<WebViewComponent> statusContents = new ArrayList<>();
+        if (!info.validationErrors().isEmpty()) statusContents.add(new WebViewValidation(info.validationErrors(), ""));
+        if (info.resourcePackRebuildRequired()) statusContents.add(new WebViewNotice("Minecraft may need an updated resource pack to show new textures."));
+        components.add(new WebViewPanel(info.enabled() ? "Pack is on" : "Pack is off", status, 1,
+            statusContents, context.writable() ? List.of(packToggle(info)) : List.of(), ""));
+        components.add(new WebViewPanel("What would you like to make?", 1, List.of(new WebViewCards(shortcuts, 3))));
+        List<WebViewComponent> advanced = new ArrayList<>();
+        advanced.add(new WebViewMetadata(info.dependencies(), info.resourcePackRebuildRequired()));
+        advanced.add(new WebViewList("", documents, true, "Search files", "This pack has no files."));
+        components.add(new WebViewPanel("Pack tools", 1, List.of(new WebViewAdvanced("Advanced files and maintenance",
+            List.of(new WebViewPanel("Pack files", 1, advanced, context.writable() ? packActions(info) : List.of(), ""))))));
+        return new WebView("packs", title, info.description(), context.writable(), components);
     }
 
     private WebView contentPackDataView(EditorWebContext context, ContentPackInfo pack, String file,
@@ -876,15 +920,17 @@ public final class ContentPackServiceImpl extends BaseService implements Content
             List<WebViewField> fields = List.of(
                 new WebViewField("text", "data.pack.namespace", "Item namespace", String.valueOf(packSettings.get("namespace")),
                     "For example: stemcraft_farming", true, "[a-z0-9._-]+", List.of(), Map.of(), false)
-                    .withHelp("This lowercase prefix is used for custom item and resource IDs in this pack."),
+                    .withHelp("This lowercase prefix is used for custom item and resource IDs in this pack.").advanced(),
                 WebViewField.textarea("data.pack.description", "Pack description",
                     String.valueOf(packSettings.get("description")), true)
                     .withHelp("A short explanation shown to people choosing a pack."),
                 new WebViewField("multiselect", "data.pack.dependencies", "Packs this pack needs", "", "", false,
                     null, dependencyOptions, Map.of(), true)
-                    .withHelp("Choose other packs that must be enabled for this pack to work. Leave empty when it stands alone.")
+                    .withHelp("Choose other packs that must be enabled for this pack to work. Leave empty when it stands alone.").advanced()
             );
-            WebViewForm form = new WebViewForm("content-pack-settings-editor", fields, List.of(),
+            WebViewForm form = new WebViewForm("content-pack-settings-editor", List.of(fields.get(1)),
+                List.of(new WebViewAdvanced("Advanced pack settings", List.of(new WebViewFields(
+                    List.of(fields.get(0), fields.get(2)), 2)))),
                 context.writable() ? List.of(save) : List.of(), 2, "", true, "");
             return new WebView("packs", "Pack details", description, context.writable(), List.of(
                 new WebViewSubview(title, WebViewButton.navigate("back-to-pack", "Back to pack", backQuery)),
@@ -939,39 +985,40 @@ public final class ContentPackServiceImpl extends BaseService implements Content
         return "Edit the settings used by this content pack.";
     }
 
-    private @NotNull WebViewButton createPackAction() {
-        WebViewDialog dialog = new WebViewDialog("New content pack", "Create pack", List.of(
-            WebViewField.text("id", "Pack ID", "my-pack", true, "[a-z0-9][a-z0-9_-]*"),
-            WebViewField.select("template", "Template", List.of(
-                new WebViewOption("", "Blank pack"),
-                new WebViewOption("workshop", "Workshop example")))
+    private @NotNull WebViewButton createPackAction(boolean example) {
+        WebViewDialog dialog = new WebViewDialog(example ? "Make an example pack" : "Make a blank pack", "Create pack", List.of(
+            WebViewField.text("name", "Name your pack", "For example: Forest adventures", true, null)
+                .withHelp("Use a name that helps you find your work. Spaces are okay.")
         ));
-        return WebViewButton.dialog("create", "New pack", "primary", "action",
-            Map.of("action", "create"), dialog);
+        return WebViewButton.dialog("create", example ? "Use example" : "Make blank pack", "primary", "action",
+            Map.of("action", "create", "template", example ? "workshop" : ""), dialog);
+    }
+
+    private @NotNull WebViewButton packToggle(@NotNull ContentPackInfo info) {
+        return WebViewButton.request(info.enabled() ? "disable" : "enable",
+            info.enabled() ? "Turn off" : "Turn on", info.enabled() ? "warn" : "good", "action",
+            Map.of("action", info.enabled() ? "disable" : "enable", "id", info.id()));
     }
 
     private @NotNull List<WebViewButton> packActions(@NotNull ContentPackInfo info) {
-        List<WebViewButton> actions = new ArrayList<>();
-        actions.add(WebViewButton.request("validate", "Validate", "default", "action",
-            Map.of("action", "validate", "id", info.id())));
-        actions.add(WebViewButton.request("reload", "Reload pack", "default", "action",
-            Map.of("action", "reload", "id", info.id())));
-        actions.add(WebViewButton.request(info.enabled() ? "disable" : "enable",
-            info.enabled() ? "Disable" : "Enable", info.enabled() ? "warn" : "good", "action",
-            Map.of("action", info.enabled() ? "disable" : "enable", "id", info.id())));
-        actions.add(WebViewButton.request("delete", "Delete", "danger", "action",
-            Map.of("action", "delete", "id", info.id())).confirmation("Delete content pack '" + info.id() + "'?"));
-        return List.copyOf(actions);
+        return List.of(
+            WebViewButton.request("validate", "Check pack", "default", "action",
+                Map.of("action", "validate", "id", info.id())),
+            WebViewButton.request("reload", "Reload pack", "default", "action",
+                Map.of("action", "reload", "id", info.id())),
+            WebViewButton.request("delete", "Delete pack", "danger", "action",
+                Map.of("action", "delete", "id", info.id())).confirmation(
+                    "Move ‘" + EditorLabels.title(info.id()) + "’ to server trash? Its changes will stop working in Minecraft."));
     }
 
     private @NotNull List<WebViewBadge> packBadges(@NotNull ContentPackInfo info) {
         List<WebViewBadge> badges = new ArrayList<>();
         if (!info.valid()) badges.add(new WebViewBadge("Needs attention", "bad"));
-        else if (info.enabled()) badges.add(new WebViewBadge("Enabled", "good"));
-        else badges.add(new WebViewBadge("Disabled", "default"));
+        else if (info.enabled()) badges.add(new WebViewBadge("On", "good"));
+        else badges.add(new WebViewBadge("Off", "default"));
         if (!info.validationErrors().isEmpty()) {
             int count = info.validationErrors().size();
-            badges.add(new WebViewBadge(count + " validation issue" + (count == 1 ? "" : "s"), "default"));
+            badges.add(new WebViewBadge(count + (count == 1 ? " thing to fix" : " things to fix"), "default"));
         }
         return List.copyOf(badges);
     }
@@ -1065,6 +1112,11 @@ public final class ContentPackServiceImpl extends BaseService implements Content
                     + "' could not activate; specialist registration failed.");
             }
         }
+    }
+
+    /** Internal read-only listing for editors that do not need to revalidate each pack. */
+    List<String> enabledPackIds() {
+        return packs.values().stream().filter(pack -> pack.enabled).map(pack -> pack.id).toList();
     }
 
     private void discover() {
@@ -1342,7 +1394,8 @@ public final class ContentPackServiceImpl extends BaseService implements Content
                 for (int index = 0; index < effects.size(); index++) {
                     if (!(effects.get(index) instanceof Map<?, ?> effect)) continue;
                     String type = String.valueOf(effect.containsKey("type") ? effect.get("type") : "");
-                    if (Registry.MOB_EFFECT.get(NamespacedKey.minecraft(type.toLowerCase(Locale.ROOT))) == null)
+                    NamespacedKey key = NamespacedKey.fromString(type.toLowerCase(Locale.ROOT));
+                    if (key == null || Registry.MOB_EFFECT.get(key) == null)
                         errors.add(path + "." + entry.getKey() + ".potion.effects[" + index + "].type is unknown.");
                 }
             } else if (potion instanceof String reference && !reference.isBlank()

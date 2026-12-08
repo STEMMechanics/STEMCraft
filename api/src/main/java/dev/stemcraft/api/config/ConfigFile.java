@@ -24,6 +24,7 @@ import dev.stemcraft.api.service.config.ConfigChangeEvent;
 import dev.stemcraft.api.service.config.ConfigSaveResult;
 import dev.stemcraft.api.service.config.ConfigSubscription;
 
+import java.util.Map;
 import java.util.function.Consumer;
 
 /**
@@ -85,6 +86,16 @@ public interface ConfigFile extends ConfigSection {
      */
     default ConfigSaveResult saveYaml(String yaml, String expectedRevision) {
         return ConfigSaveResult.failure(revision(), "This configuration implementation does not support YAML editor saves.");
+    }
+
+    /** Atomically saves just these paths, against a previously read revision. */
+    default ConfigSaveResult saveValues(Map<String, Object> values, String expectedRevision) {
+        return ConfigSaveResult.failure(revision(), "This configuration implementation does not support checked settings saves.");
+    }
+
+    /** Saves coupled values only if nothing changed on disk since the view was read. */
+    default ConfigSaveResult saveValuesStrict(Map<String, Object> values, String expectedRevision) {
+        return ConfigSaveResult.failure(revision(), "This configuration implementation does not support strict settings saves.");
     }
 
     /** Returns the revision of the last successfully loaded or saved disk contents. */

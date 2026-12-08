@@ -1,10 +1,13 @@
 package dev.stemcraft.minigame.volcano;
 
+import dev.stemcraft.minigame.MinigameEditorDefinition.Setting;
+import dev.stemcraft.minigame.MinigameEditorDefinition;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.config.ConfigFile;
 import dev.stemcraft.api.config.ConfigSection;
 import dev.stemcraft.api.minigame.MiniGame;
 import dev.stemcraft.api.minigame.MiniGameArena;
+import dev.stemcraft.minigame.MiniGameConfigSupport;
 import dev.stemcraft.minigame.BaseMiniGame;
 import dev.stemcraft.minigame.MiniGameHudConfigSupport;
 import org.bukkit.World;
@@ -40,14 +43,27 @@ public final class VolcanoMiniGame extends BaseMiniGame {
         game.registerArenaPlaceholder("winner", (a, _, _) -> a == null ? "-" : a.get("winner", String.class, "-"));
         game.registerPlayerPlaceholder("progress", (_, _, p) -> p == null ? "-" : handler.progress(p.arena(), p.getPlayer()));
         game.registerPlayerPlaceholder("survival-time", (_, _, p) -> p == null ? "00:00" : handler.survivalTime(p.arena(), p.getPlayer()));
-        configFile = api.config().load(NAMESPACE + ".yml");
+        configFile = MiniGameConfigSupport.loadFile(api, NAMESPACE, true);
         if (configFile == null) throw new IllegalStateException("Cannot load " + NAMESPACE + ".yml");
-        configureRewards(game, configFile);
-        applyHud(game, configFile);
+        applySettings();
         handler.registerListeners();
         new VolcanoCommand(api, this).register();
         config = new VolcanoConfig(api, this, configFile);
         config.loadArenas();
+        watchConfigWhenSafe(configFile, game, this::reloadFromConfig);
+    }
+
+    private void applySettings() {
+        configureRewards(game, configFile);
+        applyHud(game, configFile);
+    }
+
+    private boolean reloadFromConfig() {
+        if (!reloadConfigFile(configFile)) return false;
+        applySettings();
+        unloadArenas(game);
+        config.loadArenas();
+        return true;
     }
 
     static void applyHud(MiniGame game, ConfigSection config) {
@@ -94,5 +110,14 @@ public final class VolcanoMiniGame extends BaseMiniGame {
     void delete(MiniGameArena arena) {
         game.removeArena(arena.id());
         config.delete(arena.id());
+    }
+
+    @Override public MinigameEditorDefinition editorDefinition() {
+        return new MinigameEditorDefinition(NAMESPACE, TITLE, configFile, java.util.List.of(
+            Setting.text("name", "Arena name", "Arena details", 80),
+            Setting.integer("min-players", "Minimum players to start", "Arena details", 1, 64),
+            Setting.integer("countdown", "Lobby countdown (seconds)", "Round timing", 1, 60, 30),
+            Setting.integer("start-delay-seconds", "Preparation time (seconds)", "Round timing", 0, 60, 15),
+            Setting.integer("round-seconds", "Round length (seconds)", "Round timing", 1, 3600)), MinigameEditorDefinition.rewards(configFile));
     }
 }

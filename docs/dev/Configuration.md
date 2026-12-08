@@ -166,11 +166,12 @@ must not create their own `WatchService`, poller, or YAML merge implementation.
 External monitoring is opt-in:
 
 ```java
-ConfigFile file = api.config().load("minigames.yml", false);
-api.config().watch(file);
+ConfigFile file = api.config().load("feature.yml", false);
+// Register only when the owner has a loaded file.
 ConfigSubscription subscription = api.config().onChange(file, event -> {
-    if (event.origin() == ConfigChangeOrigin.EXTERNAL && event.affects("games.spleef")) {
-        applySpleefSettingsAtTheNextSafePoint();
+    if ((event.origin() == ConfigChangeOrigin.EXTERNAL || event.origin() == ConfigChangeOrigin.EDITOR)
+            && event.affects("rules")) {
+        applyRulesAtTheNextSafePoint();
     }
 });
 ```
@@ -182,9 +183,10 @@ section as well as a leaf edit.
 
 Change events are emitted only after a valid YAML tree is active. Their origin is
 `INTERNAL` for `ConfigSection.set`/`remove` and related mutations, `EXTERNAL`
-for a monitored disk edit, and `RELOAD` for an explicit `ConfigFile.reload()`.
-Events include changed paths, old/new value snapshots, and the accepted disk
-revision. Invalid external YAML is logged and ignored; the last valid active tree
+for a monitored disk edit, `EDITOR` for a committed `saveValues` patch, and
+`RELOAD` for an explicit `ConfigFile.reload()`.
+In-process events include changed paths, old/new value snapshots, and the
+accepted disk revision. The editor stream sends a refresh hint only. Invalid external YAML is logged and ignored; the last valid active tree
 remains in use.
 
 ### Save policy
@@ -210,7 +212,8 @@ wins that race, the result is a failed save, the local paths remain dirty, and n
 automatic retry or success event is emitted.
 
 The editor-facing `ConfigFile.saveYaml(yaml, expectedRevision)` method uses the
-same server-side merge and revision check. Browser drafts therefore remain a UI
+same server-side merge and revision check. Prefer `saveValues` with an explicit
+owner-controlled list of paths for structured settings. Browser drafts therefore remain a UI
 concern: a stale revision is rejected, while unrelated disk edits can still be
 merged for path-level changes. Editor modules should keep the draft visible and
 offer reload/discard after a conflict instead of replacing it with the server
@@ -222,3 +225,58 @@ pack change is restored through ConfigService. Minigames with live monitoring us
 `BaseMiniGame.watchConfigWhenSafe`; a reload waits until all arenas are empty so an
 active round is not interrupted. Other services remain on their existing manual
 reload or restart lifecycle until they explicitly opt in.
+
+## Live configuration and storage ownership
+
+| Kind | Source of truth | When changes take effect |
+| --- | --- | --- |
+| Bootstrap (web binding, authentication, integrations, storage locations) | Root `config.yml` | Restart; never exposed through Settings |
+| Feature and service rules | Owner's existing YAML; use a content pack for shareable gameplay content | Owner chooses immediate, idle/next round, or restart |
+| Locale and UI text | Locale files, owned by the message service | Owner reload only |
+| Player progress, statistics, punishments and generated state | `database.db` and existing runtime stores | Service/API only, not editable settings |
+
+New minigame files are grouped as `minigames/<game>.yml`. Existing flat files
+stay where they are and take precedence. To move a file, stop the server, back
+it up, move it to the minigames folder and verify the arenas after restart.
+
+The admin-only editor has two sections:
+
+- **Minigames** lists each registered game in the sidebar, with separate game
+  defaults and per-arena pages. Each minigame owns its controls and domain
+  validation in `editorDefinition()`. The shared editor provides navigation,
+  typed fields, revision checks and error feedback.
+- **Settings** covers explicitly registered server-wide gameplay options,
+  including AFK, distance difficulty, selection previews, coordinates, the night
+  skip and welcome summaries. Active owners listen for accepted YAML and editor
+  changes without restarting. Changing AFK timing gives players a fresh kick
+  window. Distance difficulty only changes newly spawned mobs.
+
+The editor does not accept arbitrary YAML or file paths. For game settings with
+coupled values, `ConfigFile.saveValuesStrict` checks the entire file revision
+against disk, including edits the watcher has not seen yet. It rejects stale
+forms or overlapping unsaved edits without writing a partial update. Server-wide
+edits leave unrelated in-memory changes pending; arena saves wait for unsaved setup
+work to be saved in Minecraft. Arena geometry,
+spawn layouts, server authentication, integrations and the database stay outside
+these pages.
+
+Minigames consume validated YAML changes from disk and checked browser saves.
+They defer reloading until all of that game's arenas are idle, waiting or disabled and
+unoccupied, including spectators. Setup and cleanup count as busy. This means
+another occupied arena can delay application for the whole game. To turn off
+automatic minigame reloads, set `live-config.minigames: false` and restart.
+YAML syntax checks are shared; arena/world rules remain the owner's job.
+
+Features can use `ConfigService.onChange(file, path, listener)` for registered
+files. `watchDirectory` observes direct .yml/.yaml additions, removals and
+modifications in a feature-owned folder during the five-second reconciliation
+pass. It batches changes and does not load newly discovered files by itself.
+Treat notifications as a request to load a candidate, validate it, then
+replace runtime settings only at the feature's safe point. Close subscriptions
+when the owner stops; do not scan runtime records or secrets.
+
+For subsequent layout migrations, move one owner at a time. Inventory the
+legacy locations first, back them up, read both layouts during the transition,
+and verify the new layout before writing exclusively to it. Don't treat a
+database-to-YAML conversion as config cleanup: player and generated data should
+remain in their service-owned stores.

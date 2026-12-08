@@ -29,10 +29,10 @@ loot:
           operation: REPLACE
           match: ROTTEN_FLESH
           quantity: 1
+          biome-source: MOB_DEATH
           conditions:
             world: workshop-test
             entity-type: ZOMBIE
-            biome-source: MOB_DEATH
             biome: minecraft:dark_forest
           entries:
             - item: "stemcraft_workshop:forest-shard"

@@ -1,0 +1,540 @@
+/*
+ * STEMCraft - Minecraft Plugin
+ * Copyright (C) 2026 James Collins
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ */
+
+package dev.stemcraft.service.rules;
+
+import dev.stemcraft.api.service.rules.RuleBlock;
+import dev.stemcraft.api.STEMCraftAPI;
+import dev.stemcraft.api.service.editor.WebViewField;
+import dev.stemcraft.api.service.rules.ConsumableScripts;
+import net.kyori.adventure.text.Component;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.entity.Player;
+import org.bukkit.entity.EntityType;
+import org.bukkit.event.entity.CreatureSpawnEvent;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Mob;
+import org.bukkit.entity.Projectile;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.player.PlayerMoveEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
+import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.block.BlockFace;
+import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.event.entity.EntityExplodeEvent;
+import org.bukkit.event.block.BlockExplodeEvent;
+import org.bukkit.event.block.BlockDropItemEvent;
+import org.bukkit.event.EventPriority;
+import org.bukkit.block.Block;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.jetbrains.annotations.NotNull;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+
+/** Runs consume-triggered ScriptBlocks and owns their timers and event state. */
+final class ConsumableScriptProfile implements ConsumableScripts {
+    private static final String TASK = "rules:consumables:tick";
+    private final STEMCraftAPI api;
+    private record Timer(int expires, int next, int step, List<RuleBlock> blocks) { }
+    private record EventRule(int expires, String event, String block, String tool, List<RuleBlock> blocks) { }
+    private final Map<UUID,List<EventRule>> eventRules = new HashMap<>();
+    private record MiningRule(int expires, String block, String tool, List<RuleBlock> blocks) { }
+    private record EndRule(int expires, UUID world, Object identity, List<RuleBlock> blocks) { }
+    private record Activation(UUID owner, UUID world, Object identity, List<EndRule> endings) { }
+    private static final int MAX_ACTIVE_RULES = 8;
+    private final Map<UUID, List<Timer>> timers = new HashMap<>();
+    private final Map<UUID, List<MiningRule>> miningRules = new HashMap<>();
+    private final Map<UUID, List<EndRule>> endRules = new HashMap<>();
+    private Activation activation;
+    private record FlowerBudget(int window,int count) { }
+    private final Map<UUID,FlowerBudget> flowers = new HashMap<>();
+    private final Map<UUID,FlowerBudget> mobSpawns = new HashMap<>();
+    private final Map<UUID,Integer> nextWalk = new HashMap<>();
+    private boolean returningDamage;
+    private final Map<Player, Double> pendingHeals = new HashMap<>();
+    private final ConsumableScriptInterpreter<Player> interpreter = new ConsumableScriptInterpreter<>(
+        new ConsumableScriptInterpreter.Host<>() {
+            public void bindEnd(Player owner, int seconds, List<RuleBlock> children) {
+                var current = activation;
+                if (current == null || !current.owner().equals(owner.getUniqueId()) || seconds < 1
+                    || current.endings().size() >= MAX_ACTIVE_RULES) return;
+                current.endings().add(new EndRule(Bukkit.getCurrentTick() + seconds * 20,
+                    current.world(), current.identity(), children));
+            }
+            public void bindEvent(Player owner, String event, int seconds, List<RuleBlock> children) {
+                bind(owner,event,seconds,"#any","#any",children);
+            }
+            public void bindDropEvent(Player owner,int seconds,String block,String tool,List<RuleBlock> children) {
+                bind(owner,"on-item-drops",seconds,block,tool,children);
+            }
+            private void bind(Player owner,String event,int seconds,String block,String tool,List<RuleBlock> children) {
+                var active = eventRules.computeIfAbsent(owner.getUniqueId(), ignored -> new ArrayList<>());
+                active.removeIf(rule -> rule.event().equals(event) && rule.block().equals(block)
+                    && rule.tool().equals(tool) && rule.blocks().equals(children));
+                if (active.size() >= MAX_ACTIVE_RULES) active.removeFirst();
+                active.add(new EventRule(Bukkit.getCurrentTick() + seconds * 20,event,block,tool,children));
+            }
+            public void timer(Player owner, int seconds, int every, List<RuleBlock> children) {
+                int now = Bukkit.getCurrentTick();
+                var active = timers.computeIfAbsent(owner.getUniqueId(), ignored -> new ArrayList<>());
+                active.removeIf(timer -> timer.blocks().equals(children) && timer.step() == every * 20);
+                if (active.size() >= MAX_ACTIVE_RULES) active.removeFirst();
+                active.add(new Timer(now + seconds * 20, now + every * 20, every * 20, children));
+            }
+            public void mining(Player owner, int seconds, List<RuleBlock> children) {
+                mining(owner, seconds, "#any", children);
+            }
+            public void mining(Player owner, int seconds, String tool, List<RuleBlock> children) {
+                mining(owner,seconds,"#any",tool,children);
+            }
+            public void mining(Player owner, int seconds, String block, String tool, List<RuleBlock> children) {
+                var active = miningRules.computeIfAbsent(owner.getUniqueId(), ignored -> new ArrayList<>());
+                active.removeIf(rule -> rule.blocks().equals(children) && rule.tool().equals(tool) && rule.block().equals(block));
+                if (active.size() >= MAX_ACTIVE_RULES) active.removeFirst();
+                active.add(new MiningRule(Bukkit.getCurrentTick() + seconds * 20, block, tool, children));
+            }
+            public Iterable<Player> nearby(Player owner, int radius) {
+                Location centre = owner.getLocation();
+                return centre.getNearbyPlayers(radius).stream()
+                    .filter(other -> !owner.equals(other) && usable(other)
+                        && other.getLocation().distanceSquared(centre) <= radius * radius)
+                    .limit(24).toList();
+            }
+            public Iterable<Player> playersNear(Player owner, Player target, Map<?,?> query) {
+                Map<?,?> pos = (Map<?,?>)query.get("position");
+                Player player = "player".equals(pos.get("kind")) ? target : owner;
+                if (!usable(player)) return List.of();
+                Location centre = "coordinates".equals(pos.get("kind")) ? new Location(owner.getWorld(),
+                    ((Number)pos.get("x")).doubleValue(), ((Number)pos.get("y")).doubleValue(),
+                    ((Number)pos.get("z")).doubleValue()) : player.getLocation();
+                int radius = ((Number)query.get("radius")).intValue();
+                boolean exclude = Boolean.TRUE.equals(query.get("exclude-owner"));
+                return centre.getNearbyPlayers(radius).stream().filter(other -> usable(other)
+                    && (!exclude || !owner.equals(other)) && other.getLocation().distanceSquared(centre) <= radius * radius)
+                    .limit(24).toList();
+            }
+            public String playerName(Player player) { return player.getName(); }
+            public int itemCount(Player player, String material) { return inventoryItemCount(player, material); }
+            public String heldItem(Player player, String hand) {
+                if (!usable(player)) return "minecraft:air";
+                var inventory = player.getInventory();
+                ItemStack stack = "off".equals(hand) ? inventory.getItemInOffHand() : inventory.getItemInMainHand();
+                return itemIdentifier(stack);
+            }
+            public String worldText(Player player, String property) {
+                if (!usable(player)) return "";
+                var world = player.getWorld();
+                return switch (property) {
+                    case "name" -> world.getName();
+                    case "dimension" -> switch (world.getEnvironment()) {
+                        case NORMAL -> "minecraft:overworld";
+                        case NETHER -> "minecraft:the_nether";
+                        case THE_END -> "minecraft:the_end";
+                        default -> world.getKey().asString();
+                    };
+                    case "biome" -> player.getLocation().getBlock().getBiome().getKey().asString();
+                    case "weather" -> world.isThundering() ? "thunder" : world.hasStorm() ? "rain" : "clear";
+                    default -> "";
+                };
+            }
+            public double worldTime(Player player) { return usable(player) ? player.getWorld().getTime() : Double.NaN; }
+            public RulePositions.Point position(Player player) { return usable(player) ? point(player.getLocation()) : null; }
+            public void spawnMob(Player player,String mob,RulePositions.Point point) { spawnAt(player,mob,point); }
+            public void giveEffect(Player player,String effect,int level,int seconds) {
+                if (!usable(player)) return;
+                var type = switch (effect) {
+                    case "speed" -> PotionEffectType.SPEED;
+                    case "jump_boost" -> PotionEffectType.JUMP_BOOST;
+                    case "night_vision" -> PotionEffectType.NIGHT_VISION;
+                    case "slow_falling" -> PotionEffectType.SLOW_FALLING;
+                    case "water_breathing" -> PotionEffectType.WATER_BREATHING;
+                    case "fire_resistance" -> PotionEffectType.FIRE_RESISTANCE;
+                    default -> null;
+                };
+                if (type != null) player.addPotionEffect(new PotionEffect(type,seconds*20,level-1));
+            }
+            public void plant(Player player,String flower,RulePositions.Point point) { plantAt(player,flower,point); }
+            public double health(Player player) { return usable(player) ? player.getHealth() / 2 : Double.NaN; }
+            public double maxHealth(Player player) {
+                if (!usable(player)) return Double.NaN;
+                var max = player.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH);
+                return max == null ? Double.NaN : max.getValue() / 2;
+            }
+            public boolean hurt(Player player) {
+                var max = player.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH);
+                return usable(player) && max != null && player.getHealth() < max.getValue();
+            }
+            public void heal(Player player,int hearts) { healExact(player,hearts); }
+            public void healExact(Player player,double hearts) {
+                if (hurt(player)) pendingHeals.merge(player,hearts,Math::max);
+            }
+            public void message(Player player, String message) { if (usable(player)) player.sendMessage(Component.text(message)); }
+        });
+
+    ConsumableScriptProfile(STEMCraftAPI api) { this.api = api; }
+
+    int inventoryItemCount(Player player, String selection) {
+        if (!usable(player) || selection == null) return 0;
+        String input = selection.trim().toLowerCase(Locale.ROOT);
+        final String identifier;
+        if (input.startsWith("stemcraft:")) identifier = customItemIdentifier(input);
+        else {
+            Material type = Material.matchMaterial(input);
+            if (type == null || airMaterial(type)) return 0;
+            identifier = type.getKey().asString();
+        }
+        var inventory = player.getInventory();
+        int count = countOf(inventory.getItemInOffHand(), identifier);
+        for (ItemStack stack : inventory.getStorageContents()) count += countOf(stack, identifier);
+        return count;
+    }
+
+    private int countOf(ItemStack stack, String identifier) {
+        return stack != null && identifier.equals(itemIdentifier(stack)) ? stack.getAmount() : 0;
+    }
+
+    private static String customItemIdentifier(String id) {
+        return "stemcraft:" + id.substring(id.indexOf(':') + 1).toLowerCase(Locale.ROOT).replace('-', '_');
+    }
+
+    String itemIdentifier(ItemStack stack) {
+        if (stack == null || airMaterial(stack.getType())) return "minecraft:air";
+        String custom = api.items().getCustomItemId(stack);
+        return custom == null ? stack.getType().getKey().asString() : customItemIdentifier(custom);
+    }
+
+    private static boolean airMaterial(Material type) {
+        return type == Material.AIR || type == Material.CAVE_AIR || type == Material.VOID_AIR;
+    }
+
+    void enable() {
+        api.events().register(PlayerQuitEvent.class, event -> clearTimedRules(event.getPlayer()));
+        api.events().register(PlayerDeathEvent.class, event -> clearTimedRules(event.getEntity()));
+        api.events().register(PlayerChangedWorldEvent.class, event -> clearTimedRules(event.getPlayer()));
+        api.events().register(PlayerMoveEvent.class,this::onWalk,EventPriority.MONITOR,true);
+        api.events().register(EntityDamageByEntityEvent.class,this::onDamage,EventPriority.HIGHEST,true);
+        api.events().register(EntityExplodeEvent.class,
+            event -> onExplosion(event.getLocation(),event.blockList()),EventPriority.MONITOR,true);
+        api.events().register(BlockExplodeEvent.class,
+            event -> onExplosion(event.getBlock().getLocation(),event.blockList()),EventPriority.MONITOR,true);
+        api.tasks().repeating(TASK, 1L, 1L, this::tickTimedRules);
+    }
+
+    void disable() {
+        api.tasks().cancel(TASK);
+        timers.clear();
+        eventRules.clear();
+        nextWalk.clear();
+        flowers.clear();
+        mobSpawns.clear();
+        miningRules.clear();
+        endRules.clear();
+        activation = null;
+        pendingHeals.clear();
+    }
+
+    @Override public @NotNull String id() { return ID; }
+    @Override public @NotNull WebViewField editor(Object abilities) { return ConsumableScriptBlocks.editor(abilities); }
+    @Override public @NotNull WebViewField editor(Object abilities, String consumeLabel) {
+        return ConsumableScriptBlocks.editor(abilities,consumeLabel);
+    }
+    @Override public @NotNull String duration(Object abilities) { return ConsumableScriptBlocks.duration(abilities); }
+    @Override public void save(Map<String, Object> item, Object blocks, Object duration) {
+        ConsumableScriptBlocks.saveEditor(item, blocks, duration);
+    }
+    @Override public void applyStarter(Map<String, Object> item, String starter) {
+        ConsumableScriptBlocks.save(item, ConsumableScriptBlocks.starter(starter));
+    }
+    @Override public boolean supports(String action) {
+        return ConsumableScriptBlocks.PROGRAM.equals(action) || ConsumableScriptBlocks.legacy(action);
+    }
+    @Override public @NotNull Program<Player> compile(Source source) {
+        if (!supports(source.action())) throw new IllegalArgumentException("Unknown consumable ScriptBlocks action: " + source.action());
+        List<RuleBlock> blocks;
+        try {
+            blocks = ConsumableScriptBlocks.actionProgram(source.action(), source.data());
+        } catch (ConsumableScriptBlocks.InvalidContext error) {
+            // A saved script can contain an editor warning. Never partially execute it.
+            return owner -> {
+                if (usable(owner)) owner.sendMessage(Component.text("ScriptBlocks stopped: " + error.getMessage()));
+            };
+        }
+        Object identity = source.identity() == null ? blocks : source.identity();
+        return owner -> {
+            if (!usable(owner)) return;
+            var previous = activation;
+            var current = new Activation(owner.getUniqueId(), owner.getWorld().getUID(), identity, new ArrayList<>());
+            activation = current;
+            try {
+                interpreter.run(blocks, owner, owner, false, ignored -> { });
+            } finally {
+                activation = previous;
+            }
+            if (usable(owner) && current.world().equals(owner.getWorld().getUID()) && !current.endings().isEmpty()) {
+                var active = endRules.computeIfAbsent(current.owner(), ignored -> new ArrayList<>());
+                // Renew this item action only; legacy callers without identity retain structural matching.
+                active.removeIf(rule -> rule.identity().equals(identity));
+                for (var ending : current.endings()) {
+                    if (active.size() >= MAX_ACTIVE_RULES) active.removeFirst();
+                    active.add(ending);
+                }
+            }
+            flushHealing();
+        };
+    }
+
+    private void clearTimedRules(Player player) {
+        timers.remove(player.getUniqueId());
+        eventRules.remove(player.getUniqueId());
+        nextWalk.remove(player.getUniqueId());
+        flowers.remove(player.getUniqueId());
+        miningRules.remove(player.getUniqueId());
+        endRules.remove(player.getUniqueId());
+        if (activation != null && activation.owner().equals(player.getUniqueId())) {
+            activation.endings().clear();
+            activation = null;
+        }
+        pendingHeals.remove(player);
+    }
+
+    private static boolean usable(Player player) {
+        return player != null && player.isOnline() && !player.isDead() && player.getGameMode() != org.bukkit.GameMode.SPECTATOR;
+    }
+
+    @Override
+    public int blockDropMultiplier(@NotNull Player player, @NotNull Material block, @NotNull Material tool) {
+        List<MiningRule> active = miningRules.get(player.getUniqueId());
+        if (active == null || !usable(player)) return 1;
+        int now = Bukkit.getCurrentTick();
+        int[] factor = {1};
+        for (MiningRule rule : active) {
+            if (rule.expires() - now > 0 && ConsumableScriptBlocks.matches(rule.block(), block.name())
+                && ConsumableScriptBlocks.matches(rule.tool(), tool.name()))
+                interpreter.run(rule.blocks(), player, player, block.name(), tool.name(), number -> factor[0] = Math.max(factor[0], number));
+        }
+        return factor[0];
+    }
+
+    private static RulePositions.Point point(Location loc) { return new RulePositions.Point(loc.getX(),loc.getY(),loc.getZ()); }
+
+    private void onWalk(PlayerMoveEvent event) {
+        Player player=event.getPlayer();
+        if (event instanceof PlayerTeleportEvent || !eventRules.containsKey(player.getUniqueId())
+            || !event.hasChangedBlock() || !player.isOnGround() || player.isInsideVehicle() || player.isFlying()
+            || (event.getFrom().getBlockX()==event.getTo().getBlockX() && event.getFrom().getBlockZ()==event.getTo().getBlockZ())) return;
+        int tick=Bukkit.getCurrentTick();
+        if (tick-nextWalk.getOrDefault(player.getUniqueId(),tick) < 0) return;
+        nextWalk.put(player.getUniqueId(),tick+3);
+        runEvent(player,"on-walk",new ConsumableScriptInterpreter.EventValues<>(Map.of(),point(event.getFrom()),point(event.getTo()),null));
+    }
+
+    private void spawnAt(Player player,String mob,RulePositions.Point point) {
+        if (!usable(player)) return;
+        var world = player.getWorld();
+        var at = new Location(world,point.x(),point.y(),point.z());
+        if (at.getBlockY() < world.getMinHeight() || at.getBlockY() >= world.getMaxHeight()-1
+            || at.distanceSquared(player.getLocation()) > 256 || !world.isChunkLoaded(at.getBlockX() >> 4,at.getBlockZ() >> 4)
+            || !at.getBlock().isPassable()) return;
+        EntityType type = EntityType.valueOf(mob.toUpperCase(Locale.ROOT));
+        int tick=Bukkit.getCurrentTick();
+        var budget=mobSpawns.get(player.getUniqueId());
+        int count=budget == null || tick-budget.window() >= 600 ? 0 : budget.count();
+        if (count >= 12) return;
+        mobSpawns.put(player.getUniqueId(),new FlowerBudget(count == 0 ? tick : budget.window(),count+1));
+        String tag="stemcraft_script_"+player.getUniqueId();
+        if (world.getNearbyEntities(player.getLocation(),16,16,16,e -> e.getScoreboardTags().contains(tag)).size() >= 12)
+            return;
+        world.spawnEntity(at,type,CreatureSpawnEvent.SpawnReason.CUSTOM).addScoreboardTag(tag);
+    }
+
+    private void plantAt(Player player,String flower,RulePositions.Point point) {
+        if (!usable(player)) return;
+        Location loc = new Location(player.getWorld(),point.x(),point.y(),point.z());
+        var world=player.getWorld();
+        if (loc.getBlockY() <= world.getMinHeight() || loc.getBlockY() >= world.getMaxHeight()
+            || loc.distanceSquared(player.getLocation()) > 256 || !world.isChunkLoaded(loc.getBlockX() >> 4,loc.getBlockZ() >> 4)) return;
+        Material material=Material.matchMaterial(flower);
+        if (material == null) return;
+        Block place=loc.getBlock(), ground=place.getRelative(BlockFace.DOWN);
+        if (!place.getType().isAir() || !place.canPlace(material.createBlockData())) return;
+        int tick=Bukkit.getCurrentTick();
+        var budget=flowers.get(player.getUniqueId());
+        int count=budget == null || tick-budget.window() >= 20 ? 0 : budget.count();
+        if (count >= 4) return;
+        flowers.put(player.getUniqueId(),new FlowerBudget(count == 0 ? tick : budget.window(),count+1));
+        BlockPlaceEvent check = new BlockPlaceEvent(place,place.getState(),ground,new ItemStack(material),player,true,EquipmentSlot.HAND);
+        Bukkit.getPluginManager().callEvent(check);
+        if (!check.isCancelled() && check.canBuild() && place.getType().isAir()) place.setType(material,true);
+    }
+
+    private void onDamage(EntityDamageByEntityEvent event) {
+        if (returningDamage || !(event.getEntity() instanceof Player wearer)
+            || !eventRules.containsKey(wearer.getUniqueId()) || event.getFinalDamage() <= 0) return;
+        var raw=event.getDamager();
+        if (raw instanceof Projectile projectile && projectile.getShooter() instanceof org.bukkit.entity.Entity shooter) raw=shooter;
+        if (!(raw instanceof LivingEntity source) || raw.equals(wearer) || (!(raw instanceof Player) && !(raw instanceof Mob))) return;
+        var amount=new double[]{0};
+        Component customName = source.customName();
+        String name = raw instanceof Player player ? player.getName() : customName == null
+            ? source.getType().getKey().getKey()
+            : net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText().serialize(customName);
+        var values=new ConsumableScriptInterpreter.Damage(raw instanceof Player ? "player" : "mob",name,
+            event.getFinalDamage()/2.0, () -> event.setCancelled(true), hearts -> amount[0] = Math.max(amount[0],Math.min(hearts,512)));
+        runEvent(wearer,"on-damage",new ConsumableScriptInterpreter.EventValues<>(Map.of(),null,null,values));
+        if (amount[0] > 0) api.tasks().runLater(1L,() -> {
+            if (!usable(wearer) || !source.isValid() || source.isDead() || source.getWorld()!=wearer.getWorld()
+                || source.getLocation().distanceSquared(wearer.getLocation())>128*128) return;
+            returningDamage=true;
+            try { source.damage(amount[0]*2,wearer); } finally { returningDamage=false; }
+        });
+    }
+
+    private void onExplosion(Location centre, List<Block> blocks) {
+        if (eventRules.isEmpty() || blocks.isEmpty()) return;
+        var snapshots = blocks.stream().limit(24)
+            .map(block -> ConsumableScriptInterpreter.Entry.<Player>block(block.getType().name())).toList();
+        for (Player player : centre.getNearbyPlayers(16)) {
+            if (usable(player) && player.getLocation().distanceSquared(centre) <= 256)
+                runEvent(player,"on-explosion",Map.of("blocks",snapshots));
+        }
+    }
+
+    @Override
+    public boolean tracksBlockBreak(@NotNull Player player) {
+        List<EventRule> rules = eventRules.get(player.getUniqueId());
+        if (rules == null || !usable(player)) return false;
+        int now = Bukkit.getCurrentTick();
+        return rules.stream().anyMatch(rule -> rule.expires() - now > 0 && rule.event().equals("on-item-drops"));
+    }
+
+    @Override
+    public void blockBrokenWithoutDrops(@NotNull Player player, @NotNull Material block, @NotNull Material tool) {
+        if (tracksBlockBreak(player)) runBreakRules(player,block,tool,List.of(),ignored -> {});
+    }
+
+    @Override
+    public int blockDrops(@NotNull BlockDropItemEvent event, @NotNull Material tool) {
+        Player player = event.getPlayer();
+        Material block = event.getBlockState().getType();
+        int[] bulk = {blockDropMultiplier(player,block,tool)};
+        if (!tracksBlockBreak(player)) return bulk[0];
+        var items = event.getItems().stream().limit(24).map(item -> new ConsumableScriptInterpreter.Entry<Player>(
+            null,item.getItemStack().getType().name(), () -> item.getItemStack().getAmount(), factor -> {
+                var stack = item.getItemStack().clone();
+                stack.setAmount(Math.min(stack.getMaxStackSize(),stack.getAmount() * factor));
+                item.setItemStack(stack);
+            })).toList();
+        runBreakRules(player,block,tool,items,n -> bulk[0] = Math.max(bulk[0],n));
+        return bulk[0];
+    }
+
+    private void runBreakRules(Player player, Material block, Material tool, List<ConsumableScriptInterpreter.Entry<Player>> items,
+                               java.util.function.IntConsumer bulk) {
+        var values = Map.of("blocks",List.of(ConsumableScriptInterpreter.Entry.<Player>block(block.name())),"items",items);
+        int now = Bukkit.getCurrentTick();
+        for (EventRule rule : List.copyOf(eventRules.getOrDefault(player.getUniqueId(),List.of()))) {
+            if (rule.expires() - now > 0 && rule.event().equals("on-item-drops")
+                && ConsumableScriptBlocks.matches(rule.block(),block.name()) && ConsumableScriptBlocks.matches(rule.tool(),tool.name()))
+                interpreter.runEvent(rule.blocks(),player,values,block.name(),tool.name(),bulk);
+        }
+        flushHealing();
+    }
+
+    private void runEvent(Player player, String event, Map<String,List<ConsumableScriptInterpreter.Entry<Player>>> values) {
+        runEvent(player,event,new ConsumableScriptInterpreter.EventValues<>(values,null,null,null));
+    }
+
+    private void runEvent(Player player, String event, ConsumableScriptInterpreter.EventValues<Player> values) {
+        List<EventRule> active = eventRules.get(player.getUniqueId());
+        if (active == null || !usable(player)) return;
+        int now = Bukkit.getCurrentTick();
+        for (EventRule rule : List.copyOf(active))
+            if (rule.expires() - now > 0 && rule.event().equals(event)) interpreter.runEvent(rule.blocks(),player,values);
+        flushHealing();
+    }
+
+    private void tickTimedRules() {
+        if (timers.isEmpty() && miningRules.isEmpty() && eventRules.isEmpty() && endRules.isEmpty() && mobSpawns.isEmpty()) return;
+        int now = Bukkit.getCurrentTick();
+        if (now % 20 == 0) mobSpawns.values().removeIf(budget -> now-budget.window() >= 600);
+        eventRules.values().forEach(list -> list.removeIf(rule -> rule.expires() - now <= 0));
+        eventRules.values().removeIf(List::isEmpty);
+        miningRules.values().forEach(list -> list.removeIf(rule -> rule.expires() - now <= 0));
+        miningRules.values().removeIf(List::isEmpty);
+        for (var entry : timers.entrySet()) {
+            Player owner = Bukkit.getPlayer(entry.getKey());
+            if (!usable(owner)) {
+                entry.getValue().clear();
+                continue;
+            }
+            var list = entry.getValue().listIterator();
+            while (list.hasNext()) {
+                Timer timer = list.next();
+                if (timer.expires() - now < 0) list.remove();
+                else if (timer.next() - now <= 0) {
+                    interpreter.run(timer.blocks(), owner, owner, false, ignored -> { });
+                    list.set(new Timer(timer.expires(), now + timer.step(), timer.step(), timer.blocks()));
+                }
+            }
+        }
+        timers.values().removeIf(List::isEmpty);
+        tickEndRules(now);
+        flushHealing();
+    }
+
+    private void tickEndRules(int now) {
+        // Detach expiry work before running actions, which can trigger lifecycle events.
+        Map<UUID,List<EndRule>> due = new HashMap<>();
+        for (var entry : endRules.entrySet()) {
+            entry.getValue().removeIf(rule -> {
+                if (rule.expires() - now > 0) return false;
+                due.computeIfAbsent(entry.getKey(), ignored -> new ArrayList<>()).add(rule);
+                return true;
+            });
+        }
+        endRules.values().removeIf(List::isEmpty);
+        for (var entry : due.entrySet()) {
+            Player owner = Bukkit.getPlayer(entry.getKey());
+            for (var rule : entry.getValue()) {
+                if (!usable(owner) || !rule.world().equals(owner.getWorld().getUID())) continue;
+                interpreter.runEvent(rule.blocks(), owner, Map.of());
+            }
+        }
+    }
+
+    private void flushHealing() {
+        if (pendingHeals.isEmpty()) return;
+        Map<Player, Double> ready = new HashMap<>(pendingHeals);
+        pendingHeals.clear();
+        ready.forEach((player, hearts) -> {
+            var maximum = player.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH);
+            if (maximum == null || !usable(player) || player.getHealth() >= maximum.getValue()) return;
+            var event = new org.bukkit.event.entity.EntityRegainHealthEvent(player, hearts * 2D,
+                org.bukkit.event.entity.EntityRegainHealthEvent.RegainReason.CUSTOM);
+            Bukkit.getPluginManager().callEvent(event);
+            if (!event.isCancelled() && event.getAmount() > 0 && Double.isFinite(event.getAmount()) && usable(player))
+                player.setHealth(Math.min(maximum.getValue(), player.getHealth() + event.getAmount()));
+        });
+    }
+
+
+}

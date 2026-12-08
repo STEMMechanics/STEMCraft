@@ -62,6 +62,9 @@ import org.jetbrains.annotations.NotNull;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -83,6 +86,27 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
     private static final String EDITOR_PATH = "/editor";
     private static final String SESSION_COOKIE_NAME = "stemcraft_editor_session";
     private static final long SESSION_COOKIE_MAX_AGE_SECONDS = TimeUnit.DAYS.toSeconds(30);
+    private static final String LOCAL_LOGIN_PATH = EDITOR_PATH + "/local-login";
+    private static final long LOCAL_SESSION_SECONDS = TimeUnit.HOURS.toSeconds(1);
+    private static final Set<String> LOCAL_MODULES = Set.of("quests", "items", "loot", "packs", "components", MinigameSettingsEditor.ID, ServerSettingsEditor.ID);
+    private static final Session OPEN_PREVIEW = new Session(Long.MAX_VALUE, null,
+        Set.of("quests", "items", "loot", "components"), Set.of());
+    private static final String LOCAL_LOGIN_PAGE = """
+        <!doctype html><html lang="en"><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>STEMCraft local editor</title>
+        <link rel="stylesheet" href="/assets/site.css"></head>
+        <body class="editor-login"><main class="editor-login-card">
+        <img src="/assets/logo.png" alt="STEMCraft" width="180">
+        <p class="editor-login-kicker">MINECRAFT LAB</p>
+        <h1>Open the editor</h1>
+        <p class="editor-login-status" role="status">Facilitator access on this computer only.</p>
+        <form method="post" action="/editor/local-login">
+        <label for="code">Local editor code</label>
+        <input id="code" name="code" type="password" autocomplete="off" required maxlength="128">
+        <button class="button primary" type="submit">Open editor</button>
+        </form></main></body></html>
+        """;
     private static final String SESSION_FILE_NAME = "editor-sessions.yml";
     private static final long SESSION_LIFETIME_MILLIS = TimeUnit.HOURS.toMillis(24);
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
@@ -90,9 +114,22 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
     private final Map<String, EditorWebModule> modules = new ConcurrentHashMap<>();
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
     private final Map<UUID, PersistentSession> playerSessions = new ConcurrentHashMap<>();
+    private final String configRevisionEpoch = UUID.randomUUID().toString();
+    private final java.util.concurrent.atomic.AtomicLong configRevision = new java.util.concurrent.atomic.AtomicLong();
     private final Set<EditorEventClient> configEventClients = ConcurrentHashMap.newKeySet();
     private final File sessionFile;
     private String editorPage;
+    private String previewPage;
+    private String noAuthPage;
+    private MinigameSettingsEditor minigameSettings;
+    public void registerMinigameSettings(dev.stemcraft.minigame.MinigameEditorDefinition definition) {
+        minigameSettings.register(definition);
+    }
+
+    private volatile LocalAccess localAccess = new LocalAccess("link", "");
+    private record LocalAccess(String type, String code) { }
+    private volatile boolean consoleEnabled;
+    private final java.util.concurrent.atomic.AtomicBoolean consoleBusy = new java.util.concurrent.atomic.AtomicBoolean();
     private ConfigSubscription configChangeSubscription;
 
     public EditorWebServiceImpl(STEMCraft plugin, STEMCraftAPI api) {
@@ -103,8 +140,14 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
     @Override
     public void onEnable() {
         editorPage = WebPageComponents.editorPage();
+        previewPage = WebPageComponents.editorPage(true);
+        noAuthPage = WebPageComponents.editorPage(false, true);
+        configureLocalAccess();
         loadPersistentSessions();
         registerComponentsModule();
+        minigameSettings = new MinigameSettingsEditor(api);
+        registerModule(minigameSettings);
+        registerModule(new ServerSettingsEditor(api));
         api.web().registerEndpointHandler(EDITOR_PATH, this::handleRequest);
         api.web().registerStreamingEndpointHandler(EDITOR_PATH, this::handleConfigStream);
         configChangeSubscription = api.config().onAnyChange(this::publishConfigChange);
@@ -127,10 +170,40 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
     }
 
     @Override
+    public void onReload() {
+        super.onReload();
+        configureLocalAccess();
+        sessions.entrySet().removeIf(entry -> entry.getValue().local());
+    }
+
+    private void configureLocalAccess() {
+        var root = getRootConfigSection();
+        String authType = java.util.Objects.toString(root.getString("web-server.editor.auth-type", ""), "")
+            .trim().toLowerCase(java.util.Locale.ROOT);
+        String code = java.util.Objects.toString(root.getString("web-server.editor.code", ""), "").trim();
+        if (authType.isEmpty()) {
+            // Older test servers still work until their config is moved explicitly.
+            boolean legacy = getConfigSection().getBoolean("local-test.enabled", false);
+            authType = legacy ? "code" : "link";
+            if (legacy) code = java.util.Objects.toString(getConfigSection().getString("local-test.code", ""), "").trim();
+        }
+        if ("code".equals(authType) && !code.matches("[A-Fa-f0-9]{32,128}")) {
+            plugin.getLogger().warning("[editor-web] Invalid local editor code; falling back to private links.");
+            authType = "link";
+        } else if (!Set.of("link", "code", "open", "none").contains(authType)) {
+            plugin.getLogger().warning("[editor-web] Unknown editor auth-type; falling back to private links.");
+            authType = "link";
+        }
+        localAccess = new LocalAccess(authType, "code".equals(authType) ? code : "");
+        consoleEnabled = root.getBoolean("web-server.editor.console-enabled", false);
+    }
+
+    @Override
     public void onDisable() {
         sessions.clear();
         playerSessions.clear();
         modules.clear();
+        if (minigameSettings != null) minigameSettings.clear();
         if (configChangeSubscription != null) configChangeSubscription.close();
         configChangeSubscription = null;
         configEventClients.clear();
@@ -303,14 +376,26 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
 
     private Object handleRequest(WebServiceRequest request) {
         String path = request.path();
+        if (path.equals(LocalEditorConsole.PATH) || path.startsWith(LocalEditorConsole.PATH + "/"))
+            return handleConsole(request);
+        if (LOCAL_LOGIN_PATH.equals(path)) return handleLocalLogin(request);
         if (path.equals(EDITOR_PATH) || path.equals(EDITOR_PATH + "/")) {
-            Session session = validSession(cookieToken(request));
+            Session session = requestSession(request);
+            boolean noAuth = isNoAuthRequest(request);
             if (session == null) {
+                if ("GET".equalsIgnoreCase(request.method()) && localAccessAllowed(request)) {
+                    return response(new EditorWebResponse(200, "text/html; charset=utf-8", LOCAL_LOGIN_PAGE),
+                        Map.of("X-Frame-Options", "DENY"));
+                }
                 return response(new EditorWebResponse(403, "text/plain; charset=utf-8",
                     "Open your private editor link to sign in."));
             }
             return "GET".equalsIgnoreCase(request.method())
-                ? response(new EditorWebResponse(200, "text/html; charset=utf-8", editorPage))
+                ? response(new EditorWebResponse(200, "text/html; charset=utf-8",
+                    canUseConsole(request)
+                        ? WebPageComponents.editorPage(false, noAuth, true)
+                        : session == OPEN_PREVIEW ? previewPage : noAuth ? noAuthPage : editorPage),
+                    session == OPEN_PREVIEW || noAuth ? Map.of("X-Frame-Options", "DENY") : Map.of())
                 : response(new EditorWebResponse(405, "text/plain; charset=utf-8", "Method not allowed"));
         }
         if (!path.startsWith(EDITOR_PATH + "/")) {
@@ -327,18 +412,31 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
                 return response(new EditorWebResponse(404, "text/plain; charset=utf-8", "Not found"));
             }
             Session loginSession = validSession(parts[0]);
-            if (loginSession == null) return response(new EditorWebResponse(403, "text/plain; charset=utf-8", "Not permitted"));
+            if (loginSession == null || loginSession.local()) return response(new EditorWebResponse(403, "text/plain; charset=utf-8", "Not permitted"));
             return "GET".equalsIgnoreCase(request.method())
                 ? redirectToCleanEditor(request, parts[0])
                 : response(new EditorWebResponse(405, "text/plain; charset=utf-8", "Method not allowed"));
         }
 
         String token = cookieToken(request);
-        Session session = validSession(token);
+        Session session = requestSession(request);
         if (session == null) return response(new EditorWebResponse(403, "text/plain; charset=utf-8", "Not permitted"));
 
         if (parts.length == 0 || !"api".equalsIgnoreCase(parts[0])) {
             return response(new EditorWebResponse(404, "text/plain; charset=utf-8", "Not found"));
+        }
+
+        if (!matchesEditorVersion(request)) {
+            return response(new EditorWebResponse(409, "text/plain; charset=utf-8",
+                "The editor was updated. Reload this page before continuing."));
+        }
+
+        if (parts.length == 2 && "revision".equals(parts[1])) {
+            if (!"GET".equalsIgnoreCase(request.method()))
+                return response(new EditorWebResponse(405, "text/plain; charset=utf-8", "Method not allowed"));
+            // An opaque signal only. All actual page data still goes through the module permission check.
+            return response(jsonResponse(200, Map.of("revision", configRevisionEpoch + ":" + configRevision.get())),
+                Map.of("Cache-Control", "no-store"));
         }
 
         int moduleIndex = 1;
@@ -356,7 +454,8 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
         EditorWebModule module = modules.get(moduleId);
         if (module == null) return response(new EditorWebResponse(404, "text/plain; charset=utf-8", "Editor module not found"));
         String relativePath = "/" + String.join("/", java.util.Arrays.copyOfRange(parts, relativePathIndex, parts.length));
-        EditorWebContext context = new EditorWebContext(token, session.writable().contains(moduleId));
+        EditorWebContext context = new EditorWebContext(isNoAuthRequest(request) ? "local-no-auth" : session == OPEN_PREVIEW ? "local-preview" : token,
+            session.writable().contains(moduleId), session.writable());
         try {
             if ("/view".equals(relativePath) && "GET".equalsIgnoreCase(request.method())) {
                 WebView view = onServerThread(() -> module.view(context, request));
@@ -374,6 +473,174 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
         }
     }
 
+    private boolean consoleAvailable(WebServiceRequest request) {
+        WebServiceImpl web = plugin.web();
+        return consoleEnabled && web != null && directLocalTransport(request, web.localEditorOrigin());
+    }
+
+    private boolean canUseConsole(WebServiceRequest request) {
+        if (!consoleAvailable(request)) return false;
+        String mode = localAccess.type();
+        Session session = validSession(cookieToken(request));
+        boolean code = session != null && session.local();
+        if (!"link".equals(mode)) return LocalEditorConsole.allows(mode,code,false);
+        if (session == null || session.playerId() == null || session.local()) return false;
+        try {
+            return onServerThread(() -> {
+                Player player = Bukkit.getPlayer(session.playerId());
+                return LocalEditorConsole.allows(mode,false,player != null && player.hasPermission(LocalEditorConsole.PERMISSION));
+            });
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private Object handleConsole(WebServiceRequest request) {
+        if (!consoleAvailable(request)) return consoleResponse(404, "Not found");
+        if (!canUseConsole(request)) return consoleResponse(403, "Sign in to the editor with console access.");
+        if (LocalEditorConsole.PATH.equals(request.path()) && "GET".equals(request.method())) {
+            String fetchSite = request.firstHeader("Sec-Fetch-Site");
+            if (!directLocalRequest(request) || (fetchSite != null && !Set.of("none", "same-origin").contains(fetchSite)))
+                return consoleResponse(403,"Open the console from the local editor.");
+            return response(new EditorWebResponse(200, "text/html; charset=utf-8", WebPageComponents.consolePage()), consoleHeaders());
+        }
+        if (!LocalEditorConsole.permitsAction(request, plugin.web().localEditorOrigin()))
+            return consoleResponse(403, "Browser request rejected. Open the console from the local editor.");
+        if ((LocalEditorConsole.PATH + "/log").equals(request.path())) {
+            try {
+                return consoleResponse(200, LocalEditorConsole.tail(java.nio.file.Path.of("logs", "latest.log")));
+            } catch (IOException ignored) {
+                return consoleResponse(503, "The server log is not available.");
+            }
+        }
+        if (!(LocalEditorConsole.PATH + "/command").equals(request.path())) return consoleResponse(404, "Not found");
+        String command = LocalEditorConsole.command(request);
+        if (command.isEmpty()) return consoleResponse(400, "Enter one Minecraft command on a single line.");
+        if (!consoleBusy.compareAndSet(false, true)) return consoleResponse(429, "A console command is still running.");
+        try {
+            // Dispatch on the game thread as Minecraft's console. This never invokes an OS shell.
+            boolean handled = onServerThread(() -> {
+                if (!canUseConsole(request)) return false;
+                String label = command.split("\\s+", 2)[0];
+                plugin.getLogger().info("[web-console] Dispatched command: " + label);
+                return Bukkit.dispatchCommand(Bukkit.getConsoleSender(), command);
+            });
+            return consoleResponse(handled ? 200 : 400, handled ? "Command sent." : "Minecraft did not handle that command.");
+        } catch (Exception ignored) {
+            return consoleResponse(503, "Could not confirm the command. Check the log before retrying.");
+        } finally {
+            consoleBusy.set(false);
+        }
+    }
+
+    private static Map<String, String> consoleHeaders() {
+        return Map.of("X-Frame-Options", "DENY", "Referrer-Policy", "same-origin",
+            "Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'");
+    }
+
+    private static Object consoleResponse(int status, String body) {
+        return response(new EditorWebResponse(status,"text/plain; charset=utf-8",body),consoleHeaders());
+    }
+
+    private Session requestSession(WebServiceRequest request) {
+        if (isNoAuthRequest(request)) {
+            Set<String> allModules = Set.copyOf(modules.keySet());
+            return new Session(Long.MAX_VALUE, null, allModules, allModules, true);
+        }
+        Session session = validSession(cookieToken(request));
+        if (session != null && (!session.local() || localAccessAllowed(request))) return session;
+        if ("open".equals(localAccess.type()) && "GET".equalsIgnoreCase(request.method())
+            && isPreviewPath(request.path()) && directLocalRequest(request)) return OPEN_PREVIEW;
+        return null;
+    }
+
+    private boolean isNoAuthRequest(WebServiceRequest request) {
+        return "none".equals(localAccess.type()) && directLocalRequest(request) && permitsNoAuthPath(request);
+    }
+
+    static boolean matchesEditorVersion(WebServiceRequest request) {
+        String received = request.firstHeader("X-STEMCraft-Editor-Version");
+        if (received == null) {
+            // Keep the authenticated API usable by non-browser clients. Browser
+            // tabs must identify the frontend that will render or write the data.
+            return request.firstHeader("Sec-Fetch-Site") == null;
+        }
+        return WebPageComponents.editorVersion().equals(received);
+    }
+
+    static boolean permitsNoAuthPath(WebServiceRequest request) {
+        String path = request.path();
+        boolean get = "GET".equalsIgnoreCase(request.method());
+        if (get && (EDITOR_PATH.equals(path) || (EDITOR_PATH + "/").equals(path))) return true;
+        if (!path.startsWith(EDITOR_PATH + "/api/") || (EDITOR_PATH + "/api/events").equals(path)) return false;
+        // The full no-login editor is browser-only. Require a same-origin browser fetch
+        // on these endpoints, in addition to the loopback, Host and Origin checks.
+        if (!"same-origin".equals(request.firstHeader("Sec-Fetch-Site"))) return false;
+        if (get) return true;
+        return Set.of("POST", "PUT", "PATCH", "DELETE").contains(request.method().toUpperCase(java.util.Locale.ROOT));
+    }
+
+    private static boolean isPreviewPath(String path) {
+        if (EDITOR_PATH.equals(path) || (EDITOR_PATH + "/").equals(path)
+            || (EDITOR_PATH + "/api/modules").equals(path)) return true;
+        return OPEN_PREVIEW.modules().stream().anyMatch(id -> (EDITOR_PATH + "/api/" + id + "/view").equals(path));
+    }
+
+    private boolean directLocalRequest(WebServiceRequest request) {
+        WebServiceImpl web = plugin.web();
+        return web != null && permitsLocalRequest(request, web.localEditorOrigin());
+    }
+
+    private boolean localAccessAllowed(WebServiceRequest request) {
+        return "code".equals(localAccess.type()) && directLocalRequest(request);
+    }
+
+    static boolean directLocalTransport(WebServiceRequest request, String origin) {
+        return origin.startsWith("http://127.0.0.1:") && request.remoteAddress().startsWith("/127.0.0.1:")
+            && origin.substring("http://".length()).equals(request.firstHeader("Host"))
+            && request.headers().keySet().stream().map(name -> name.toLowerCase(java.util.Locale.ROOT))
+                .noneMatch(name -> name.equals("forwarded") || name.equals("via") || name.startsWith("x-forwarded-"));
+    }
+
+    static boolean permitsLocalRequest(WebServiceRequest request, String origin) {
+        if (!directLocalTransport(request,origin)) return false;
+        String suppliedOrigin = request.firstHeader("Origin");
+        if ("GET".equalsIgnoreCase(request.method())) return suppliedOrigin == null || origin.equals(suppliedOrigin);
+        return origin.equals(suppliedOrigin);
+    }
+
+    private Object handleLocalLogin(WebServiceRequest request) {
+        if (!localAccessAllowed(request) || !"POST".equalsIgnoreCase(request.method())) {
+            return response(new EditorWebResponse(403, "text/plain; charset=utf-8", "Not permitted"));
+        }
+        String expected = localAccess.code();
+        String form = request.bodyAsString();
+        String type = request.firstHeader("Content-Type");
+        if (type == null || !type.split(";", 2)[0].trim().equalsIgnoreCase("application/x-www-form-urlencoded")
+            || form.length() > 160 || !form.startsWith("code=")) {
+            return response(new EditorWebResponse(400, "text/plain; charset=utf-8", "Invalid local editor sign-in."));
+        }
+        String supplied;
+        try {
+            supplied = URLDecoder.decode(form.substring(5), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException badEncoding) {
+            supplied = "";
+        }
+        if (expected.isEmpty() || !MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),
+            supplied.getBytes(StandardCharsets.UTF_8))) {
+            return response(new EditorWebResponse(403, "text/html; charset=utf-8",
+                LOCAL_LOGIN_PAGE.replace("Facilitator access on this computer only.", "Code not accepted. Try again.")),
+                Map.of("X-Frame-Options", "DENY"));
+        }
+        Set<String> visible = LOCAL_MODULES.stream().filter(modules::containsKey).collect(Collectors.toUnmodifiableSet());
+        String token = newToken();
+        sessions.put(token, new Session(System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(LOCAL_SESSION_SECONDS),
+            null, visible, visible, true));
+        return response(new EditorWebResponse(303, "text/plain; charset=utf-8", "Local editor session established."),
+            Map.of("Location", EDITOR_PATH, "Set-Cookie", SESSION_COOKIE_NAME + "=" + token + "; Path=" + EDITOR_PATH
+                + "; Max-Age=" + LOCAL_SESSION_SECONDS + "; HttpOnly; SameSite=Strict"));
+    }
+
     /** Streams ConfigService events to authenticated editor tabs without owning a watcher. */
     private boolean handleConfigStream(WebServiceRequest request, WebServiceStream stream) throws IOException {
         if (!"GET".equalsIgnoreCase(request.method())) return false;
@@ -382,7 +649,8 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
         String[] parts = path.substring((EDITOR_PATH + "/").length()).split("/", -1);
         if (parts.length != 2 || !"api".equalsIgnoreCase(parts[0]) || !"events".equalsIgnoreCase(parts[1])) return false;
         String token = cookieToken(request);
-        if (validSession(token) == null) return false;
+        Session session = requestSession(request);
+        if (session == null) return false;
 
         EditorEventClient client = new EditorEventClient();
         configEventClients.add(client);
@@ -391,7 +659,7 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
             while (stream.isOpen() && validSession(token) != null) {
                 String payload = client.events.poll(20L, TimeUnit.SECONDS);
                 if (payload == null) stream.send("keepalive", "{}");
-                else stream.send("config.change", payload);
+                else stream.send("config.change", session.local() ? "{}" : payload);
             }
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
@@ -402,15 +670,10 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
     }
 
     private void publishConfigChange(ConfigChangeEvent event) {
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("file", event.fileName());
-        data.put("origin", event.origin().name());
-        data.put("paths", event.paths());
-        data.put("oldValues", event.oldValues());
-        data.put("newValues", event.newValues());
-        data.put("revision", event.revision());
-        String payload = GSON.toJson(data);
-        for (EditorEventClient client : configEventClients) client.offer(payload);
+        // A config event is only a refresh signal. The global stream must not expose
+        // paths, old values, or new values from config files outside the session's modules.
+        configRevision.incrementAndGet();
+        for (EditorEventClient client : configEventClients) client.offer("{}");
     }
 
     private List<Map<String, Object>> visibleModules(Session session) {
@@ -420,6 +683,7 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
             if (module == null) continue;
             Map<String, Object> value = new LinkedHashMap<>();
             value.put("id", id);
+            if ("components".equals(id)) value.put("hiddenFromNavigation", true);
             value.put("title", module.title());
             value.put("icon", module.icon());
             value.put("description", module.description());
@@ -609,6 +873,7 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
         response.put("body", result.body());
         Map<String, String> headers = new LinkedHashMap<>();
         headers.put("Cache-Control", "no-store");
+        headers.put("X-STEMCraft-Editor-Version", WebPageComponents.editorVersion());
         headers.put("X-Content-Type-Options", "nosniff");
         headers.put("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:");
         headers.putAll(additionalHeaders);
@@ -625,6 +890,10 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
         return Bukkit.getScheduler().callSyncMethod(plugin, task).get(10, TimeUnit.SECONDS);
     }
 
-    private record Session(long expiresAt, UUID playerId, Set<String> modules, Set<String> writable) { }
+    private record Session(long expiresAt, UUID playerId, Set<String> modules, Set<String> writable, boolean local) {
+        private Session(long expiresAt, UUID playerId, Set<String> modules, Set<String> writable) {
+            this(expiresAt, playerId, modules, writable, false);
+        }
+    }
     private record PersistentSession(String token, Set<String> modules, Set<String> writable) { }
 }

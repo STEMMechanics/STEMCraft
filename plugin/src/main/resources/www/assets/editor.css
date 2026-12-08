@@ -71,6 +71,58 @@
         .sidebar-close { margin-left: auto; }
         .sidebar-note { margin: 0; color: var(--muted); font-size: .82rem; line-height: 1.45; }
         .module-nav { display: grid; gap: .3rem; }
+        .module-nav .module-nav-section { display: grid; gap: .22rem; min-width: 0; }
+        .module-nav .module-nav-section + .module-nav-section {
+            margin-top: .4rem;
+            padding-top: .65rem;
+            border-top: 1px solid var(--line);
+        }
+        .module-nav .module-nav-heading {
+            margin: .2rem .65rem .15rem;
+            color: var(--muted);
+            font-size: .74rem;
+            font-weight: 750;
+            letter-spacing: .05em;
+        }
+        .module-subnav .module-subnav-heading {
+            margin: .25rem 0 .1rem;
+            padding-inline: .55rem;
+            color: var(--muted);
+            font-size: .7rem;
+            font-weight: 750;
+        }
+        .module-nav .module-subnav-link > span:last-child {
+            min-width: 0;
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
+        .editor-page #sidebarToggle.sidebar-toggle {
+            display: inline-grid;
+            grid-auto-flow: column;
+            align-items: center;
+            gap: .4rem;
+            width: auto;
+            min-height: 44px;
+            padding-inline: .65rem;
+            font-size: .82rem;
+            font-weight: 700;
+        }
+        @media (width > 56rem) {
+            body.editor-page.sidebar-closed .app.editor-shell {
+                grid-template-columns: 0 minmax(0, 1fr);
+            }
+            body.editor-page.sidebar-closed #editorSidebar {
+                padding-inline: 0;
+                opacity: 0;
+                border-right-width: 0;
+            }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .editor-page .app.editor-shell, .editor-page #editorSidebar, .editor-page #sidebarBackdrop {
+                transition: none;
+            }
+        }
+
         .module-nav button {
             display: flex;
             align-items: center;
@@ -245,7 +297,7 @@
         .list-button small { margin-top: .18rem; color: var(--muted); }
         .field-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .8rem; }
         .webview-field { min-width: 0; }
-        .field-title { color: #d7e3f0; }
+        .editor-page .field-title { color: var(--text); }
         .field-help { color: var(--muted); font-size: .76rem; font-weight: 450; line-height: 1.45; }
         .field-control { display: flex; align-items: stretch; gap: .35rem; min-width: 0; }
         .field-control > input, .field-control > select, .field-control > textarea { flex: 1 1 auto; min-width: 0; }
@@ -271,6 +323,7 @@
         .switch-control + .field-help { display: block; margin: -.3rem 0 .2rem 2.5rem; }
         label { display: grid; gap: .32rem; color: #d7e3f0; font-size: .83rem; font-weight: 650; }
         .webview-field { display: grid; }
+        .webview-field[hidden] { display: none; }
         .webview-field.wide { grid-column: 1 / -1; }
         label.wide { grid-column: 1 / -1; }
         input, select, textarea {
@@ -322,7 +375,7 @@
         .data-table th, .data-table td { padding: .7rem .75rem; border-bottom: 1px solid var(--line-soft); text-align: left; vertical-align: top; }
         .data-table th { color: var(--muted); font-size: .76rem; letter-spacing: .04em; text-transform: uppercase; }
         .data-table tbody tr:last-child td { border-bottom: 0; }
-        .component-label { color: #f1f5f9; font-size: .8rem; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; }
+        .component-label { color: var(-text); font-size: .8rem; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; }
         .hidden { display: none !important; }
         .backdrop { display: none; }
         @media (max-width: 56rem) {
@@ -351,3 +404,45 @@
             .topbar-actions { margin-top: .9rem; }
             .page-head .access { display: inline-flex; margin-top: .75rem; }
         }
+
+/* Shared editor building blocks. */
+.conditional-field[hidden], .form-feedback[hidden], .dialog-feedback[hidden] { display:none !important; }
+.conditional-field.wide { grid-column: 1 / -1; }
+#item-form .webview-panel:has(> .webview-grid > .field-grid > .conditional-field):not(:has(> .webview-grid > .field-grid > :not(.conditional-field[hidden]))) {
+    display:none;
+}
+
+.conditional-boundary { border:0; margin:0; padding:0; min-inline-size:0; }
+.advanced-options { margin-block: .6rem; }
+.advanced-options > button { display:inline-flex; align-items:center; gap:.5rem; }
+.advanced-options > button svg, .starter-icon svg { width:1.4rem; height:1.4rem; }
+dialog.advanced-dialog { max-height:min(82vh, 48rem); overflow:auto; }
+dialog.advanced-dialog:not([open]) { display:none; }
+.advanced-dialog > .webview-panel { margin-block:.7rem; }
+.form-feedback, .dialog-feedback { padding:.75rem 1rem; margin:.6rem 0; border:1px solid #e09898; border-left-width:4px; border-radius:.55rem; background:#fff4f4; color:#671919; }
+.form-feedback p, .dialog-feedback p { margin:.2rem 0 0; color:inherit; }
+.starter-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 14rem),1fr)); gap:.65rem; }
+.starter-card { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:.75rem; width:100%; padding:.85rem; border:1px solid #afc4d8; border-radius:.75rem; background:#f1f7ff; color:#162c3d; text-align:left; cursor:pointer; font:inherit; }
+.starter-card:hover { background:#e4efff; border-color:#546e94; }
+.starter-card:focus-visible { outline:3px solid #2b64a7; outline-offset:2px; }
+.starter-card strong, .starter-card small { display:block; }
+.starter-card small { margin-top:.2rem; line-height:1.3; color:#3c5268; }
+.starter-icon { display:grid; place-items:center; width:2.5rem; height:2.5rem; background:#d9e8f9; border-radius:.55rem; }
+dialog.advanced-dialog { width:min(43rem, calc(100vw - 2rem)); padding:1.15rem; }
+.advanced-dialog .dialog-actions { position:sticky; bottom:0; background:var(--surface); padding-block:.5rem; }
+
+/* One short introduction below the page title, before its tools. */
+.editor-page-intro { max-width:68ch; color:var(--muted, #556275); margin:0; line-height:1.5; }
+
+
+.item-edit-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .65rem 1rem;
+    padding: .7rem 1rem;
+}
+.item-edit-status[data-item-lease-status="held"] {
+    border-color: #d2a24b;
+}

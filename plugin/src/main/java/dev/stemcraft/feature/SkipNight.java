@@ -61,6 +61,8 @@ public class SkipNight extends BaseFeature {
     /**
      * When the feature is enabled.
      */
+    @Override public boolean supportsLiveSettings() { return true; }
+
     @Override
     public void onEnable() {
         reloadNightConfig();

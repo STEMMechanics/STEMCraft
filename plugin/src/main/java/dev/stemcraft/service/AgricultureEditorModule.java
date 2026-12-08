@@ -10,16 +10,18 @@ import dev.stemcraft.api.service.editor.EditorWebContext;
 import dev.stemcraft.api.service.editor.EditorWebModule;
 import dev.stemcraft.api.service.editor.EditorWebResponse;
 import dev.stemcraft.api.service.editor.WebView;
+import dev.stemcraft.api.service.editor.WebViewAdvanced;
 import dev.stemcraft.api.service.editor.WebViewBadge;
+import dev.stemcraft.api.service.editor.WebViewCards;
 import dev.stemcraft.api.service.editor.WebViewButton;
 import dev.stemcraft.api.service.editor.WebViewComponent;
 import dev.stemcraft.api.service.editor.WebViewDialog;
 import dev.stemcraft.api.service.editor.WebViewEmpty;
 import dev.stemcraft.api.service.editor.WebViewField;
 import dev.stemcraft.api.service.editor.WebViewForm;
+import dev.stemcraft.api.service.editor.WebViewFields;
 import dev.stemcraft.api.service.editor.WebViewItem;
 import dev.stemcraft.api.service.editor.WebViewLink;
-import dev.stemcraft.api.service.editor.WebViewList;
 import dev.stemcraft.api.service.editor.WebViewOption;
 import dev.stemcraft.api.service.editor.WebViewPanel;
 import dev.stemcraft.api.service.editor.WebViewSubview;
@@ -38,6 +40,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /** Typed, kid-friendly editor for crops and items found in the world. */
@@ -49,13 +53,23 @@ public final class AgricultureEditorModule implements EditorWebModule {
     private final STEMCraftAPI api;
     private final ContentPackServiceImpl packs;
     private final Runnable reloadDefinitions;
+    private final Function<Boolean, List<WebViewOption>> materialChoices;
+    private final Supplier<List<WebViewOption>> biomeChoices;
 
     public AgricultureEditorModule(@NotNull STEMCraftAPI api,
                                    @NotNull ContentPackServiceImpl packs,
                                    @NotNull Runnable reloadDefinitions) {
+        this(api, packs, reloadDefinitions, AgricultureEditorModule::materialOptions, AgricultureEditorModule::biomeOptions);
+    }
+
+    AgricultureEditorModule(STEMCraftAPI api, ContentPackServiceImpl packs, Runnable reloadDefinitions,
+                            Function<Boolean, List<WebViewOption>> materialChoices,
+                            Supplier<List<WebViewOption>> biomeChoices) {
         this.api = api;
         this.packs = packs;
         this.reloadDefinitions = reloadDefinitions;
+        this.materialChoices = materialChoices;
+        this.biomeChoices = biomeChoices;
     }
 
     @Override public @NotNull String id() { return "agriculture"; }
@@ -82,10 +96,10 @@ public final class AgricultureEditorModule implements EditorWebModule {
         List<WebViewItem> items = records.entrySet().stream().map(entry -> {
             Map<String, Object> value = asMap(entry.getValue());
             String detail = kind.equals("crops")
-                ? "Seed: " + value(value.get("seed"), "Not set") + " · Soil: " + value(value.get("soil"), "Not set")
-                : "Item: " + value(value.get("item"), "Not set") + " · Blocks: " + stringList(value.get("blocks")).size();
+                ? "Grows on " + pretty(value(value.get("soil"), "farmland"))
+                : "Find it by breaking " + amount(stringList(value.get("blocks")).size(), "kind of block", "kinds of block");
             return new WebViewItem(entry.getKey(), pretty(entry.getKey()), detail,
-                List.of(new WebViewBadge(kind.equals("crops") ? "Crop" : "Found item", "default")),
+                List.of(new WebViewBadge(kind.equals("crops") ? "Plant and harvest" : "Find by breaking blocks", "default")),
                 WebViewButton.navigate("open-" + entry.getKey(), "Open",
                     Map.of("pack", pack, "file", file, "kind", kind, "id", entry.getKey())));
         }).toList();
@@ -95,15 +109,19 @@ public final class AgricultureEditorModule implements EditorWebModule {
             new WebViewTabs.Tab("foraging", "Found items", WebViewButton.navigate("show-foraging", "Found items",
                 Map.of("pack", pack, "file", file, "kind", "foraging")), kind.equals("foraging"))
         );
-        List<WebViewComponent> components = List.of(new WebViewTabs(tabs),
+        String packName = pretty(pack);
+        List<WebViewComponent> components = List.of(
+            new WebViewSubview("", WebViewButton.navigate("all-farming", "All farming packs", Map.of("kind", kind))),
+            new WebViewTabs(tabs),
             new WebViewPanel(kind.equals("crops") ? "Crops players can grow" : "Items players can find",
                 kind.equals("crops")
                     ? "Set the seed, soil, growing stages, and what players get when they harvest."
                     : "Choose which blocks can drop each item when players break them.",
-                1, List.of(new WebViewList(kind.equals("crops") ? "Crops" : "Items found in the world", items,
-                    true, "Search by name", kind.equals("crops") ? "No crops in this file yet." : "No found items in this file yet."))));
+                1, List.of(new WebViewCards(items, 3,
+                    kind.equals("crops") ? "No crops in this pack yet." : "No items to find in this pack yet.",
+                    kind.equals("crops") ? "Find a crop" : "Find an item"))));
         WebViewButton create = createAction(snapshot.pack(), snapshot.file(), kind, snapshot.revision());
-        return new WebView("agriculture", "Farming & Gathering", "", context.writable(), components)
+        return new WebView("agriculture", "Farming & Gathering", "Editing " + packName + ".", context.writable(), components)
             .withTopbarActions(context.writable() ? List.of(create) : List.of())
             .withSidebarItems(List.of());
     }
@@ -114,16 +132,18 @@ public final class AgricultureEditorModule implements EditorWebModule {
             String file = document.packDirectory().toPath().relativize(document.file().toPath()).toString()
                 .replace(java.io.File.separatorChar, '/');
             ContentPackServiceImpl.EditorDataSnapshot snapshot = packs.editorData(pack.id(), file);
-            if (snapshot == null || records(snapshot.data(), "crops").isEmpty() && records(snapshot.data(), "foraging").isEmpty()) continue;
-            documents.add(new WebViewItem(pack.id() + "/" + file, pack.id(), file,
-                List.of(new WebViewBadge(records(snapshot.data(), "crops").size() + " crops", "default"),
-                    new WebViewBadge(records(snapshot.data(), "foraging").size() + " found items", "default")),
+            if (snapshot == null || (!(snapshot.data().get("agriculture") instanceof Map<?, ?>) &&
+                !file.endsWith("/agriculture.yml") && !file.equals("agriculture.yml"))) continue;
+            String name = pretty(pack.id());
+            documents.add(new WebViewItem(pack.id() + "/" + file, name, "Grow crops or find items in " + name + ".",
+                List.of(new WebViewBadge(amount(records(snapshot.data(), "crops").size(), "crop", "crops"), "default"),
+                    new WebViewBadge(amount(records(snapshot.data(), "foraging").size(), "item to find", "items to find"), "default")),
                 WebViewButton.navigate("open-" + pack.id() + "-" + file.hashCode(), "Open", Map.of(
                     "pack", pack.id(), "file", file, "kind", kind))));
         }
-        return new WebView("agriculture", "Farming & Gathering", "", context.writable(), List.of(
-            new WebViewPanel("Choose a pack file", "Open a pack's crop and world item settings to edit them.", 1,
-                List.of(new WebViewList("Pack files", documents, true, "Search packs", "No crop or world item settings found.")))));
+        return new WebView("agriculture", "Farming & Gathering", "Make things to grow or find in Minecraft.",
+            context.writable(), List.of(new WebViewPanel("Choose a pack", "Pick where your crops and items belong.", 1,
+                List.of(new WebViewCards(documents, 3, "None of your packs have farming or gathering set up yet.", "Find a pack")))));
     }
 
     private WebView detail(EditorWebContext context, ContentPackServiceImpl.EditorDataSnapshot snapshot,
@@ -143,16 +163,35 @@ public final class AgricultureEditorModule implements EditorWebModule {
             Map.of("pack", snapshot.pack(), "file", snapshot.file(), "kind", kind, "id", id,
                 "revision", snapshot.revision()), Map.of(), null, Map.of("query", back),
             "Remove '" + pretty(id) + "' from this pack?");
-        WebViewForm form = new WebViewForm("agriculture-entry", fields, List.of(), List.of(save), 2, "fields", false, "");
+        List<WebViewComponent> sections = new ArrayList<>();
+        boolean crop = kind.equals("crops");
+        addFields(sections, crop ? "What players plant" : "What players find", fields,
+            crop ? Set.of("seed", "soil", "seconds-per-stage") : Set.of("item", "blocks", "chance-percent", "min", "max"));
+        if (crop) addFields(sections, "What players harvest", fields,
+            Set.of("mature-drop", "mature-min", "mature-max", "seed-drop", "seed-min", "seed-max"));
+        List<WebViewField> advanced = fields.stream().filter(AgricultureEditorModule::isAdvanced).toList();
+        if (!advanced.isEmpty()) sections.add(new WebViewAdvanced(crop ? "More growing options" : "More ways to find it",
+            List.of(new WebViewFields(advanced, 2))));
+        WebViewForm form = new WebViewForm("agriculture-entry", List.of(), sections, context.writable() ? List.of(save) : List.of(),
+            2, "fields", false, "");
         String recordTitle = pretty(id);
-        String panelTitle = kind.equals("crops") ? "Crop details" : "World item details";
-        String description = kind.equals("crops")
-            ? "Choose the Minecraft blocks and custom items used by this crop."
-            : "Choose which blocks can drop this item and which tool players need.";
-        return new WebView("agriculture", recordTitle, "", context.writable(), List.of(
-            new WebViewSubview(recordTitle, WebViewButton.navigate("back", "Back to list", back)),
-            new WebViewPanel(panelTitle, description + " " + snapshot.pack() + " / " + snapshot.file(), 1,
-                List.of(form), context.writable() ? List.of(delete) : List.of(), "")));
+        String groupName = crop ? "Crops" : "Items to find";
+        return new WebView("agriculture", recordTitle, "Part of " + pretty(snapshot.pack()) + ".", context.writable(), List.of(
+            new WebViewSubview(recordTitle, WebViewButton.navigate("back", "Back to " + groupName.toLowerCase(Locale.ROOT), back)),
+            new WebViewPanel("", 1, List.of(form), context.writable() ? List.of(delete) : List.of(), "")));
+    }
+
+    private static boolean isAdvanced(WebViewField field) {
+        return "true".equals(field.attributes().get("$advanced"));
+    }
+
+    private static void addFields(List<WebViewComponent> sections, String title, List<WebViewField> fields, Set<String> names) {
+        sections.add(new WebViewPanel(title, 1,
+            List.of(new WebViewFields(fields.stream().filter(field -> names.contains(field.name())).toList(), 2))));
+    }
+
+    private static String amount(int count, String one, String many) {
+        return count + " " + (count == 1 ? one : many);
     }
 
     private WebViewButton createAction(String pack, String file, String kind, String revision) {
@@ -163,9 +202,9 @@ public final class AgricultureEditorModule implements EditorWebModule {
         ) : Map.of("blocks", List.of(), "biomes", List.of(), "chance-percent", 8,
             "min", 1, "max", 1, "fortune", false, "natural-only", true, "tools", List.of());
         List<WebViewField> fields = new ArrayList<>();
-        fields.add(WebViewField.text("id", kind.equals("crops") ? "Crop ID" : "Found item ID",
-            kind.equals("crops") ? "For example: rice" : "For example: rice-shoots", true, "[a-z0-9][a-z0-9_-]*")
-            .withHelp("A short name used to identify this entry in the pack."));
+        fields.add(WebViewField.text("id", kind.equals("crops") ? "Name your crop" : "Name your find",
+            kind.equals("crops") ? "For example: Wild Rice" : "For example: Rice Shoots", true, null)
+            .withHelp("Pick a short name you’ll recognise in this pack."));
         fields.addAll(kind.equals("crops") ? cropFields(defaults) : forageFields(defaults));
         String label = kind.equals("crops") ? "New crop" : "New found item";
         return WebViewButton.dialog("create-" + kind, label, "primary", "create",
@@ -181,15 +220,15 @@ public final class AgricultureEditorModule implements EditorWebModule {
             materialField("soil", "Block the crop grows on", values.getOrDefault("soil", "FARMLAND"), true)
                 .withHelp("Choose the Minecraft block players must plant this crop on."),
             WebViewField.checkbox("water-above", "Needs water above the soil", bool(values.get("water-above"), false))
-                .withHelp("Turn this on when the crop grows in water, such as rice."),
+                .withHelp("Turn this on when the crop grows in water, such as rice.").advanced(),
             WebViewField.number("light-min", "Minimum light level", value(values.get("light-min"), "9"), "0 to 15", true, "0", "15", "1")
-                .withHelp("Minecraft light levels go from 0 (dark) to 15 (bright)."),
-            new WebViewField("lines", "Growth stages (one block per line)", "",
+                .withHelp("Minecraft light levels go from 0 (dark) to 15 (bright).").advanced(),
+            new WebViewField("lines", "stages", "Growth stages (one block per line)",
                 String.join("\n", stringList(values.getOrDefault("stages", List.of("WHEAT")))), "", false,
                 null, List.of(), Map.of(), true)
-                .withHelp("Enter the Minecraft block for each stage, from newly planted to fully grown. Example: WHEAT on one line."),
+                .withHelp("List Minecraft block IDs from newly planted to fully grown. Example: WHEAT.").advanced(),
             WebViewField.number("seconds-per-stage", "Seconds for each growth stage", value(values.get("seconds-per-stage"), "180"), "For example: 180", true, "1", null, "1")
-                .withHelp("A four-stage crop set to 180 takes about 12 minutes to fully grow."),
+                .withHelp("Use a smaller number to make the crop grow faster."),
             itemField("mature-drop", "Item dropped when fully grown", values.get("mature-drop"), true)
                 .withHelp("Choose the custom item players receive when they harvest a grown crop."),
             WebViewField.number("mature-min", "Smallest harvest amount", value(values.get("mature-min"), "2"), "", true, "1", null, "1"),
@@ -198,34 +237,33 @@ public final class AgricultureEditorModule implements EditorWebModule {
                 .withHelp("Choose the custom item players get back after harvesting."),
             WebViewField.number("seed-min", "Smallest number of seeds returned", value(values.get("seed-min"), "1"), "", true, "1", null, "1"),
             WebViewField.number("seed-max", "Largest number of seeds returned", value(values.get("seed-max"), "2"), "", true, "1", null, "1"),
-            WebViewField.checkbox("fortune", "Fortune increases the drops", bool(values.get("fortune"), true))
+            WebViewField.checkbox("fortune", "Fortune gives a bigger harvest", bool(values.get("fortune"), true)).advanced()
         );
     }
 
     private List<WebViewField> forageFields(Map<String, Object> values) {
-        List<WebViewOption> blocks = materialOptions(true);
-        List<WebViewOption> biomes = RegistryAccess.registryAccess().getRegistry(RegistryKey.BIOME).keyStream().sorted()
-            .map(key -> new WebViewOption(key.toString(), pretty(key.getKey()))).toList();
-        List<WebViewOption> tools = materialOptions(false);
+        List<WebViewOption> blocks = materialChoices.apply(true);
+        List<WebViewOption> biomes = biomeChoices.get();
+        List<WebViewOption> tools = materialChoices.apply(false);
         return List.of(
-            new WebViewField("multiselect", "Blocks that can give this item", "",
+            new WebViewField("multiselect", "blocks", "Break these blocks to find it",
                 String.join("|", stringList(values.get("blocks"))), "", false, null, blocks, Map.of(), true)
                 .withHelp("Search and tick the Minecraft blocks. For example: seagrass or tall seagrass."),
-            new WebViewField("multiselect", "Biomes where it can drop", "",
+            new WebViewField("multiselect", "biomes", "Biomes where it can drop",
                 String.join("|", stringList(values.get("biomes"))), "", false, null, biomes, Map.of(), true)
-                .withHelp("Leave all unchecked to allow the item to drop in every biome."),
-            WebViewField.number("chance-percent", "Chance to find it (%)", value(percent(values.get("chance")), "8"), "0 to 100", true, "0", "100", "1")
-                .withHelp("For example, 8 means an 8% chance each time the block is broken."),
+                .withHelp("Leave all unchecked to allow the item to drop in every biome.").advanced(),
+            WebViewField.number("chance-percent", "Chance to find it (%)", value(percent(values.get("chance")), "8"), "0 to 100", true, "0", "100", "any")
+                .withHelp("8% means about 8 finds for every 100 matching blocks you break."),
             itemField("item", "Custom item players find", values.get("item"), true)
                 .withHelp("Choose the custom item players receive. Use … to open its item editor."),
             WebViewField.number("min", "Smallest amount", value(values.get("min"), "1"), "", true, "1", null, "1"),
             WebViewField.number("max", "Largest amount", value(values.get("max"), "1"), "", true, "1", null, "1"),
             WebViewField.checkbox("natural-only", "Only blocks generated by Minecraft", bool(values.get("natural-only"), true))
-                .withHelp("Turn this off if player-placed blocks should also drop the item."),
-            new WebViewField("multiselect", "Tools that can collect it", "",
+                .withHelp("Turn this off if blocks placed by a player should count too.").advanced(),
+            new WebViewField("multiselect", "tools", "Tools that can collect it",
                 String.join("|", stringList(values.get("tools"))), "", false, null, tools, Map.of(), true)
-                .withHelp("Leave all unchecked to allow any tool."),
-            WebViewField.checkbox("fortune", "Fortune increases the drops", bool(values.get("fortune"), false))
+                .withHelp("Leave all unchecked to allow any tool.").advanced(),
+            WebViewField.checkbox("fortune", "Fortune gives more items", bool(values.get("fortune"), false)).advanced()
         );
     }
 
@@ -247,11 +285,16 @@ public final class AgricultureEditorModule implements EditorWebModule {
 
     private WebViewField materialField(String name, String label, Object value, boolean blocks) {
         return new WebViewField("suggestion", name, label, value(value, ""), "Search Minecraft blocks", true,
-            null, materialOptions(blocks), Map.of(), false);
+            null, materialChoices.apply(blocks), Map.of(), false);
+    }
+
+    private static List<WebViewOption> biomeOptions() {
+        return RegistryAccess.registryAccess().getRegistry(RegistryKey.BIOME).keyStream().sorted()
+            .map(key -> new WebViewOption(key.toString(), pretty(key.getKey()))).toList();
     }
 
     private static List<WebViewOption> materialOptions(boolean blocksOnly) {
-        return java.util.Arrays.stream(Material.values()).filter(material -> !material.isAir())
+        return java.util.Arrays.stream(Material.values()).filter(material -> !material.isAir() && !material.isLegacy())
             .filter(material -> blocksOnly ? material.isBlock() : material.isItem())
             .map(Material::name).sorted().map(value -> new WebViewOption(value, pretty(value))).toList();
     }
@@ -273,7 +316,9 @@ public final class AgricultureEditorModule implements EditorWebModule {
             String file = required(body.get("file"), "Choose a pack file.");
             String kind = kind(required(body.get("kind"), "Choose crops or found items."));
             String id = required(body.get("id"), "Enter a name.").toLowerCase(Locale.ROOT);
-            if (!id.matches("[a-z0-9][a-z0-9_-]*")) throw new IllegalArgumentException("Use lowercase letters, numbers, hyphens, or underscores for the ID.");
+            if ("/create".equals(path)) id = id.replace("'", "").replaceAll(" +", "-");
+            if (!id.matches("[a-z0-9][a-z0-9_-]*") || ("/create".equals(path) && id.length() > 60))
+                throw new IllegalArgumentException("Use a name with letters, numbers or spaces, up to 60 characters.");
             String revision = clean(body.get("revision"));
             ContentPackServiceImpl.EditorDataSnapshot snapshot = packs.editorData(pack, file);
             if (snapshot == null) return text(404, "Pack file not found.");
@@ -287,9 +332,13 @@ public final class AgricultureEditorModule implements EditorWebModule {
             }
             Map<String, Object> fields = body.get("fields") instanceof Map<?, ?> raw ? stringMap(raw) : stringMap(body);
             fields.remove("id");
-            Map<String, Object> record = kind.equals("crops") ? parseCrop(fields) : parseForage(fields);
-            if ("/create".equals(path) && records(snapshot.data(), kind).containsKey(id))
-                throw new IllegalArgumentException("An entry with that ID already exists.");
+            Map<String, Object> parsed = kind.equals("crops") ? parseCrop(fields) : parseForage(fields);
+            Object previous = records(snapshot.data(), kind).get(id);
+            if ("/create".equals(path) && previous != null)
+                throw new IllegalArgumentException("This name is already used in this pack. Choose another name.");
+            if ("/save".equals(path) && previous == null) return text(404, "This entry no longer exists.");
+            var record = new LinkedHashMap<>(asMap(previous));
+            record.putAll(parsed);
             if (!"/create".equals(path) && !"/save".equals(path)) return text(404, "Unknown editor action.");
             ContentPackServiceImpl.DocumentSaveResult result = packs.saveEditorValue(pack, file, recordPath,
                 record, revision);
@@ -423,8 +472,7 @@ public final class AgricultureEditorModule implements EditorWebModule {
         } catch (NumberFormatException exception) { throw new IllegalArgumentException(label + " must be a number."); }
     }
     private static String percent(Object value) {
-        if (value instanceof Number number) return String.valueOf(number.doubleValue() * 100D);
-        try { return String.valueOf(Double.parseDouble(String.valueOf(value)) * 100D); }
+        try { return new java.math.BigDecimal(String.valueOf(value)).movePointRight(2).stripTrailingZeros().toPlainString(); }
         catch (RuntimeException ignored) { return null; }
     }
     private static String kind(String raw) {

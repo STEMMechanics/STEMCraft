@@ -459,14 +459,30 @@ notice-boards:
 interactive-menus:
   enabled: true
 
+# Reload settings after edits without interrupting a minigame round.
+# This switch is read at startup; restart to change which watches are registered.
+live-config:
+  minigames: true
+
 web-server:
   enabled: true
+  # Log every incoming HTTP request. Errors and console command records are always logged.
+  log-requests: false
   # Loopback serves a local reverse proxy. Use 0.0.0.0 for direct remote access.
   ip: "127.0.0.1"
   port: 8950
   path: www
   # Direct connections use HTTP. HTTPS requires an external TLS reverse proxy.
   public-url: ""
+  editor:
+    # link = private link; code = local facilitator login; open = local read-only preview.
+    # none = full editor without sign-in, loopback only. Never expose through a proxy.
+    # code/open/none require ip 127.0.0.1 and a blank public-url.
+    auth-type: link
+    # Server Mac only; uses the editor auth type above.
+    console-enabled: false
+    # For auth-type code, a quoted random hexadecimal code from: openssl rand -hex 16
+    code: ""
   # Values shown on the generated STEMCraft landing page. Leave blank to hide
   # a connection target rather than displaying a stale hard-coded address.
   homepage:
