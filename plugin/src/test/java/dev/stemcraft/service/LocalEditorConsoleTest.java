@@ -43,7 +43,8 @@ class LocalEditorConsoleTest {
         headers.remove("X-Forwarded-For");
         headers.put("Origin","https://other.invalid");
         assertFalse(LocalEditorConsole.permitsAction(request("POST",loopback,headers,"list"),ORIGIN));
-        assertFalse(EditorWebServiceImpl.permitsNoAuthPath(request("POST",loopback,headers,"list")));
+        assertFalse(NoLoginEditorAccess.permits(request("POST",loopback,headers,"list"),
+            new java.net.InetSocketAddress("127.0.0.1", 8950), "", "test-version"));
         headers.put("Origin","null");
         var stripped = request("POST",loopback,headers,"list");
         assertTrue(EditorWebServiceImpl.directLocalTransport(stripped,ORIGIN));
