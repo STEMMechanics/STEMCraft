@@ -41,7 +41,16 @@ public interface ConsumableScripts extends RuleProfile<ConsumableScripts.Source,
     /** Dispatch a successful break for which no drop event was delivered; Items is empty. */
     default void blockBrokenWithoutDrops(@NotNull Player player, @NotNull Material block, @NotNull Material tool) { }
 
-    /** Handle one real drop event with the tool captured before wear. Returns the bulk drop multiplier. */
+    default void blockBrokenWithoutDrops(@NotNull Player player,@NotNull Material block,@NotNull Material tool,
+                                         @Nullable org.bukkit.Location location,@Nullable org.bukkit.inventory.ItemStack stack) {
+        blockBrokenWithoutDrops(player,block,tool);
+    }
+
+    default int blockDrops(@NotNull BlockDropItemEvent event,@NotNull Material tool,@Nullable org.bukkit.inventory.ItemStack stack) {
+        return blockDrops(event,tool);
+    }
+
+    /** Handle one real drop event with the tool captured before wear. Returns the legacy bulk drop multiplier, or zero if the script cleared all drops. */
     default int blockDrops(@NotNull BlockDropItemEvent event, @NotNull Material tool) {
         return blockDropMultiplier(event.getPlayer(),event.getBlockState().getType(),tool);
     }

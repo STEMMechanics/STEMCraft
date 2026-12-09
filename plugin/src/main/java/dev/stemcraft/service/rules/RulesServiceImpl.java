@@ -5,6 +5,7 @@ import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.service.rules.ConsumableScripts;
 import dev.stemcraft.api.service.rules.RuleProfile;
 import dev.stemcraft.api.service.rules.RulesService;
+import dev.stemcraft.api.service.rules.ScriptBlocks;
 import dev.stemcraft.service.BaseService;
 import org.jetbrains.annotations.NotNull;
 
@@ -18,10 +19,12 @@ public final class RulesServiceImpl extends BaseService implements RulesService 
     private final Map<String, RuleProfile<?, ?>> profiles = new ConcurrentHashMap<>();
     private static final String LEGACY_PROFILE_ID = "potions";
     private final ConsumableScriptProfile consumables;
+    private final ScriptBlocksRegistry scriptBlocks;
 
     public RulesServiceImpl(STEMCraft plugin, STEMCraftAPI api) {
         super(plugin, api, "rules");
         consumables = new ConsumableScriptProfile(api);
+        scriptBlocks = new ScriptBlocksRegistry(consumables);
         profiles.put(consumables.id(), consumables);
     }
 
@@ -30,6 +33,7 @@ public final class RulesServiceImpl extends BaseService implements RulesService 
     @Override public void onDisable() {
         consumables.disable();
         profiles.clear();
+        scriptBlocks.clear();
     }
 
     @Override public @NotNull Optional<RuleProfile<?, ?>> profile(String id) {
@@ -63,5 +67,8 @@ public final class RulesServiceImpl extends BaseService implements RulesService 
 
     @Override public @NotNull Optional<ConsumableScripts> consumables() {
         return profiles.containsKey(ConsumableScripts.ID) ? Optional.of(consumables) : Optional.empty();
+    }
+    @Override public @NotNull ScriptBlocks scriptBlocks() {
+        return scriptBlocks;
     }
 }

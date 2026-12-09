@@ -18,6 +18,7 @@
     let lastWarnedView = null;
     let pendingViewWrites = 0;
     let itemLease = null;
+    let acquiringItemLease = null;
     const itemLeaseHeader = 'X-STEMCraft-Item-Lease';
     let viewActionSequence = 0;
     let viewActions = new Map();
@@ -27,6 +28,7 @@
     const sidebar = q('#editorSidebar');
     const sidebarToggle = q('#sidebarToggle');
     const sidebarClose = q('#sidebarClose');
+    const sidebarRailToggle = q('#sidebarRailToggle');
     const sidebarLayout = window.matchMedia('(max-width: 56rem)');
     const desktopMenuPreference = 'stemcraft-editor-sidebar-desktop';
     let desktopSidebarOpen = true;
@@ -37,9 +39,10 @@
     function applySidebar() {
         const mobile = sidebarLayout.matches;
         const open = mobile ? mobileSidebarOpen : desktopSidebarOpen;
-        document.body.classList.toggle('sidebar-open', open);
-        document.body.classList.toggle('sidebar-closed', !open);
-        sidebar.inert = !open;
+        document.body.classList.toggle('sidebar-open', mobile && open);
+        document.body.classList.toggle('sidebar-closed', mobile && !open);
+        document.body.classList.toggle('sidebar-compact', !mobile && !open);
+        sidebar.inert = mobile && !open;
         if (mobile && open) {
             sidebar.setAttribute('role', 'dialog');
             sidebar.setAttribute('aria-modal', 'true');
@@ -52,6 +55,12 @@
         q('main').inert = mobile && open;
         sidebarToggle.setAttribute('aria-expanded', String(open));
         sidebarToggle.setAttribute('aria-label', open ? 'Hide editor menu' : 'Show editor menu');
+        sidebarRailToggle.setAttribute('aria-expanded', String(desktopSidebarOpen));
+        sidebarRailToggle.setAttribute('aria-label', desktopSidebarOpen ? 'Collapse editor menu' : 'Expand editor menu');
+        sidebarRailToggle.title = desktopSidebarOpen ? 'Collapse menu' : 'Expand menu';
+        sidebarRailToggle.querySelector('path').setAttribute('d', desktopSidebarOpen
+            ? 'M4 5h16v14H4z M9 5v14m7-10-3 3 3 3'
+            : 'M4 5h16v14H4z M9 5v14m4-10 3 3-3 3');
     }
 
     function setSidebar(open, moveFocus = false) {
@@ -63,11 +72,7 @@
             catch { /* A private browser tab may block preference storage. */ }
         }
         applySidebar();
-        if (moveFocus && !open) sidebarToggle.focus();
-        if (moveFocus && open) {
-            if (mobile) sidebarClose.focus();
-            else (sidebar.querySelector('[data-module].active') || sidebar.querySelector('[data-module]'))?.focus();
-        }
+        if (moveFocus) (mobile ? (open ? sidebarClose : sidebarToggle) : sidebarRailToggle).focus();
     }
 
     function closeMobileSidebar() {
@@ -82,14 +87,15 @@
     });
     applySidebar();
     sidebarToggle.onclick = () => setSidebar(sidebarToggle.getAttribute('aria-expanded') !== 'true', true);
+    sidebarRailToggle.onclick = () => setSidebar(!desktopSidebarOpen, true);
     sidebarClose.onclick = () => setSidebar(false, true);
     q('#sidebarBackdrop').onclick = closeMobileSidebar;
     sidebar.addEventListener('keydown', event => {
-        if (event.key === 'Escape') {
+        if (event.key === 'Escape' && sidebarLayout.matches && mobileSidebarOpen) {
             event.preventDefault();
             setSidebar(false, true);
         } else if (event.key === 'Tab' && sidebarLayout.matches && mobileSidebarOpen) {
-            const items = [...sidebar.querySelectorAll('a[href], button:not([disabled])')];
+            const items = [...sidebar.querySelectorAll('a[href], button:not([disabled])')].filter(item => item.getClientRects().length);
             const target = event.shiftKey && document.activeElement === items[0] ? items.at(-1) :
                 !event.shiftKey && document.activeElement === items.at(-1) ? items[0] : null;
             if (target) { event.preventDefault(); target.focus(); }
@@ -111,8 +117,8 @@
         const value = type.includes('json') ? await response.json() : await response.text();
         if (!response.ok) {
             const message = typeof value === 'object' ? (value.message || value.error || JSON.stringify(value)) : value;
-            throw new Error(response.status === 401 ? 'Your editor session ended. Open the editor again and sign in.' :
-                message || 'The server could not finish that action. Try again.');
+            throw Object.assign(new Error(response.status === 401 ? 'Your editor session ended. Open the editor again and sign in.' :
+                message || 'The server could not finish that action. Try again.'), {status:response.status});
         }
         return value;
     }
@@ -188,38 +194,47 @@
 
     function itemLeaseState() { return activeData?.state?.itemLease; }
 
-    async function beginItemEdit(id) {
+    function ensureItemLease(id) {
         const sequence = viewLoadSequence;
-        const existing = itemLease;
-        const button = q('[data-item-edit]');
-        if (button) button.disabled = true;
+        if (itemLease?.id === id && !itemLease.lost) return Promise.resolve(itemLease);
+        if (acquiringItemLease?.sequence === sequence && acquiringItemLease.id === id) return acquiringItemLease.promise;
+        const state = itemLeaseState();
+        if (state?.id !== id || state.status === 'read-only') return Promise.reject(new Error('This item is view-only.'));
+        if (state.status === 'held') return Promise.reject(new Error('Someone else is editing this item. Try again when they finish.'));
+        const pending = {sequence, id, promise:null};
+        acquiringItemLease = pending;
         pendingViewWrites++;
-        try {
-            const result = await sendItemLease(id, 'acquire', existing);
-            const lease = {id, token:result.token, nextRenewal:Date.now() + 20000, lost:false};
-            if (sequence !== viewLoadSequence) { releaseItemLease(lease); return; }
-            itemLease = lease;
-            if (viewDraftDirty && existing?.lost) {
-                itemLeaseState().status = 'owned';
-                renderItemLeaseBanner();
-                notice('Your edit lock is active again. Your draft is still here.');
-            } else await openModule(activeId, activeQuery, 'none');
-        } catch (error) {
-            if (sequence === viewLoadSequence) notice(error.message, true);
-        } finally {
-            pendingViewWrites--;
-            if (button?.isConnected) button.disabled = false;
-        }
+        pending.promise = (async () => {
+            try {
+                const result = await sendItemLease(id, 'acquire', itemLease?.id === id ? itemLease : null);
+                const lease = {id, token:result.token, nextRenewal:Date.now() + 20000, lost:false};
+                if (sequence !== viewLoadSequence) {
+                    releaseItemLease(lease);
+                    throw new Error('The item page has changed.');
+                }
+                itemLease = lease;
+                state.status = 'owned';
+                return lease;
+            } catch (error) {
+                if (sequence === viewLoadSequence && error.status === 409) state.status = 'held';
+                throw error;
+            } finally {
+                if (acquiringItemLease === pending) acquiringItemLease = null;
+                pendingViewWrites--;
+                if (sequence === viewLoadSequence) renderItemLeaseBanner();
+            }
+        })();
+        renderItemLeaseBanner();
+        return pending.promise;
     }
 
     async function cancelItemEdit() {
         if (viewDraftDirty && !window.confirm('Discard your unsaved changes to this item?')) return;
         const lease = itemLease;
-        if (!lease) return;
         const sequence = viewLoadSequence;
         pendingViewWrites++;
         try {
-            await sendItemLease(lease.id, 'release', lease);
+            if (lease) await sendItemLease(lease.id, 'release', lease);
             if (itemLease === lease) itemLease = null;
             if (sequence === viewLoadSequence) await openModule(activeId, activeQuery, 'none');
         } catch (error) {
@@ -233,19 +248,23 @@
         if (!banner || !state) return;
         const lost = !!itemLease?.lost;
         const status = state.status;
-        const message = status === 'owned' && !lost ? 'You’re editing this item.' : status === 'held'
-            ? 'Someone else is editing this item. You can view it or make a copy.'
-            : lost ? 'Your edit lock ended. Your draft is still here.'
-            : status === 'read-only' ? 'You can view this item.' : 'Choose Edit item to make changes.';
+        const pending = acquiringItemLease?.sequence === viewLoadSequence;
+        const message = status === 'held' ? (viewDraftDirty
+            ? 'Someone else is editing this item. Your draft is still here. Save when they finish.'
+            : 'Someone else is editing this item. You can still view it or make a copy.')
+            : status === 'read-only' ? 'You’re viewing this item.'
+            : pending ? 'Starting your edit…'
+            : status === 'owned' && !lost ? 'You’re editing this item.'
+            : lost && viewDraftDirty ? 'Your draft is still here. Save to continue.'
+            : '';
         banner.querySelector('[data-item-lease-message]').textContent = message;
         banner.dataset.itemLeaseStatus = status;
-        const edit = banner.querySelector('[data-item-edit]');
         const cancel = banner.querySelector('[data-item-edit-cancel]');
-        edit.hidden = status !== 'available';
-        edit.textContent = lost ? 'Edit item again' : 'Edit item';
-        edit.onclick = () => beginItemEdit(state.id);
-        cancel.hidden = !itemLease;
+        cancel.hidden = !viewDraftDirty || pending;
         cancel.onclick = cancelItemEdit;
+        banner.hidden = !message && cancel.hidden;
+        const save = q('#item-form button[type="submit"]');
+        if (save && save.form.dataset.saving !== 'true') save.disabled = !viewDraftDirty || status === 'held' || pending;
     }
 
     function renewActiveItemLease() {
@@ -265,8 +284,8 @@
         const {status} = await sendItemLease(state.id, null, lease);
         if (sequence !== viewLoadSequence || editorInteractionInProgress() || status === state.status) return;
         if (lease && status !== 'owned') lease.lost = true;
-        if (state.status === 'owned' && !viewDraftDirty) {
-            itemLease = null;
+        if (!viewDraftDirty && activeData.writable !== (status !== 'held')) {
+            if (lease?.lost) itemLease = null;
             await openModule(activeId, activeQuery, 'none');
             return;
         }
@@ -294,25 +313,50 @@
         cube: 'm12 3 9 5v8l-9 5-9-5V8l9-5Zm0 0v18 M3 8l9 5 9-5',
         components: 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z',
         tree: 'M12 3 5 10h4l-5 6h6v5h4v-5h6l-5-6h4l-7-7Z',
-        circle: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z'
+        'arrow-left': 'M19 12H5m7-7-7 7 7 7',
+        chevron: 'm6 9 6 6 6-6',
+        circle: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z',
+        globe: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z',
+        server: 'M5 4h14a2 2 0 0 1 2 2v4H3V6a2 2 0 0 1 2-2Zm-2 6v6h18v-6M3 16v2a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-2M7 7h1m-1 6h1m-1 5h1'
     };
 
     function iconSvg(icon = 'grid') {
-        const path = ICON_PATHS[icon];
+        const key = icon === 'world' ? 'globe' : icon;
+        const path = Object.hasOwn(ICON_PATHS, key) ? ICON_PATHS[key] : /^[a-z][a-z0-9_-]*$/i.test(key || 'grid') ? ICON_PATHS.grid : null;
         if (!path) return esc(icon || '•');
         return '<svg class="ui-icon module-icon-svg" viewBox="0 0 24 24" focusable="false" aria-hidden="true"><path d="' + path + '"></path></svg>';
     }
 
     const MENU_GROUPS = [
         ['Create', ['items', 'mobs', 'loot', 'quests']],
-        ['World & play', ['agriculture', 'minigames']],
-        ['Manage', ['packs', 'settings']]
+        ['World & play', ['worlds', 'agriculture', 'minigames']],
+        ['Manage', ['server', 'packs', 'settings']]
     ];
 
     const menuModules = () => modules.filter(module => !module.hiddenFromNavigation);
 
+    // The sidebar scrolls, so keep the collapsed labels outside its clipping box.
+    const moduleTooltip = document.createElement('div');
+    moduleTooltip.className = 'module-tooltip';
+    moduleTooltip.hidden = true;
+    moduleTooltip.setAttribute('aria-hidden','true'); // The buttons already have accessible names.
+    document.body.append(moduleTooltip);
+    const hideModuleTooltip = () => { moduleTooltip.hidden = true; };
+    function showModuleTooltip(button) {
+        if (!document.body.classList.contains('sidebar-compact')) return;
+        const rect = button.getBoundingClientRect();
+        moduleTooltip.textContent = button.getAttribute('aria-label');
+        moduleTooltip.style.left = (rect.right + 12) + 'px';
+        moduleTooltip.style.top = Math.max(18, Math.min(window.innerHeight - 18, rect.top + rect.height/2)) + 'px';
+        moduleTooltip.hidden = false;
+    }
+    sidebar.addEventListener('scroll',hideModuleTooltip,true);
+    sidebarLayout.addEventListener('change',hideModuleTooltip);
+    sidebarRailToggle.addEventListener('click',hideModuleTooltip);
+
     function renderNav() {
         const nav = q('#moduleNav');
+        hideModuleTooltip();
         const previous = nav.contains(document.activeElement) ? document.activeElement : null;
         const previousModule = previous?.closest('.module-nav-group')?.dataset.navGroup;
         const previousPage = previous?.dataset.navPage;
@@ -332,7 +376,7 @@
             }).join('') + '</div>' : '';
             return '<div class="module-nav-group" data-nav-group="' + esc(module.id) +
                 '"><button class="module-nav-link' + (active ? ' active' : '') + '" data-module="' + esc(module.id) +
-                '" type="button"' + (active && !items.some(item => item.active) ? ' aria-current="page"' : '') +
+                '" type="button" aria-label="' + esc(module.title) + '"' + (active && !items.some(item => item.active) ? ' aria-current="page"' : '') +
                 '><span class="module-icon" aria-hidden="true">' + iconSvg(module.icon) +
                 '</span><span>' + esc(module.title) + '</span></button>' + submenu + '</div>';
         };
@@ -343,13 +387,18 @@
             return module ? [module] : [];
         })]);
         if (remaining.size) sections.push(['More', [...remaining.values()]]);
-        nav.innerHTML = sections.filter(([, entries]) => entries.length).map(([label, entries], index) =>
+        q('#moduleNavGroups').innerHTML = sections.filter(([, entries]) => entries.length).map(([label, entries], index) =>
             '<section class="module-nav-section" aria-labelledby="editor-menu-group-' + index + '">' +
             '<h2 id="editor-menu-group-' + index + '" class="module-nav-heading">' + esc(label) + '</h2>' +
             entries.map(renderModuleButton).join('') + '</section>'
         ).join('');
         nav.querySelectorAll('[data-module]').forEach(button => {
-            button.onclick = () => { closeMobileSidebar(); openModule(button.dataset.module); };
+            button.onclick = () => { hideModuleTooltip(); closeMobileSidebar(); openModule(button.dataset.module); };
+            button.onpointerenter = () => showModuleTooltip(button);
+            button.onpointerleave = () => { if (!button.matches(':focus-visible')) hideModuleTooltip(); };
+            button.onfocus = () => { if (button.matches(':focus-visible')) showModuleTooltip(button); };
+            button.onblur = hideModuleTooltip;
+            button.onkeydown = event => { if (event.key === 'Escape') hideModuleTooltip(); };
         });
         if (previousModule && !sidebar.inert) {
             const group = [...nav.querySelectorAll('[data-nav-group]')].find(row => row.dataset.navGroup === previousModule);
@@ -397,6 +446,8 @@
         viewDraftDirty = false;
         renderNav();
         q('#topbarActions').replaceChildren();
+        q('#topbarBack').replaceChildren();
+        q('#topbarBack').hidden = true;
         const info = moduleInfo();
         q('#pageTitle').textContent = info?.title || 'STEMCraft Editor';
         q('#workspace').innerHTML = loading('Opening editor…');
@@ -490,12 +541,18 @@
     ];
     const popularMaterials = ['APPLE','BREAD','IRON_SWORD','IRON_PICKAXE','LEATHER_BOOTS','SHIELD','OAK_PLANKS','STONE',
         'POTION','TIPPED_ARROW','EMERALD','DIAMOND'];
-    function materialGroup(value) { return materialGroups.find(group => group.match.test(value)) || {id: 'other', icon: 'package'}; }
+    function materialGroup(value) {
+        if (value.includes(':') && !value.startsWith('minecraft:')) return {id:'custom', icon:'package'};
+        const base = value.replace(/^minecraft:/, '').toUpperCase();
+        return materialGroups.find(group => group.match.test(base)) || {id:'other', icon:'package'};
+    }
     function materialIcon(value) {
         const group = materialGroup(value);
         return '<span class="material-icon material-icon--' + group.id + '">' + iconSvg(group.icon) + '</span>';
     }
-    function materialId(value) { return 'minecraft:' + value.toLowerCase(); }
+    function materialId(value) {
+        return value.includes(':') ? value.toLowerCase() : 'minecraft:' + value.toLowerCase();
+    }
     function optionCaption(label, id = '') {
         return '<span class="option-caption"><strong>' + esc(label) + '</strong>' +
             (id ? '<small class="minecraft-id">' + esc(id) + '</small>' : '') + '</span>';
@@ -530,14 +587,19 @@
         const filters = dialog.querySelector('.material-filters');
         const more = dialog.querySelector('[data-material-more]');
         const options = JSON.parse(dialog.dataset.materialOptions);
-        const categories = [{id:'popular',label:'Popular'}, ...materialGroups, {id:'all',label:'All items'}];
+        const isCustom = option => option.value.includes(':') && !option.value.startsWith('minecraft:');
+        const categories = [{id:'popular',label:'Popular'}, ...materialGroups,
+            ...(options.some(isCustom) ? [{id:'custom',label:'Custom items'}] : []), {id:'all',label:'All items'}];
+        let activeSelection = null;
+        let returnFocus = trigger;
         let category = 'popular', limit = 24;
         const filter = () => {
             const words = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
             const resultsList = words.length ? options.filter(option => words.every(word =>
                 (option.label.toLowerCase() + ' ' + materialId(option.value)).includes(word)))
-                : category === 'popular' ? popularMaterials.map(id => options.find(option => option.value === id)).filter(Boolean)
-                : options.filter(option => category === 'all' || materialGroup(option.value).id === category);
+                : category === 'popular' ? popularMaterials.map(id => options.find(option => materialId(option.value) === materialId(id))).filter(Boolean)
+                : options.filter(option => category === 'all' || (category === 'custom' ? isCustom(option) :
+                    !isCustom(option) && materialGroup(option.value).id === category));
             filters.querySelectorAll('button').forEach(button =>
                 button.setAttribute('aria-pressed', String(!words.length && button.dataset.category === category)));
             dialog.querySelector('.material-result-status').textContent = resultsList.length
@@ -567,15 +629,32 @@
             const button = event.target.closest('[data-material-option]');
             const selected = options.find(option => option.value === button?.dataset.materialOption);
             if (!selected) return;
+            if (activeSelection) {
+                activeSelection(selected);
+                // Restore focus even when a successful selection triggers a recipe rerender elsewhere.
+                dialog.close();
+                return;
+            }
             value.value = selected.value;
             picker.querySelector('[data-material-value]').innerHTML = materialIcon(selected.value) + optionCaption(selected.label, materialId(selected.value));
             trigger.querySelector('.material-open-hint span').textContent = 'Change';
             value.dispatchEvent(new Event('change', {bubbles: true}));
             dialog.close();
         };
-        trigger.onclick = () => { category = 'popular'; limit = 24; search.value = ''; filter(); dialog.showModal(); search.focus(); };
+        picker.openMaterialPicker = (selection = null, focus = trigger, selected = '') => {
+            activeSelection = selection;
+            returnFocus = focus;
+            if (selection) value.value = selected;
+            category = 'popular'; limit = 24; search.value = ''; filter(); dialog.showModal(); search.focus();
+        };
+        trigger.onclick = () => picker.openMaterialPicker();
         dialog.querySelector('[data-material-close]').onclick = () => dialog.close();
-        dialog.addEventListener('close', () => trigger.focus());
+        dialog.addEventListener('close', () => {
+            // Native close events are queued. An older close must not clear a newly opened picker.
+            if (dialog.open) return;
+            returnFocus.focus();
+            activeSelection = null;
+        });
     }
 
     function effectListField(field, value, common, disabled) {
@@ -635,26 +714,169 @@
         };
         JSON.parse(value.value).forEach(append);
         sync();
-        rows.addEventListener('input', sync);
-        rows.addEventListener('change', sync);
+        const edited = () => { sync(); value.dispatchEvent(new Event('change', {bubbles:true})); };
+        rows.addEventListener('input', edited);
+        rows.addEventListener('change', edited);
         rows.addEventListener('click', event => {
             const remove = event.target.closest('[data-effect-remove]');
             if (!remove) return;
             remove.closest('.effect-row').remove();
-            sync();
+            edited();
             add.focus();
         });
         if (add) add.onclick = () => {
             append({});
-            sync();
+            edited();
             rows.lastElementChild.querySelector('select').focus();
         };
+    }
+
+    const recipeModes = [['shaped', 'Match this pattern'], ['shapeless', 'Any order']];
+    function recipeCard(row, options, disabled) {
+        const editable = row.editable && !disabled;
+        const optionById = new Map(options.map(option => [materialId(option.value), option]));
+        const caption = raw => raw ? materialIcon(raw) +
+            optionCaption(optionById.get(raw)?.label || raw, raw) : optionCaption('Empty');
+        const grid = Array.from({length:9}, (_, i) => {
+            const raw = row.grid?.[i] ? materialId(row.grid[i]) : '';
+            if (!editable) return '<div class="crafting-recipe-cell" aria-label="Slot ' + (i + 1) + '">' +
+                '<div class="crafting-recipe-ingredient">' + caption(raw) + '</div></div>';
+            return '<div class="crafting-recipe-cell" data-crafting-cell data-value="' + esc(raw) + '">' +
+                '<button class="crafting-recipe-ingredient" type="button" data-crafting-slot="' + i +
+                '" aria-haspopup="dialog" aria-label="Choose ingredient for slot ' + (i + 1) + '">' + caption(raw) + '</button>' +
+                '<button type="button" class="crafting-recipe-clear" data-crafting-clear aria-label="Clear slot ' +
+                (i + 1) + '"' + (!raw ? ' hidden' : '') + '>×</button></div>';
+        }).join('');
+        const title = row.title || 'New recipe';
+        let details = !row.grid ? '<p class="muted">This ' + esc(row.mode.replaceAll('_',' ')) + ' recipe is managed in its pack.</p>' :
+            '<p>' + esc(recipeModes.find(mode => mode[0] === row.mode)?.[1] || row.mode) +
+            ' · Makes ' + esc(row.amount) + '</p><div class="crafting-recipe-grid">' + grid + '</div>';
+        if (editable) details = '<label>Recipe type<select data-crafting-mode>' + recipeModes.map(([id,label]) =>
+            '<option value="' + id + '"' + (id === row.mode ? ' selected' : '') + '>' + label + '</option>').join('') +
+            '</select></label><p class="muted" data-crafting-hint></p><div class="crafting-recipe-grid">' + grid + '</div>' +
+            '<label class="crafting-recipe-quantity">Items made per craft<input type="number" min="1" max="99" step="1" ' +
+            'data-crafting-amount value="' + esc(row.amount || 1) + '"></label>' +
+            '<button class="button" type="button" data-crafting-remove>Remove recipe</button>';
+        return '<section class="crafting-recipe-card" data-crafting-row="' + esc(row.key || '') + '"><h3>' +
+            esc(title) + '</h3>' + details + '</section>';
+    }
+
+    function craftingRecipeField(field, value, common, disabled) {
+        let saved;
+        try { saved = typeof value === 'string' ? JSON.parse(value || 'null') : value; } catch { saved = null; }
+        const options = field.options || [];
+        const recipes = saved?.rows || [];
+        const writable = !disabled && field.attributes?.['$allow-add'] === 'true';
+        return '<div class="webview-field wide crafting-recipe"' + (writable ? ' data-crafting-recipe' : '') +
+            '><p class="muted" data-crafting-empty' + (recipes.length ? ' hidden' : '') + '>No recipes yet.</p>' +
+            '<div data-crafting-rows>' + recipes.map(row => recipeCard(row,options,!writable)).join('') + '</div>' +
+            (writable ? '<input type="hidden"' + common + ' value="' +
+                esc(JSON.stringify({revision:saved.revision,changes:[]})) + '">' +
+                '<button class="button" type="button" data-crafting-add>' + (recipes.length ? 'Add another recipe' : 'Add a recipe') + '</button>' +
+                '<div class="crafting-picker-proxy">' +
+                materialPickerField({...field,label:'Choose an ingredient',help:'',required:false,
+                    options:options.map(option => ({...option,value:materialId(option.value)}))},'','','') + '</div>' : '') + '</div>';
+    }
+
+    function bindCraftingRecipe(root) {
+        const field = root.querySelector('[data-field-type="crafting-recipe"]');
+        const picker = root.querySelector('[data-material-picker]');
+        const rows = root.querySelector('[data-crafting-rows]');
+        const add = root.querySelector('[data-crafting-add]');
+        const options = JSON.parse(picker.querySelector('dialog').dataset.materialOptions);
+        const {revision} = JSON.parse(field.value);
+        const removed = new Set();
+        const sync = () => {
+            const edits = [...rows.querySelectorAll('[data-crafting-dirty]')].map(card => ({
+                key:card.dataset.craftingRow,mode:card.querySelector('[data-crafting-mode]').value,
+                amount:card.querySelector('[data-crafting-amount]').valueAsNumber,
+                grid:[...card.querySelectorAll('[data-crafting-cell]')].map(cell => cell.dataset.value)
+            }));
+            const value = JSON.stringify({revision,changes:[...edits,...[...removed].map(key => ({key,remove:true}))]});
+            if (field.value !== value) {
+                field.value = value; field.dispatchEvent(new Event('input',{bubbles:true}));
+            }
+            root.querySelector('[data-crafting-empty]').hidden = rows.childElementCount > 0;
+            add.textContent = rows.childElementCount ? 'Add another recipe' : 'Add a recipe';
+        };
+        const bindRow = card => {
+            const mode = card.querySelector('[data-crafting-mode]');
+            if (!mode) return;
+            const hint = () => card.querySelector('[data-crafting-hint]').textContent = mode.value === 'shapeless'
+                ? 'Add one item to each slot you need. Players can put them anywhere.'
+                : 'Use the slots like a crafting table. Leave spaces where the pattern should be empty.';
+            const changed = () => { hint(); card.dataset.craftingDirty = ''; sync(); };
+            hint();
+            mode.onchange = changed;
+            card.querySelector('[data-crafting-amount]').oninput = changed;
+            card.querySelector('[data-crafting-remove]').onclick = () => {
+                if (card.dataset.craftingRow) removed.add(card.dataset.craftingRow);
+                card.remove(); sync(); add.focus();
+            };
+            card.querySelectorAll('[data-crafting-cell]').forEach(cell => {
+                const button = cell.querySelector('[data-crafting-slot]');
+                const clear = cell.querySelector('[data-crafting-clear]');
+                const update = selected => {
+                    const id = selected?.value || '';
+                    if (id === cell.dataset.value) return;
+                    cell.dataset.value = id;
+                    button.innerHTML = id ? materialIcon(id) + optionCaption(selected.label,id) : optionCaption('Empty');
+                    clear.hidden = !id; changed();
+                };
+                button.onclick = () => picker.openMaterialPicker(update,button,cell.dataset.value);
+                clear.onclick = () => { update(null); button.focus(); };
+            });
+        };
+        [...rows.children].forEach(bindRow);
+        add.onclick = () => {
+            rows.insertAdjacentHTML('beforeend',recipeCard({mode:'shaped',amount:1,editable:true,grid:[]},options,false));
+            const card = rows.lastElementChild;
+            bindRow(card);
+            sync();
+            card.querySelector('[data-crafting-mode]').focus();
+        };
+    }
+
+    function itemSummaryField(field, value) {
+        const type = field.type;
+        const label = id => field.options?.find(option => String(option.value) === String(id))?.label || id;
+        let content;
+        if (type === 'effect-list' || type === 'checkbox-group') {
+            let selection;
+            try { selection = typeof value === 'string' ? JSON.parse(value || 'null') : value; }
+            catch { selection = null; }
+            const entries = type === 'effect-list' ? (Array.isArray(selection) ? selection.map(effect =>
+                label(effect.type) + ' · Level ' + effect.level + ' · ' + effect.seconds + ' s') : [])
+                : Object.entries(selection || {}).map(([id, amount]) => label(id) + ' · ' + amount);
+            content = entries.length ? '<ul>' + entries.map(entry => '<li>' + esc(entry) + '</li>').join('') + '</ul>'
+                : '<span class="muted">None</span>';
+        } else if (type === 'material-picker' && value) {
+            content = '<span class="item-material-summary">' + materialIcon(value) +
+                optionCaption(label(value), materialId(value)) + '</span>';
+        } else if (type === 'json') {
+            const text = typeof value === 'string' ? value : value ? JSON.stringify(value, null, 2) : '';
+            content = text && text !== '{}' ? '<details><summary>Show saved values</summary><pre>' +
+                esc(text) + '</pre></details>' : '<span class="muted">None</span>';
+        } else {
+            const text = type === 'checkbox' ? (value === true || value === 'true' ? 'Yes' : 'No')
+                : Array.isArray(value) ? value.map(label).join(', ') : label(value);
+            content = text === '' || text == null ? '<span class="muted">Not set</span>' : esc(text);
+        }
+        // Keep the saved material available to the shared conditional-field renderer.
+        // This value is not an editable control and the read-only form has no save action.
+        const dependency = type === 'material-picker'
+            ? '<input type="hidden" name="' + esc(field.name) + '" value="' + esc(value ?? '') + '">' : '';
+        return '<div class="webview-field item-summary-field' + (field.wide ? ' wide' : '') + '"><div class="field-title">' +
+            esc(field.label) + '</div><div class="item-summary-value">' + content + '</div>' + dependency + '</div>';
     }
 
     function viewField(field, stateBound = false, forceDisabled = false) {
         const type = field.type || 'text';
         const value = fieldValue(field, stateBound);
         const name = field.name || '';
+        if (type === 'crafting-recipe' && forceDisabled) return craftingRecipeField(field, value, '', true);
+        if (forceDisabled && itemLeaseState() && !activeData.writable && type !== 'rule-list' && type !== 'read-only-text') return itemSummaryField(field, value);
+        // The item ID stays selectable in both item modes and is never submitted.
         const common = ' name="' + esc(name) + '" data-field-type="' + esc(type) + '"' + inputAttributes(field.attributes) +
             (stateBound ? ' data-state-bound="true"' : '') + (field.required ? ' required' : '') +
             (field.pattern ? ' pattern="' + esc(field.pattern) + '"' : '');
@@ -663,6 +885,7 @@
         const options = Array.isArray(field.options) ? field.options : [];
         if (type === 'material-picker') return materialPickerField(field, value, common, disabled);
         if (type === 'rule-list') return ruleEditor.render(field, value, common, disabled);
+        if (type === 'crafting-recipe') return craftingRecipeField(field, value, common, disabled);
         if (type === 'effect-list') return effectListField(field, value, common, disabled);
         if (type === 'choice-cards') {
             const cards = options.map(option => '<label class="choice-card"><input type="radio"' + common +
@@ -812,6 +1035,7 @@
     function bindFormControls(root) {
         root.querySelectorAll('[data-material-picker]').forEach(bindMaterialPicker);
         root.querySelectorAll('[data-effect-list]').forEach(bindEffectList);
+        root.querySelectorAll('[data-crafting-recipe]').forEach(bindCraftingRecipe);
         root.querySelectorAll('[data-rule-list]').forEach(ruleEditor.bind);
         root.querySelectorAll('[data-advanced-open]').forEach(button => button.onclick = () => {
             const dialog = document.getElementById(button.dataset.advancedOpen);
@@ -852,13 +1076,19 @@
         for (const control of form.elements) {
             if (control.dataset.fieldType === 'rule-list' && !isDisabled(control)) {
                 const error = control.ruleSync?.() || control.dataset.rulesError;
-                if (error) { showFormFeedback(form, error); return false; }
+                if (error) {
+                    const disclosure = control.closest('details.advanced-inline');
+                    if (disclosure) disclosure.open = true;
+                    showFormFeedback(form, error); return false;
+                }
             }
             const missingPicker = control.hasAttribute('data-picker-required') && !isDisabled(control) && !control.value;
             if (!missingPicker && (!control.willValidate || control.validity.valid)) continue;
             const step = control.closest('[data-dialog-step]');
             if (step?.hidden && currentStepOnly) continue;
             if (step?.hidden) form.showDialogStep?.(Number(step.dataset.dialogStep));
+            const disclosure = control.closest('details.advanced-inline');
+            if (disclosure) disclosure.open = true;
             if (missingPicker) {
                 showFormFeedback(form, 'Choose a Minecraft item to start from.', false);
                 control.closest('[data-material-picker]')?.querySelector('[data-material-open]')?.focus();
@@ -906,6 +1136,7 @@
             if (type === 'rule-list') element.ruleSync?.();
             return JSON.parse(element.value || '[]');
         }
+        if (type === 'crafting-recipe') return JSON.parse(element.value || '{"mode":"none"}');
         if (type === 'json') {
             try { return JSON.parse(element.value || '{}'); }
             catch (error) { throw new Error('Enter valid JSON in “' + (element.closest('label')?.childNodes?.[0]?.textContent?.trim() || element.name) + '”.'); }
@@ -1007,6 +1238,7 @@
                 showFormFeedback(form, error.message);
             }
         });
+        if (activeId === 'items' && action.endpoint === 'create') form.classList.add('new-item-dialog');
         if (steps.length) setupDialogSteps(form, steps, dialog.submitLabel);
     }
 
@@ -1020,16 +1252,20 @@
     async function dispatchViewRequest(action, payload, refresh = true, form = null) {
         if (!action || !action.endpoint) return;
         if (action.confirmation && !window.confirm(action.confirmation)) return;
-        const lease = activeId === 'items' && ['save','delete','potion-effect'].includes(action.endpoint)
-            && itemKey(payload?.id) === itemLease?.id ? itemLease : null;
+        const itemMutation = activeId === 'items' && ['save','delete','potion-effect'].includes(action.endpoint);
+        const sequence = viewLoadSequence;
+        let lease = null;
         pendingViewWrites++;
         try {
             setStatus('Working…');
+            if (itemMutation) lease = await ensureItemLease(itemKey(payload?.id));
+            if (sequence !== viewLoadSequence) return;
             const result = await request(apiUrl(activeId, action.endpoint), {
                 method: action.method || 'POST', headers: {'Content-Type': 'application/json', ...leaseHeaders(lease)},
                 body: JSON.stringify(payload || {})
             });
             if (lease && itemLease === lease) itemLease = null;
+            if (sequence !== viewLoadSequence) return;
             if (action.result?.target) {
                 const target = q('#' + action.result.target);
                 if (target) target.innerHTML = renderViewResult(result, action.result);
@@ -1038,6 +1274,11 @@
             if (result.message) notice(result.message);
             setStatus('Ready');
         } catch (error) {
+            if (sequence !== viewLoadSequence) return;
+            if (lease && itemLease === lease && !viewDraftDirty) {
+                itemLease = null;
+                releaseItemLease(lease);
+            }
             if (/conflict|changed elsewhere|revision/i.test(error.message || ''))
                 draftConflictNotice(error.message + ' Your unsaved edits are still preserved.');
             else if (form) showFormFeedback(form, error.message);
@@ -1061,7 +1302,8 @@
 
     async function dispatchViewForm(form, action) {
         if (!action || action.type === 'display' || form.dataset.saving === 'true' ||
-            form.querySelector('.advanced-dialog[open]') || !validateVisibleForm(form)) return;
+            form.querySelector('.advanced-dialog[open]') || !validateVisibleForm(form) ||
+            (form.id === 'item-form' && (!viewDraftDirty || itemLeaseState()?.status === 'held'))) return;
         form.dataset.saving = 'true';
         const buttons = [...form.querySelectorAll('button[type="submit"]:not(:disabled)')];
         buttons.forEach(button => button.disabled = true);
@@ -1089,6 +1331,7 @@
         finally {
             form.dataset.saving = 'false';
             buttons.forEach(button => button.disabled = false);
+            renderItemLeaseBanner();
         }
     }
 
@@ -1248,8 +1491,13 @@
         const type = component.type;
         const properties = component.properties || {};
         const stateBound = Boolean(context.stateBound);
-        if (type === 'advanced') return advancedPopup(properties.title || 'Advanced options',
-            (properties.children || []).map(child => renderDeclarativeComponent(child, context)).join(''));
+        if (type === 'advanced') {
+            const title = properties.title || 'Advanced options';
+            const contents = (properties.children || []).map(child => renderDeclarativeComponent(child, context)).join('');
+            return properties.inline ? '<details class="card advanced-inline"><summary>' + iconSvg('chevron') +
+                '<span>' + esc(title) + '</span></summary><div class="advanced-inline-body">' + contents + '</div></details>' :
+                advancedPopup(title, contents);
+        }
         if (type === 'starters') {
             return '<div class="starter-grid">' + (properties.starters || []).map(starter => {
                 const key = registerViewAction(starter.action);
@@ -1395,20 +1643,33 @@
         q('#pageTitle').textContent = view.title || moduleInfo()?.title || 'STEMCraft Editor';
         renderNav();
         const topbarActions = Array.isArray(view.topbarActions) ? view.topbarActions : [];
-        q('#topbarActions').innerHTML = topbarActions.map(action => viewActionButton(action, 'topbar-action')).join('');
-        const intro = view.description?.trim();
+        const back = activeId === 'items' && topbarActions.find(action => action.id === 'back-to-items');
+        const backSlot = q('#topbarBack');
+        backSlot.hidden = !back;
+        backSlot.innerHTML = back ? '<button class="icon-button topbar-back" type="button" aria-label="' + esc(back.label) +
+            '" title="' + esc(back.label) + '" data-view-action="' + esc(registerViewAction(back)) + '">' +
+            iconSvg('arrow-left') + '</button>' : '';
+        q('#topbarActions').innerHTML = topbarActions.filter(action => action !== back)
+            .map(action => viewActionButton(action, 'topbar-action')).join('');
         const leaseBanner = view.state?.itemLease
             ? '<div class="card item-edit-status" data-item-lease-banner><span role="status" data-item-lease-message></span>' +
-                '<button class="button primary" type="button" data-item-edit hidden>Edit item</button>' +
-                '<button class="button" type="button" data-item-edit-cancel hidden>Cancel editing</button></div>' : '';
-        q('#workspace').innerHTML = '<div class="stack">' + (intro ? '<p class="editor-page-intro">' + esc(intro) + '</p>' : '') +
-            (view.components || []).map((component, index) => (index === 1 ? leaseBanner : '') + renderDeclarativeComponent(component)).join('') + '</div>';
+                '<button class="button" type="button" data-item-edit-cancel hidden>Discard changes</button></div>' : '';
+        const workspace = q('#workspace');
+        const disclosureRecord = view.state?.itemLease?.id || '';
+        const openDisclosures = new Set(workspace.dataset.disclosureRecord === disclosureRecord
+            ? [...workspace.querySelectorAll('details.advanced-inline[open]')].map(node => node.querySelector('summary')?.textContent.trim())
+            : []);
+        workspace.dataset.disclosureRecord = disclosureRecord;
+        workspace.innerHTML = '<div class="stack">' + leaseBanner + (view.components || []).map(component => renderDeclarativeComponent(component)).join('') + '</div>';
+        document.querySelectorAll('#workspace details.advanced-inline').forEach(node => {
+            if (openDisclosures.has(node.querySelector('summary')?.textContent.trim())) node.open = true;
+        });
         bindDeclarativeActions();
         renderItemLeaseBanner();
     }
 
     function bindDeclarativeActions() {
-        document.querySelectorAll('#moduleNav [data-view-action], #topbarActions [data-view-action], #workspace [data-view-action]').forEach(element => {
+        document.querySelectorAll('#moduleNav [data-view-action], #topbarBack [data-view-action], #topbarActions [data-view-action], #workspace [data-view-action]').forEach(element => {
             const action = viewActions.get(element.dataset.viewAction);
             element.onclick = event => {
                 event.stopPropagation();
@@ -1489,19 +1750,19 @@
             const amount = input.closest('.choice-row')?.querySelector('[data-choice-amount]');
             if (amount) amount.disabled = !input.checked;
             const group = input.closest('.webview-field')?.querySelector('[data-checkbox-group]');
-            if (group?.dataset.stateBound === 'true') updateDraftField(group);
+            if (group) updateDraftField(group);
         });
         q('#workspace').querySelectorAll('[data-choice-amount]').forEach(input => {
             const update = () => {
                 const group = input.closest('.webview-field')?.querySelector('[data-checkbox-group]');
-                if (group?.dataset.stateBound === 'true') updateDraftField(group);
+                if (group) updateDraftField(group);
             };
             input.addEventListener('input', update);
             input.addEventListener('change', update);
         });
         q('#workspace').querySelectorAll('[data-multi-value]').forEach(input => input.onchange = () => {
             const group = input.closest('.webview-field')?.querySelector('[data-multiselect-group]');
-            if (group?.dataset.stateBound === 'true') updateDraftField(group);
+            if (group) updateDraftField(group);
         });
         q('#workspace').querySelectorAll('[data-repeater]').forEach(button => button.onclick = () => {
             const path = button.dataset.path;
@@ -1598,7 +1859,18 @@
         };
     }
 
-    function markScriptDraft() { viewDraftDirty = true; }
+    function markScriptDraft() {
+        viewDraftDirty = true;
+        const state = itemLeaseState();
+        if (!state || !activeData.writable) return;
+        if (state.status === 'available') {
+            const sequence = viewLoadSequence;
+            ensureItemLease(state.id).catch(error => {
+                if (sequence === viewLoadSequence && state.status !== 'held') notice(error.message, true);
+            });
+        }
+        renderItemLeaseBanner();
+    }
 
     function updateDraftField(element) {
         if (element?.hasAttribute('data-config-value') && activeData?.state) {
@@ -1608,18 +1880,18 @@
                 const value = kind === 'boolean' ? element.checked : kind === 'number'
                     ? (element.value === '' ? null : Number(element.value)) : element.value;
                 setDataPath(activeData.state, path, value);
-                viewDraftDirty = true;
+                markScriptDraft();
             } catch (error) { notice(error.message, true); }
             return;
         }
         if (!element || !element.name || isDisabled(element) || !element.closest('[data-view-form]')) return;
         if (!element.dataset.stateBound || !activeData?.state) {
-            if (!['submit', 'button'].includes(element.type)) viewDraftDirty = true;
+            if (!['submit', 'button'].includes(element.type)) markScriptDraft();
             return;
         }
         try {
             setPath(activeData.state, element.name, fieldInputValue(element));
-            viewDraftDirty = true;
+            markScriptDraft();
         } catch (error) { notice(error.message, true); }
     }
 

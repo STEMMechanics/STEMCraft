@@ -20,6 +20,12 @@ import dev.stemcraft.api.service.editor.WebViewPanel;
 import dev.stemcraft.api.service.editor.WebViewSubview;
 import dev.stemcraft.api.service.editor.WebViewTree;
 import dev.stemcraft.api.service.web.WebServiceRequest;
+import dev.stemcraft.api.service.rules.ScriptAction;
+import dev.stemcraft.api.service.rules.ScriptBlocks;
+import net.citizensnpcs.api.event.NPCRightClickEvent;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
 import net.citizensnpcs.Citizens;
 import net.citizensnpcs.api.CitizensAPI;
 import net.citizensnpcs.api.npc.NPC;
@@ -49,6 +55,9 @@ import java.util.logging.Level;
 public final class CitizensEditorPlugin extends JavaPlugin {
     private static final Gson GSON = new Gson();
     private EditorWebModule module;
+    private ScriptBlocks blocks = ScriptBlocks.UNAVAILABLE;
+    private final List<ScriptAction> registeredActions = new ArrayList<>();
+    private final Map<java.util.UUID,String> reportedScriptErrors = new LinkedHashMap<>();
 
     @Override
     public void onEnable() {
@@ -58,6 +67,12 @@ public final class CitizensEditorPlugin extends JavaPlugin {
             getServer().getPluginManager().disablePlugin(this);
             return;
         }
+        blocks = api.rules().scriptBlocks();
+        for (ScriptAction action : CitizensScriptActions.examples()) {
+            if (blocks.register(action)) registeredActions.add(action);
+            else getLogger().warning("Could not register the ScriptBlocks action " + action.id() + ".");
+        }
+        getServer().getPluginManager().registerEvents(new NpcClicks(),this);
         module = new CitizensNpcModule();
         api.editorWeb().registerModule(module);
     }
@@ -66,6 +81,24 @@ public final class CitizensEditorPlugin extends JavaPlugin {
     public void onDisable() {
         STEMCraftAPI api = STEMCraftAPI.api();
         if (api != null && module != null) api.editorWeb().unregisterModule(module);
+        registeredActions.forEach(blocks::unregister);
+        registeredActions.clear();
+        reportedScriptErrors.clear();
+    }
+
+    private final class NpcClicks implements Listener {
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+        public void click(NPCRightClickEvent event) {
+            NPC npc = event.getNPC();
+            try { CitizensNpcScripts.dispatch(blocks,event); }
+            catch (RuntimeException error) {
+                String revision = CitizensNpcScripts.revision(npc);
+                if (revision.equals(reportedScriptErrors.get(npc.getUniqueId()))) return;
+                if (reportedScriptErrors.size() >= 128) reportedScriptErrors.clear();
+                reportedScriptErrors.put(npc.getUniqueId(),revision);
+                getLogger().warning("Could not run the script for Citizens NPC " + npc.getId() + ": " + message(error));
+            }
+        }
     }
 
     private final class CitizensNpcModule implements EditorWebModule {
@@ -95,7 +128,7 @@ public final class CitizensEditorPlugin extends JavaPlugin {
 
         @Override
         public EditorWebResponse handle(EditorWebContext context, String path, WebServiceRequest request) {
-            if (!"/npc".equals(path) && !"/trait".equals(path)) return text(404, "Not found.");
+            if (!"/npc".equals(path) && !"/trait".equals(path) && !"/script".equals(path)) return text(404, "Not found.");
             if (!"PUT".equalsIgnoreCase(request.method())) return text(405, "Method not allowed.");
             if (!context.writable()) return text(403, "Citizens admin permission is required to save.");
             if (request.body().length > 128_000) return text(413, "Citizens editor payload is too large.");
@@ -103,7 +136,11 @@ public final class CitizensEditorPlugin extends JavaPlugin {
             try {
                 Map<?, ?> payload = GSON.fromJson(request.bodyAsString(), Map.class);
                 if (payload == null) return text(400, "Missing Citizens editor data.");
-                return "/trait".equals(path) ? saveTrait(payload) : saveNpc(payload);
+                return switch (path) {
+                    case "/trait" -> saveTrait(payload);
+                    case "/script" -> saveScript(payload);
+                    default -> saveNpc(payload);
+                };
             } catch (IllegalArgumentException exception) {
                 return text(400, message(exception));
             } catch (RuntimeException exception) {
@@ -204,13 +241,56 @@ public final class CitizensEditorPlugin extends JavaPlugin {
         traits.sort(Comparator.comparing(WebViewItem::title, String.CASE_INSENSITIVE_ORDER));
 
         String location = locationDescription(npc.getStoredLocation());
-        return new WebView("citizens", npc.getName(), "", context.writable(), List.of(
+        List<WebViewComponent> sections = new ArrayList<>(List.of(
             new WebViewSubview(npc.getName(), WebViewButton.navigate("back-to-npcs", "All NPCs", Map.of())),
             new WebViewPanel("NPC settings", 1, List.of(form), List.of(), location),
             new WebViewPanel("Saved traits", 1, List.of(new WebViewList("Traits", traits, true,
                 "Search traits", "No traits are registered on this NPC.")), List.of(),
                 traits.size() + " trait" + (traits.size() == 1 ? "" : "s"))
-        ), state);
+        ));
+        if (blocks != ScriptBlocks.UNAVAILABLE) {
+            try {
+                Object saved = CitizensNpcScripts.load(CitizensNpcScripts.saved(npc));
+                state.put(CitizensNpcScripts.FIELD,saved);
+                state.put(CitizensNpcScripts.REVISION,CitizensNpcScripts.revision(npc));
+                var saveScript = new WebViewButton("request","save-script","Save script","primary","script","PUT",
+                    Map.of(),Map.of(),null,Map.of());
+                var workspace = new WebViewForm("citizens-script-editor",List.of(
+                    CitizensNpcScripts.field(blocks,npc,saved)),List.of(),
+                    context.writable() ? List.of(saveScript) : List.of(),1,"",true,"");
+                sections.add(2,new WebViewPanel("ScriptBlocks",
+                    "Choose what this NPC says when a player right-clicks it.",1,List.of(workspace),List.of(),""));
+            } catch (RuntimeException error) {
+                sections.add(2,new WebViewEmpty("Citizens has a saved script that could not be opened. No changes were made."));
+            }
+        }
+        return new WebView("citizens",npc.getName(),"",context.writable(),sections,state);
+    }
+
+    private EditorWebResponse saveScript(Map<?,?> payload) {
+        NPC npc = CitizensAPI.getNPCRegistry().getById(integer(payload.get("npcId"),"NPC ID"));
+        if (npc == null || !metadataBoolean(npc,NPC.Metadata.SHOULD_SAVE,true))
+            return text(404,"That saved NPC no longer exists.");
+        if (!CitizensNpcScripts.revision(npc).equals(string(payload.get(CitizensNpcScripts.REVISION),"NPC script revision")))
+            return text(409,"This NPC script changed since you opened it. Reload it before saving.");
+        Object submitted = payload.get(CitizensNpcScripts.FIELD);
+        var actions = CitizensNpcScripts.check(blocks,npc,submitted);
+        String previous = CitizensNpcScripts.saved(npc);
+        String encoded = actions.isEmpty() ? "" : GSON.toJson(submitted);
+        if (encoded.length() > 16_384) return text(413,"The NPC script is too large.");
+        try {
+            if (encoded.isEmpty()) npc.data().remove(CitizensNpcScripts.METADATA);
+            else npc.data().setPersistent(CitizensNpcScripts.METADATA,encoded);
+            citizens().storeNPCs();
+        } catch (RuntimeException failure) {
+            if (previous.isEmpty()) npc.data().remove(CitizensNpcScripts.METADATA);
+            else npc.data().setPersistent(CitizensNpcScripts.METADATA,previous);
+            try { citizens().storeNPCs(); }
+            catch (RuntimeException rollback) { failure.addSuppressed(rollback); }
+            throw failure;
+        }
+        reportedScriptErrors.remove(npc.getUniqueId());
+        return json(200,Map.of("message","Saved ScriptBlocks for " + npc.getName() + "."));
     }
 
     private WebView traitDetail(EditorWebContext context, String selectedId, String traitName) {
@@ -538,7 +618,16 @@ public final class CitizensEditorPlugin extends JavaPlugin {
     private static String npcRevision(NPC npc) {
         Map<String, Object> values = new LinkedHashMap<>(npcStateWithoutRevision(npc));
         Map<String, Object> traits = new TreeMap<>();
-        for (Trait trait : npc.getTraits()) traits.put(trait.getName(), traitData(trait));
+        for (Trait trait : npc.getTraits()) {
+            try {
+                traits.put(trait.getName(), traitData(trait));
+            } catch (IllegalStateException error) {
+                if (error.getMessage() == null || !error.getMessage().startsWith("Unsupported root value")) throw error;
+                // Some Citizens traits save a list at the root, which MemoryDataKey cannot hold.
+                // Do not make NPC settings or scripts inaccessible because that trait cannot be edited.
+                traits.put(trait.getName(), Map.of("unavailable", trait.getClass().getName()));
+            }
+        }
         values.put("traits", traits);
         values.put("spawned", npc.isSpawned());
         values.put("location", locationDescription(npc.getStoredLocation()));

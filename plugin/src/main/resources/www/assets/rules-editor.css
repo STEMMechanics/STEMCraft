@@ -110,11 +110,8 @@
 .blockly-stem-canvas { position:relative; min-width:0; }
 .blockly-stem-expanded .blockly-stem-canvas { flex:1 1 auto; min-height:0; }
 .blockly-stem-expanded .blockly-stem-mount { height:100%; }
-.blockly-stem-status[hidden], [data-rule-choose-event][hidden] { display:none !important; }
-[data-rule-choose-event] {
-    position:absolute; z-index:4; top:22px; right:24px;
-    background:#855cd6 !important; border-color:#774dcb !important;
-}
+.blockly-stem-status[hidden] { display:none !important; }
+.blockly-studio .stem-palette-heading text { font-weight:700; fill:#414558; }
 .blockly-stem-toolbar { border-top:3px solid #855cd6; }
 
 .blockly-studio .blocklyWarningIcon .blocklyIconShape { fill:#ffdf54; stroke:#734600; stroke-width:1.3px; }
@@ -147,3 +144,6 @@
     filter:drop-shadow(0 0 1px #243148);
 }
 .blockly-studio .stem-invalid-value > .blocklyPath { stroke:#a3261b !important; stroke-width:3px; }
+
+/* Defaults stay in their sockets but can be dragged out as copies. */
+.blockly-studio .stem-event-output-chip.blocklyShadow { cursor: grab; }

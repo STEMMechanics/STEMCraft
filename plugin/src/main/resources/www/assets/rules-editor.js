@@ -3,10 +3,12 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
     const mounts = new Map();
     let observer, scratchTheme;
     const palette = {
-        event:['#ffbf00','#e6ac00','#cc9900'], control:['#ffab19','#ec9c12','#cf8b17'], list:['#d55489','#b84977','#9b365e'],
+        event:['#ffbf00','#e6ac00','#cc9900'], variable:['#ff8c1a','#e1790d','#bd5c04'], control:['#ffab19','#ec9c12','#cf8b17'], list:['#d55489','#b84977','#9b365e'],
         target:['#5cb1d6','#47a3ca','#2e8eb8'], condition:['#59c059','#46b946','#389438'],
         action:['#4c97ff','#4280d7','#3373cc'], reporter:['#5cb1d6','#47a3ca','#2e8eb8'],
-        math:['#439b35','#37872c','#286a20'], inventory:['#d87924','#bf661c','#9e5014'],
+        text:['#a644b8','#9436a5','#792987'], math:['#439b35','#37872c','#286a20'], inventory:['#d87924','#bf661c','#9e5014'],
+        items:['#d87924','#bf661c','#9e5014'], drops:['#a46628','#8b5522','#6f441c'], blocks:['#748aa6','#5f748e','#4b5f77'],
+        mobs:['#bc5079','#a14064','#863350'], npcs:['#197f85','#13696f','#0e555a'],
         world:['#149876','#0d8063','#09634e'], positions:['#3d73dd','#3264c7','#254ea3'],
         chip:['#127d79','#106c68','#09514f'], literal:['#9966ff','#855cd6','#774dcb'], values:['#9966ff','#855cd6','#774dcb']
     };
@@ -27,17 +29,61 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
     });
 
     function render(field, value, common, disabled) {
-        const options = Object.fromEntries(['catalogue','tool-choices','block-choices','max-blocks','max-depth','root-type','root-context','root-default','reporters','instructions']
+        const program = Array.isArray(value) ? JSON.stringify(value) : value;
+        const options = Object.fromEntries(['catalogue','tool-choices','block-choices','max-blocks','max-depth','root-type','root-context','root-default','reporters','instructions','item-use-editor','extension-only','workspace-context']
             .map(key => [key,field.attributes?.['$'+key] || '']));
         return '<div class="webview-field wide stemcraft-rules" data-rule-list data-rule-options="' +
             esc(JSON.stringify(options)) + '"' + (disabled ? ' data-read-only' : '') + '>' +
-            '<input type="hidden"' + common + ' value="' + esc(value || '[]') + '"' + disabled + '>' +
+            '<input type="hidden"' + common + ' value="' + esc(program || '[]') + '"' + disabled + '>' +
             '<section class="blockly-studio"><div class="blockly-stem-toolbar"><span class="blockly-stem-controls">' +
             (disabled ? '' : '<button type="button" class="button small" data-rule-undo disabled>Undo</button>') +
             '<button type="button" class="button small" data-rule-expand aria-pressed="false">Fullscreen</button></span></div>' +
             '<div class="blockly-stem-canvas"><div class="blockly-stem-mount" aria-label="Rules workspace"></div>' +
-            (disabled ? '' : '<button type="button" class="button primary" data-rule-choose-event hidden>Choose an event</button>') +
             '</div><p class="blockly-stem-status" data-rule-status role="status" aria-live="polite" hidden></p></section></div>';
+    }
+
+    // Keep one Blockly flyout. Category selection jumps to the corresponding
+    // heading without disposing the blocks, so the palette can also be scrolled.
+    const continuousToolbox = 'stemcraft_continuous_toolbox';
+    function registerContinuousToolbox(B) {
+        if (B.registry.hasItem(B.registry.Type.TOOLBOX, continuousToolbox)) return;
+        B.registry.register(B.registry.Type.TOOLBOX, continuousToolbox, class extends B.Toolbox {
+            setSelectedItem(item) {
+                if (item && item === this.getSelectedItem()) {
+                    this.updateFlyout_(item, item);
+                    return;
+                }
+                super.setSelectedItem(item);
+            }
+            updateFlyout_(previous, selected) {
+                const flyout = this.getFlyout();
+                if (!flyout) return;
+                if (!selected) { flyout.hide(); return; }
+                if (!flyout.isVisible()) {
+                    flyout.show(this.getToolboxItems().flatMap(category => [
+                        {kind:'label', text:category.getName(), 'web-class':'stem-palette-heading', gap:12},
+                        ...category.getContents()
+                    ]));
+                }
+                const title = flyout.getContents().map(item => item.getElement())
+                    .find(element => element.getButtonText?.() === selected.getName());
+                const palette = flyout.getWorkspace();
+                if (title) palette.scrollbar?.setY(Math.max(0,
+                    (title.getPosition().y - 6) * palette.scale - palette.getMetricsManager().getScrollMetrics().top));
+            }
+            refreshSelection() {
+                const selected = this.getSelectedItem();
+                if (selected) this.updateFlyout_(selected, selected);
+            }
+            refreshCategoryContents(category, contents) {
+                category.updateFlyoutContents(contents);
+                const flyout = this.getFlyout();
+                // A flyout context click can clear the category selection. Rebuild
+                // the continuous list and return to Variables even in that case.
+                flyout?.hide();
+                this.setSelectedItem(category);
+            }
+        });
     }
 
     function bind(root) {
@@ -48,7 +94,6 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
         const status = root.querySelector('[data-rule-status]');
         const expand = root.querySelector('[data-rule-expand]');
         const undo = root.querySelector('[data-rule-undo]');
-        const chooseEvent = root.querySelector('[data-rule-choose-event]');
         const readOnly = root.hasAttribute('data-read-only');
         let workspace, resize;
         const blockNames = [];
@@ -93,6 +138,10 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
 
         try {
             const opts = JSON.parse(root.dataset.ruleOptions);
+            const itemUseEditor = opts['item-use-editor'] === 'true';
+            const extensionOnly = opts['extension-only'] === 'true';
+            const editingContext = JSON.parse(opts['workspace-context'] || '{}');
+            if (editingContext.targetKind) host.dataset.scriptTarget = editingContext.targetKind;
             const specs = JSON.parse(opts.catalogue || '[]');
             const blockChoices = JSON.parse(opts['block-choices'] || '{}');
             const rootType = opts['root-type'];
@@ -106,7 +155,16 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 saved[0] : {...rootDefault,type:rootType,children:[]};
             if (saved.length && lifetime !== saved[0]) throw new Error('This script format cannot open in the block workspace.');
             const prefix = 'sc_rule_' + nextId() + '_';
-            const name = id => prefix + id.replace(/-/g,'_');
+            const exactBlockIds = new Map();
+            const name = id => {
+                // Preserve the exact namespaced ID (including underscores) for save.
+                const encoded = id.includes(':')
+                    ? 'ext_' + Array.from(id,c=>c.charCodeAt(0).toString(16)).join('_')
+                    : id.replace(/-/g,'_');
+                const type = prefix + encoded;
+                exactBlockIds.set(type,id);
+                return type;
+            };
             // The toolbox owns the category assignment. Apply that same style to every
             // instance (including shadows), not a separately chosen colour per block.
             const categoryByType = new Map();
@@ -133,13 +191,110 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 ? 'Examples: #any, #hand, #pickaxe, iron_shovel. Categories start with #.'
                 : 'Examples: ' + [...(blockChoices.examples || []).slice(0,4),...(blockChoices.categories || []).slice(0,2)].join(', ') + '. Categories start with #.';
             const field = option => option.kind === 'number'
-                ? new B.FieldNumber(option.initial,option.min,option.max,1)
+                ? new B.FieldNumber(option.initial,option.min,option.max,option.precision ?? 1)
                 : textField(option.initial,option.kind === 'block' || option.kind === 'tool' ? examples(option.kind) : null);
             const hat = spec => spec.contexts.includes(rootContext);
             const registered = specs.filter(spec => spec.id !== rootType);
 
-            const chipOrder = ['block','tool','items','blocks','from','to','cause','damage','applied-damage','damager'];
-            const getEventLists = spec => Object.entries(spec?.['event-values'] || {})
+            const variablesEnabled = byId.has('set-variable');
+            const variableNames = new Set();
+            const variableName = raw => {
+                const value = String(raw ?? '').trim().toLowerCase();
+                if (!/^[a-z][a-z0-9_]{0,23}$/.test(value)) throw new Error(
+                    'Use a variable name like score or current_player (up to 24 letters, digits or underscores).');
+                return value;
+            };
+            const loadNames = value => {
+                if (Array.isArray(value)) { value.forEach(loadNames); return; }
+                if (!value || typeof value !== 'object') return;
+                const variableKinds = ['variable','variable-type','variable-truth'];
+                const found = value.type === 'set-variable' ? value['variable-name']
+                    : variableKinds.includes(value.kind) || value.reporter === 'variable' || value.op === 'variable-truth' ? value.name
+                    : ['variable','variable-type'].includes(value.property) ? value.kind : null;
+                if (typeof found === 'string') variableNames.add(variableName(found));
+                Object.values(value).forEach(loadNames);
+            };
+            if (variablesEnabled) loadNames(saved);
+            const sortedVariables = () => [...variableNames].sort();
+            const variableField = () => {
+                const selector = new B.FieldDropdown(() => variableNames.size
+                    ? sortedVariables().map(value => [value,value]) : [['make a variable first','']]);
+                const validate = selector.doClassValidation_?.bind(selector);
+                if (validate) selector.doClassValidation_ = value => {
+                    if (typeof value === 'string' && /^[a-z][a-z0-9_]{0,23}$/.test(value)) variableNames.add(value);
+                    selector.getOptions(false);
+                    return validate(value);
+                };
+                const load = selector.loadState?.bind(selector);
+                if (load) selector.loadState = value => {
+                    if (typeof value === 'string' && /^[a-z][a-z0-9_]{0,23}$/.test(value)) variableNames.add(value);
+                    load(value);
+                };
+                return selector;
+            };
+            const variableFrom = block => variableName(block.getFieldValue('VARIABLE'));
+            const variableConnection = (id,value) => ({block:{type:name(id),fields:{VARIABLE:value}}});
+            const variableReferences = (workspace,value) => workspace.getAllBlocks(false)
+                .filter(block => block.getField('VARIABLE') && block.getFieldValue('VARIABLE') === value);
+            const refreshVariablePalette = () => {
+                const toolbox = workspace.getToolbox();
+                const category = toolbox?.getToolboxItems().find(item => item.getName() === 'Variables');
+                if (category) toolbox.refreshCategoryContents(category,variablePalette());
+            };
+            const variableAction = callback => {
+                try { callback(); }
+                catch (error) { window.alert(error.message); }
+            };
+            const groupVariableChange = callback => {
+                const previousGroup = B.Events.getGroup();
+                B.Events.setGroup(true);
+                try { callback(); }
+                finally { B.Events.setGroup(previousGroup); }
+            };
+            const renameVariable = previous => {
+                const supplied = window.prompt('Rename ' + previous + ' to:',previous);
+                if (supplied === null) return;
+                const next = variableName(supplied);
+                if (next === previous) return;
+                if (variableNames.has(next)) throw new Error('That variable already exists.');
+                const references = variableReferences(workspace,previous);
+                variableNames.add(next);
+                groupVariableChange(() => references.forEach(block => block.setFieldValue(next,'VARIABLE')));
+                variableNames.delete(previous);
+                refreshVariablePalette();
+            };
+            const deleteVariable = value => {
+                if (!window.confirm('Delete ' + value + ' and all blocks that use it?')) return;
+                const references = variableReferences(workspace,value);
+                groupVariableChange(() => {
+                    references.forEach(block => { if (block.workspace) block.dispose(!block.outputConnection); });
+                });
+                variableNames.delete(value);
+                refreshVariablePalette();
+            };
+            const addVariableMenu = block => {
+                block.customContextMenu = options => {
+                    const value = block.getFieldValue('VARIABLE');
+                    if (readOnly || !variableNames.has(value)) return;
+                    options.push(
+                        {text:'Rename ' + value + '…',enabled:true,callback:() => variableAction(() => renameVariable(value))},
+                        {text:'Delete ' + value + '…',enabled:true,callback:() => variableAction(() => deleteVariable(value))}
+                    );
+                };
+            };
+            const registerVariableButton = () => workspace.registerButtonCallback('stem-variable-make', () => variableAction(() => {
+                const supplied = window.prompt('New variable name');
+                if (supplied === null) return;
+                const value = variableName(supplied);
+                if (variableNames.has(value)) throw new Error('That variable already exists.');
+                variableNames.add(value);
+                variableReferences(workspace,'').forEach(block => block.setFieldValue(value,'VARIABLE'));
+                refreshVariablePalette();
+            }));
+
+
+            const chipOrder = ['player','npc','mob','target','location','spawned-mob','block','tool','items','blocks','from','to','cause','damage','applied-damage','damager'];
+            const getEventLists = spec => Object.entries(spec?.id === 'spawn-mob' ? {'spawned-mob':'Spawned mob'} : spec?.['event-values'] || {})
                 .sort(([a],[b]) => chipOrder.indexOf(a)-chipOrder.indexOf(b) || a.localeCompare(b));
             const workspacePoint = (block, connection) => {
                 const position = block.getRelativeToSurfaceXY();
@@ -149,10 +304,17 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             };
             const eventType = key => ({
                 block:'StemcraftReporter', tool:'StemcraftReporter', blocks:'StemcraftList', items:'StemcraftList', from:'StemcraftPosition', to:'StemcraftPosition',
-                damage:'StemcraftNumber', 'applied-damage':'StemcraftNumber', cause:'StemcraftText', damager:'StemcraftEntity'
+                damage:'StemcraftNumber', 'applied-damage':'StemcraftNumber', cause:'StemcraftText', damager:'StemcraftEntity', player:'StemcraftItemEventPlayer', npc:'StemcraftNpc', mob:'StemcraftEntity', target:'StemcraftEntity', location:'StemcraftPosition', 'spawned-mob':'StemcraftEntity'
             })[key];
-            const eventOutputs = key => [eventType(key),...({block:['StemcraftBlock'],tool:['StemcraftItem']}[key] || [])];
+            const eventOutputs = key => [eventType(key),...({block:['StemcraftBlock'],tool:['StemcraftItem'],player:['StemcraftPlayer']}[key] || [])];
             const eventBlockId = key => (eventType(key)==='StemcraftList' ? 'event-list-' : 'event-value-') + key;
+            const withItemPlayer = input => {
+                input.setCheck('StemcraftItemEventPlayer');
+                // The native item program already targets event.player. Expose that default
+                // as a replaceable chip in Blockly without changing the persisted script.
+                input.connection.setShadowState({type:name(eventBlockId('player'))});
+                return input;
+            };
             const eventSocket = (key,x,y) => workspace.getAllBlocks(false).reduce((best,block) => {
                 if (!block.getSvgRoot()) return best;
                 for (const input of block.inputList) {
@@ -165,14 +327,90 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 }
                 return best;
             },null);
-            const copyEventValue = (key,x,y,target) => {
+            const copyEventValue = (key,x,y,target,result) => {
                 const pos = new DOMPoint(x,y).matrixTransform(workspace.getCanvas().getScreenCTM().inverse());
                 B.Events.setGroup(true);
                 try {
-                    const block = B.serialization.blocks.append({type:name(eventBlockId(key)),x:pos.x,y:pos.y},workspace);
+                    const block = B.serialization.blocks.append({type:name(eventBlockId(key)),x:pos.x,y:pos.y,...(result ? {extraState:{result}} : {})},workspace);
                     if (target && (!target.connection.isConnected() || target.connection.targetBlock()?.isShadow())) target.connection.connect(block.outputConnection);
                     block.select();
                 } finally { B.Events.setGroup(false); }
+            };
+            // Hat labels and built-in input chips are both reusable sources.
+            // A placed (non-shadow) chip still uses Blockly's normal move interaction.
+            const bindChipCopy = (field,key,label,{active=()=>true,copyOnClick=true,originalSocket=()=>null,result=()=>null}={}) => {
+                const cloneNear = () => {
+                    const r = field.getBoundingClientRect();
+                    copyEventValue(key,r.left,r.bottom+32,null,result());
+                };
+                field.addEventListener('keydown',event => {
+                    if (!active() || (event.key !== 'Enter' && event.key !== ' ')) return;
+                    event.stopPropagation(); event.preventDefault(); cloneNear();
+                });
+                field.addEventListener('pointerdown',event => {
+                    if (event.button !== 0 || !active()) return;
+                    event.preventDefault(); event.stopImmediatePropagation();
+                    const ghost = document.createElement('div');
+                    ghost.className = 'stem-event-chip-ghost';
+                    ghost.textContent = label;
+                    ghost.style.setProperty('--stem-chip-fill',palette.chip[0]);
+                    ghost.style.setProperty('--stem-chip-border',palette.chip[2]);
+                    document.body.append(ghost);
+                    const id=event.pointerId, x=event.clientX, y=event.clientY;
+                    let moved=false,target,clearHighlight;
+                    const setTarget = next => {
+                        if (target?.connection === next?.connection) return;
+                        clearHighlight?.();
+                        clearHighlight=null;
+                        target=next;
+                        if (!next) return;
+                        const {block,connection}=next;
+                        const shadow=connection.targetBlock()?.getSvgRoot();
+                        // Zelos draws a separate outline for each empty inline input.
+                        // For an occupied shadow, show exactly which value will be replaced.
+                        const outline=block.pathObject?.outlines?.get(connection.getParentInput()?.name);
+                        const shape=shadow || outline;
+                        if (shape) {
+                            shape.classList.add(shadow ? 'stem-event-drop-shadow' : 'stem-event-drop-outline');
+                            clearHighlight=() => shape.classList.remove('stem-event-drop-shadow','stem-event-drop-outline');
+                        } else {
+                            // Other renderer shapes can use Blockly's connection indicator.
+                            const svg=block.getSvgRoot();
+                            svg?.classList.add('stem-event-drop-connection');
+                            connection.highlight();
+                            clearHighlight=() => {
+                                connection.unhighlight();
+                                svg?.classList.remove('stem-event-drop-connection');
+                            };
+                        }
+                    };
+                    const move = e => {
+                        if (e.pointerId !== id) return;
+                        moved ||= Math.hypot(e.clientX-x,e.clientY-y)>5;
+                        ghost.style.left=e.clientX+'px';
+                        ghost.style.top=e.clientY+'px';
+                        setTarget(moved && host.isConnected ? eventSocket(key,e.clientX,e.clientY) : null);
+                    };
+                    const done = e => {
+                        if (e.pointerId !== id) return;
+                        document.removeEventListener('pointermove',move,true);
+                        document.removeEventListener('pointerup',done,true);
+                        document.removeEventListener('pointercancel',done,true);
+                        const dest=target;
+                        setTarget(null);
+                        ghost.remove();
+                        if (e.type !== 'pointerup' || !host.isConnected) return;
+                        const rect=host.getBoundingClientRect();
+                        if (!moved) { if (copyOnClick) cloneNear(); return; }
+                        if (dest?.connection && dest.connection === originalSocket()) return;
+                        if (e.clientX>=rect.left && e.clientX<rect.right && e.clientY>=rect.top && e.clientY<rect.bottom)
+                            copyEventValue(key,e.clientX,e.clientY,dest,result());
+                    };
+                    move(event);
+                    document.addEventListener('pointermove',move,true);
+                    document.addEventListener('pointerup',done,true);
+                    document.addEventListener('pointercancel',done,true);
+                },true);
             };
             class EventChip extends B.FieldLabel {
                 constructor(key,label) { super('⠿ '+label,'stem-event-chip-text'); this.key=key; this.label=label; }
@@ -198,93 +436,43 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     field.setAttribute('role','button');
                     field.setAttribute('tabindex','0');
                     field.setAttribute('aria-label','Copy event '+this.label);
-                    const cloneNear = () => {
-                        const r = field.getBoundingClientRect();
-                        copyEventValue(this.key,r.left,r.bottom+32,null);
-                    };
-                    field.addEventListener('keydown',event => {
-                        if (event.key !== 'Enter' && event.key !== ' ') return;
-                        event.stopPropagation(); event.preventDefault(); cloneNear();
-                    });
-                    field.addEventListener('pointerdown',event => {
-                        if (event.button !== 0) return;
-                        event.preventDefault(); event.stopPropagation();
-                        const ghost = document.createElement('div');
-                        ghost.className = 'stem-event-chip-ghost';
-                        ghost.textContent = this.label;
-                        ghost.style.setProperty('--stem-chip-fill',palette.chip[0]);
-                        ghost.style.setProperty('--stem-chip-border',palette.chip[2]);
-                        document.body.append(ghost);
-                        const id=event.pointerId, x=event.clientX, y=event.clientY;
-                        let moved=false,target,clearHighlight;
-                        const setTarget = next => {
-                            if (target?.connection === next?.connection) return;
-                            clearHighlight?.();
-                            clearHighlight=null;
-                            target=next;
-                            if (!next) return;
-                            const {block,connection}=next;
-                            const shadow=connection.targetBlock()?.getSvgRoot();
-                            // Zelos draws a separate outline for each empty inline input.
-                            // For an occupied shadow, show exactly which value will be replaced.
-                            const outline=block.pathObject?.outlines?.get(connection.getParentInput()?.name);
-                            const shape=shadow || outline;
-                            if (shape) {
-                                shape.classList.add(shadow ? 'stem-event-drop-shadow' : 'stem-event-drop-outline');
-                                clearHighlight=() => shape.classList.remove('stem-event-drop-shadow','stem-event-drop-outline');
-                            } else {
-                                // Other renderer shapes can use Blockly's connection indicator.
-                                const svg=block.getSvgRoot();
-                                svg?.classList.add('stem-event-drop-connection');
-                                connection.highlight();
-                                clearHighlight=() => {
-                                    connection.unhighlight();
-                                    svg?.classList.remove('stem-event-drop-connection');
-                                };
-                            }
-                        };
-                        const move = e => {
-                            if (e.pointerId !== id) return;
-                            moved ||= Math.hypot(e.clientX-x,e.clientY-y)>5;
-                            ghost.style.left=e.clientX+'px';
-                            ghost.style.top=e.clientY+'px';
-                            setTarget(moved && host.isConnected ? eventSocket(this.key,e.clientX,e.clientY) : null);
-                        };
-                        const done = e => {
-                            if (e.pointerId !== id) return;
-                            document.removeEventListener('pointermove',move,true);
-                            document.removeEventListener('pointerup',done,true);
-                            document.removeEventListener('pointercancel',done,true);
-                            const dest=target;
-                            setTarget(null);
-                            ghost.remove();
-                            if (e.type !== 'pointerup' || !host.isConnected) return;
-                            const rect=host.getBoundingClientRect();
-                            if (!moved) { cloneNear(); return; }
-                            if (e.clientX>=rect.left && e.clientX<rect.right && e.clientY>=rect.top && e.clientY<rect.bottom)
-                                copyEventValue(this.key,e.clientX,e.clientY,dest);
-                        };
-                        move(event);
-                        document.addEventListener('pointermove',move,true);
-                        document.addEventListener('pointerup',done,true);
-                        document.addEventListener('pointercancel',done,true);
-                    });
+                    bindChipCopy(field, this.key, this.label,{result:()=>this.key==='spawned-mob' ? this.getSourceBlock()?.stemSpawnResult : null});
                 }
             }
             registered.forEach(spec => make(spec.id,function() {
                 this.setStyle(styleName(spec.category));
 
-                const line = this.appendDummyInput('HEADER').appendField(spec.label);
-                for (const [key,label] of getEventLists(spec)) line.appendField(new EventChip(key,label));
+                const header = this.appendDummyInput('HEADER').appendField(spec.label);
+                for (const [key,label] of getEventLists(spec)) header.appendField(new EventChip(key,label));
+                if (spec['event-suffix']) header.appendField(spec['event-suffix']);
+                let line = header;
+                if (spec.fields.some(f => f.kind === 'event-player')) {
+                    withItemPlayer(this.appendValueInput('PLAYER'));
+                    if (spec.fields.some(f => f.kind === 'choice' || f.kind === 'number'))
+                        line = this.appendDummyInput('DETAILS');
+                }
                 if (spec.id === 'when-ended') this.setTooltip(
                     'Runs once when the script duration finishes. This does not run if you leave, die or change worlds.');
                 if (spec.id === 'on-item-drops') this.setTooltip(
                     'Runs when you successfully break a block. Items is empty if nothing drops. Drag a chip to copy it.');
                 for (const f of spec.fields) {
-                    if (['expression','player-list','position','entity','number-value','say-value','heal-target'].includes(f.kind)) continue;
+                    const actionTypes = {'action-npc':'StemcraftNpc','action-player':['StemcraftPlayer','StemcraftItemEventPlayer'],
+                        'action-message':'StemcraftText'};
+                    if (Object.hasOwn(actionTypes,f.kind)) {
+                        const socket = this.appendValueInput('ACTION_'+f.id).setCheck(actionTypes[f.kind]);
+                        if (!(f.kind === 'action-npc' && spec.label === 'Make')) socket.appendField(f.label);
+                        continue;
+                    }
+                    if (f.kind === 'mob-reference' || f.kind === 'mob-equipment') continue;
+                    if (f.kind === 'variable-name') {
+                        line.appendField(variableField(),'VARIABLE');
+                        addVariableMenu(this);
+                        continue;
+                    }
+                    if (['expression','player-list','position','entity','number-value','say-value', 'text-value','heal-target','event-player','recipients','variable-value','mutable-stack'].includes(f.kind)) continue;
                     if (f.kind === 'choice') {
                         if (f.label) line.appendField(f.label);
-                        line.appendField(new B.FieldDropdown(f.choices.map(value=>[value.replaceAll('_',' '),value])),f.id);
+                        line.appendField(new B.FieldDropdown(f.choices.map(value=>[value.replace(/^minecraft:/,'').replaceAll('_',' '),value])),f.id);
                         if (f.suffix) line.appendField(f.suffix);
                         continue;
                     }
@@ -299,16 +487,38 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     if (f.suffix) line.appendField(f.suffix);
                 }
                 if (spec.id === 'set-player-list') this.setTooltip('This list belongs to this event run. Set it before a loop reads it.');
+                if (spec.id === 'run-once') this.setTooltip('Runs the first time it’s reached. Resets when the player stops holding or carrying the item.');
+                if (spec.id === 'run-after-cooldown') this.setTooltip('Run the blocks inside immediately, then wait this many seconds before they can run again.');
+                if (spec.fields.some(f => f.kind === 'mutable-stack')) {
+                    const stack = this.appendValueInput('STACK').setCheck('StemcraftMutableStack');
+                    if (spec.id !== 'set-stack-amount') stack.appendField('for');
+                }
+                if (spec.id === 'set-stack-amount') this.setTooltip('Change this pending stack. Set it to 0 to remove it from Drops.');
+                if (spec.id === 'clear-list') this.setTooltip('Empty a saved list. Clear Drops to stop all item drops from this break.');
+                for (const id of ['subject','equipment','position','mount']) {
+                    const f=spec.fields.find(field=>field.id===id);
+                    if (!f) continue;
+                    if (f.kind==='mob-reference') this.appendValueInput('MOB_'+f.id)
+                        .setCheck(['StemcraftEntity','StemcraftPlayer','StemcraftItemEventPlayer']).appendField(f.label);
+                    if (f.kind==='mob-equipment') this.appendValueInput('MOB_equipment')
+                        .setCheck(['StemcraftItem','StemcraftLiteral']).appendField(f.label);
+                }
                 if (spec.fields.some(f => f.kind === 'position'))
-                    this.appendValueInput('POSITION').setCheck('StemcraftPosition').appendField('at');
+                    this.appendValueInput('POSITION').setCheck(spec.id === 'teleport' && itemUseEditor ? 'StemcraftRespawnLocation' : 'StemcraftPosition')
+                        .appendField(['teleport','teleport-entity'].includes(spec.id) ? 'to' : 'at');
+                if (spec.fields.some(f => f.kind === 'variable-value'))
+                    this.appendValueInput('VARIABLE_VALUE').setCheck(['StemcraftText','StemcraftNumber',
+                        'StemcraftList','StemcraftPlayer','StemcraftItemEventPlayer','StemcraftPosition','StemcraftEntity','Boolean']).appendField('to');
+                if (spec.fields.some(f => f.kind === 'text-value')) this.appendValueInput('MESSAGE').setCheck('StemcraftText');
                 if (spec.fields.some(f => f.kind === 'number-value')) {
-                    this.appendValueInput('NUMBER').setCheck('StemcraftNumber');
+                    const number = this.appendValueInput('NUMBER').setCheck('StemcraftNumber');
+                    if (spec.id === 'set-stack-amount') number.appendField('to');
                     if (spec.id === 'heal') {
-                        this.appendDummyInput().appendField('hearts for').appendField(new B.FieldDropdown([
-                            ['current target','current'],['me','owner']
-                        ]),'who');
-                        this.setTooltip('Choose me to heal yourself. Current target follows the event; inside a player loop it is the player being processed.');
+                        this.appendValueInput('PLAYER').setCheck(['StemcraftPlayer','StemcraftItemEventPlayer']).appendField('hearts for');
                     }
+                }
+                if (spec.fields.some(f => f.kind === 'recipients')) {
+                    this.appendValueInput('RECIPIENTS').setCheck(['StemcraftList','StemcraftPlayer']);
                 }
                 if (spec.fields.some(f => f.kind === 'say-value')) {
                     this.appendValueInput('MESSAGE').setCheck(['StemcraftText','StemcraftNumber','StemcraftPosition','StemcraftList',
@@ -320,7 +530,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (spec.id === 'give-effect') this.setTooltip(
                     'Give the current player a power. Inside a player loop, give it to each player.');
                 if (spec.id === 'spawn-mob') this.setTooltip(
-                    'Spawn a passive mob near you. Limit: 12 in 30 seconds and 12 nearby per player.');
+                    'Spawn a mob in a loaded location within 16 blocks of the event. Drag the chip to use this block’s mob in the same event.');
                 if (spec.id === 'on-damage') this.setTooltip(
                     'Damage from a mob or player. Damage measures the incoming hearts after your armour.');
                 if (spec.fields.some(f => f.kind === 'player-list')) {
@@ -330,8 +540,20 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (spec.fields.some(f => f.kind === 'expression'))
                     this.appendValueInput('TEST').setCheck('Boolean');
                 if (spec.children) {
-                    const body = this.appendStatementInput('DO').setCheck('StemcraftStatement');
-                    if (spec.id === 'if-expression') body.appendField('then');
+                    // Match Scratch's reading order: if [condition] then, a C-slot,
+                    // then an else divider followed by the second C-slot.
+                    if (spec.id === 'if-expression') this.appendDummyInput('THEN_LABEL').appendField('then');
+                    this.appendStatementInput('DO').setCheck('StemcraftStatement');
+                    if (spec['else-socket']) {
+                        this.appendDummyInput('ELSE_LABEL').appendField('else');
+                        this.appendStatementInput('ELSE').setCheck('StemcraftStatement');
+                    }
+                }
+                if (spec.id==='spawn-mob') {
+                    this.stemSpawnResult = self.crypto.randomUUID?.() || Array.from(self.crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-');
+                    // Blockly copies the extra state from the flyout, so omit flyout IDs.
+                    this.saveExtraState = () => this.isInFlyout ? null : {result:this.stemSpawnResult};
+                    this.loadExtraState = state => { if (state.result) this.stemSpawnResult=state.result; };
                 }
                 if (hat(spec)) {
                     this.hat = 'cap';
@@ -359,10 +581,23 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 this.setStyle(styleName('condition'));
             });
             for (const [source,reporter] of reporters) make('reporter-'+source,function() {
-                this.appendDummyInput().appendField(reporter.label);
-                this.setOutput(true,reporter.kind === 'number' ? 'StemcraftNumber' : 'StemcraftReporter');
+                if (['player-health','player-max-health'].includes(source))
+                    this.appendValueInput('PLAYER').setCheck(['StemcraftPlayer','StemcraftItemEventPlayer'])
+                        .appendField(source==='player-health' ? 'health of' : 'maximum health of');
+                else if (source === 'entry-material' || source === 'entry-count')
+                    this.appendValueInput('OBJECT').setCheck(source === 'entry-count' ? ['StemcraftItem'] :
+                        ['StemcraftBlock','StemcraftItem']).appendField(reporter.label);
+                else this.appendDummyInput().appendField(reporter.label);
+                this.setOutput(true, ({
+                    'number':'StemcraftNumber','block-object':'StemcraftBlock','item-object':['StemcraftItem','StemcraftMutableStack']
+                })[reporter.kind] || (source === 'entry-material' ? ['StemcraftText','StemcraftReporter'] : 'StemcraftReporter'));
                 if (reporter.tooltip) this.setTooltip(reporter.tooltip);
                 this.setStyle(styleName('reporter'));
+            });
+            // Visible only when restoring a saved shorthand and never offered in the toolbox.
+            if (reporters.has('entry-material')) make('legacy-loop-object',function() {
+                this.appendDummyInput().appendField('block or item in loop');
+                this.setOutput(true,['StemcraftBlock','StemcraftItem']); this.setStyle(styleName('reporter'));
             });
             const equality = [['=','eq'],['≠','ne']];
             const relations = [['<','lt'],['≤','lte'],...equality,['≥','gte'],['>','gt']];
@@ -371,19 +606,19 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 this.setOutput(true,'Boolean');
                 this.setStyle(styleName('condition'));
             });
-            make('position-compare',function() {
+            for (const [symbol,op] of equality) make('position-compare-'+op,function() {
                 this.appendValueInput('LEFT').setCheck('StemcraftPosition');
                 this.appendValueInput('RIGHT').setCheck('StemcraftPosition')
-                    .appendField(new B.FieldDropdown(equality),'RELATION');
+                    .appendField(symbol);
                 this.setInputsInline(true);
                 this.setOutput(true,'Boolean');
                 this.setStyle(styleName('condition'));
                 this.setTooltip('Compares all three coordinates of two positions.');
             });
-            if ([...reporters.values()].some(r => r.kind === 'number')) {
-                make('number-compare',function() {
+            {
+                for (const [symbol,op] of relations) make('number-compare-'+op,function() {
                     this.appendValueInput('LEFT').setCheck('StemcraftNumber');
-                    this.appendValueInput('RIGHT').setCheck('StemcraftNumber').appendField(new B.FieldDropdown(relations),'RELATION');
+                    this.appendValueInput('RIGHT').setCheck('StemcraftNumber').appendField(symbol);
                     this.setOutput(true,'Boolean');
                     this.setInputsInline(true);
                     this.setStyle(styleName('condition'));
@@ -394,42 +629,68 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     this.setStyle(styleName('literal'));
                 });
             }
-            make('round',function() {
-                this.appendValueInput('NUMBER').setCheck('StemcraftNumber').appendField('round')
-                    .appendField(new B.FieldDropdown([['to nearest','nearest'],['up','up'],['down','down']]),'MODE');
+            const roundOps = [['nearest','round'],['up','round up'],['down','round down']];
+            for (const [op,label] of roundOps) make('round-'+op,function() {
+                this.appendValueInput('NUMBER').setCheck('StemcraftNumber').appendField(label);
                 this.setOutput(true,'StemcraftNumber');
-                this.setTooltip('Round to a whole number. For example, down from −1.4 gives −2.');
             });
-            make('arithmetic',function() {
+            make('sqrt',function() {
+                this.appendValueInput('NUMBER').setCheck('StemcraftNumber').appendField('square root of');
+                this.setOutput(true,'StemcraftNumber');
+                this.setTooltip('Find the number that multiplies by itself to make this number. Negative inputs have no real answer.');
+            });
+            const mathOps = [['add','+'],['subtract','−'],['multiply','×'],['divide','÷'],['remainder','remainder']];
+            for (const [op,symbol] of mathOps) make('arithmetic-'+op,function() {
                 this.appendValueInput('LEFT').setCheck('StemcraftNumber');
-                this.appendValueInput('RIGHT').setCheck('StemcraftNumber').appendField(new B.FieldDropdown(
-                    [['+','add'],['−','subtract'],['×','multiply'],['÷','divide'],['remainder','remainder']]),'OP');
-                this.setInputsInline(true); this.setOutput(true,'StemcraftNumber');
-                this.setTooltip('Do maths with two numbers. Division or remainder by zero has no value.');
+                this.appendValueInput('RIGHT').setCheck('StemcraftNumber').appendField(symbol);
+                this.setInputsInline(true);
+                this.setOutput(true,'StemcraftNumber');
             });
-            for (const [id,label,output] of [['has-item','inventory has','Boolean'],['item-count','count in inventory','StemcraftNumber']]) {
+            const playerInputs = ['StemcraftPlayer','StemcraftItemEventPlayer'];
+            for (const [id,label,output] of [['has-item','has item','Boolean'],['item-count','count of','StemcraftNumber']]) {
                 make(id,function() {
-                    this.appendDummyInput().appendField(label).appendField(textField('apple','item ID such as apple or stemcraft:apple_pie.'),'ITEM');
+                    this.appendDummyInput().appendField(label).appendField(textField('apple','Item ID such as apple or stemcraft:apple_pie.'),'ITEM');
+                    this.appendValueInput('PLAYER').setCheck(playerInputs).appendField('in inventory of');
+                    this.setInputsInline(true);
                     this.setOutput(true,output);
-                    this.setTooltip('Checks the current player’s hotbar, backpack and off hand, not equipped armour. Use a Minecraft or STEMCraft item ID.');
+                    this.setTooltip('Checks the selected player’s hotbar, inventory and off hand, not equipped armour.');
                 });
             }
-            make('held-item',function() {
-                this.appendDummyInput().appendField('item ID in')
-                    .appendField(new B.FieldDropdown([['main hand','main'],['off hand','off']]),'HAND');
-                this.setOutput(true,'StemcraftText');
-                this.setTooltip('The current player’s held item ID, such as minecraft:apple or stemcraft:apple_pie. An empty hand gives minecraft:air.');
+            for (const [hand,label] of [['main','main hand'],['off','off hand']]) make('held-item-'+hand,function() {
+                this.appendValueInput('PLAYER').setCheck(playerInputs).appendField('item in '+label+' of');
+                this.setOutput(true,['StemcraftText','StemcraftItem']);
             });
-            make('world-detail',function() {
-                this.appendDummyInput().appendField(new B.FieldDropdown(
-                    [['world name','name'],['dimension','dimension'],['biome here','biome'],['weather','weather']]),'DETAIL');
-                this.setOutput(true,'StemcraftText');
-                this.setTooltip('Reads details from the current player’s world. Biome uses the player’s current position.');
+            const worldQueries = [['name','world name','StemcraftText'],
+                ['dimension','dimension','StemcraftText'],['weather','weather','StemcraftText'],
+                ['time','time of day in ticks','StemcraftNumber']];
+            make('world-of-player',function() {
+                this.appendValueInput('PLAYER').setCheck(playerInputs).appendField('world of');
+                this.setOutput(true,'StemcraftWorld');
             });
-            make('world-time',function() {
-                this.appendDummyInput().appendField('world time in ticks');
-                this.setOutput(true,'StemcraftNumber');
-                this.setTooltip('Time of day, from 0 to 23999 ticks. Noon is 6000 and midnight is 18000.');
+            make('is-player-online',function() {
+                this.appendValueInput('NAME').setCheck('StemcraftText').appendField('is player');
+                this.appendDummyInput().appendField('online?');
+                this.setInputsInline(true);
+                this.setOutput(true,'Boolean');
+            });
+            make('world-entry',function() {
+                this.appendDummyInput().appendField('world in this loop');
+                this.setOutput(true,'StemcraftWorld');
+                this.setStyle(styleName('world'));
+                this.setTooltip('The world currently being processed in a loop over loaded worlds.');
+            });
+            make('world-named',function() {
+                this.appendDummyInput().appendField('world named').appendField(textField('','Use a loaded world name or Minecraft ID.'),'NAME');
+                this.setOutput(true,'StemcraftWorld');
+            });
+            for (const [query,label,output] of worldQueries) make('world-'+query,function() {
+                this.appendValueInput('WORLD').setCheck('StemcraftWorld').appendField(label+' of');
+                this.setOutput(true,output);
+                if (query==='time') this.setTooltip('0 to 23999 ticks. Noon is 6000; midnight is 18000.');
+            });
+            make('biome-at-player',function() {
+                this.appendValueInput('PLAYER').setCheck(playerInputs).appendField('biome at');
+                this.setOutput(true,'StemcraftText');
             });
             make('literal',function() {
                 this.appendDummyInput().appendField(textField('gravel','One Minecraft material ID, such as gravel.'),'TEXT');
@@ -438,9 +699,31 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             });
 
             make('text',function() {
-                this.appendDummyInput().appendField(new B.FieldTextInput('iron_ore', value => value.slice(0,100)),'TEXT');
+                this.appendDummyInput().appendField(new B.FieldTextInput('iron_ore', value => value.slice(0,itemUseEditor ? 512 : 100)),'TEXT');
                 this.setOutput(true,'StemcraftText');
                 this.setStyle(styleName('values'));
+            });
+            const textOps = {
+                uppercase: ['StemcraftText', [['text','uppercase']]],
+                lowercase: ['StemcraftText', [['text','lowercase']]],
+                'title-case': ['StemcraftText', [['text','title case']]],
+                'text-length': ['StemcraftNumber', [['text','length of']]],
+                'find-text': ['StemcraftNumber', [['search','find'],['text','in']]],
+                'character-at': ['StemcraftText', [['index','letter'],['text','of']]],
+                substring: ['StemcraftText', [['text','substring of'],['start','from letter'],['end','through']]],
+                join: ['StemcraftText', [['text','join'],['other','and']]]
+            };
+            const textOpNumericInput = key => ['index','start','end'].includes(key);
+            for (const [id,[output,inputs]] of Object.entries(textOps)) make('string-'+id,function() {
+                for (const [key,label] of inputs) this.appendValueInput(key)
+                    .setCheck(textOpNumericInput(key) ? 'StemcraftNumber' : 'StemcraftText').appendField(label);
+                this.setOutput(true,output);
+                this.setInputsInline(true);
+                this.setStyle(styleName('text'));
+                const tips = {'find-text':'Find the first exact match. Letters start at 1. If not found, returns 0.',
+                    'character-at':'Letter positions start at 1. If there is no letter there, returns empty text.',
+                    substring:'Copy the text from the first letter number through the last, including both.'};
+                if (tips[id]) this.setTooltip(tips[id]);
             });
             make('current-player',function() {
                 this.appendDummyInput().appendField('current player');
@@ -457,15 +740,30 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     : 'Reads the block’s Minecraft name, a player’s username, or a mob’s custom name or Minecraft name.');
                 this.setStyle(styleName('values'));
             });
-            make('text-equals',function() {
+            for (const [symbol,op] of equality) make('text-equals-'+op,function() {
                 this.appendValueInput('LEFT').setCheck('StemcraftText');
                 this.appendValueInput('RIGHT').setCheck('StemcraftText')
-                    .appendField('text').appendField(new B.FieldDropdown(equality),'RELATION');
+                    .appendField(symbol);
                 this.setInputsInline(true);
                 this.setOutput(true,'Boolean');
                 this.setStyle(styleName('condition'));
             });
 
+            if (itemUseEditor) {
+                make('has-respawn-point',function() {
+                    withItemPlayer(this.appendValueInput('PLAYER'));
+                    this.appendDummyInput().appendField('has a respawn point');
+                    this.setInputsInline(true);
+                    this.setOutput(true,'Boolean');
+                    this.setStyle(styleName('condition'));
+                });
+                make('respawn-point',function() {
+                    withItemPlayer(this.appendValueInput('PLAYER')).appendField('respawn point of');
+                    this.setInputsInline(true);
+                    this.setOutput(true,['StemcraftPosition','StemcraftRespawnLocation']);
+                    this.setStyle(styleName('values'));
+                });
+            }
             make('category-value',function() {
                 this.appendDummyInput().appendField('category')
                     .appendField(textField('#ore','A category such as #ore or #logs. This is not a list.'),'TEXT');
@@ -478,52 +776,98 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 this.appendDummyInput().appendField(label);
                 this.setOutput(true,eventOutputs(key));
                 this.setStyle(styleName('chip'));
-                this.setTooltip('Copied from the event. It reads this event’s '+label.toLowerCase()+'.');
+                if (key==='spawned-mob') {
+                    this.saveExtraState=()=>this.stemSpawnResult ? {result:this.stemSpawnResult} : null;
+                    this.loadExtraState=state=>{this.stemSpawnResult=state.result;};
+                }
+                this.setTooltip(key==='spawned-mob' ? 'The mob made by the spawn block this chip came from.'
+                    : 'Reads this event’s '+label.toLowerCase()+'. Drag it from the event or an input.');
+                if (readOnly) return;
+                const initSvg = this.initSvg;
+                this.initSvg = function(...args) {
+                    const result = initSvg.apply(this,args);
+                    const svg = this.getSvgRoot();
+                    if (svg && !this.isInFlyout && !svg.classList.contains('stem-event-output-chip')) {
+                        svg.classList.add('stem-event-output-chip');
+                        bindChipCopy(svg,key,label,{
+                            active:()=>this.isShadow() && !!this.outputConnection?.targetConnection,
+                            copyOnClick:false, originalSocket:()=>this.outputConnection?.targetConnection
+                        });
+                    }
+                    return result;
+                };
             });
-            if (eventLists.has('damager')) make('entity-kind',function() {
+            if (eventLists.has('damager')) for (const kind of ['mob','player']) make('entity-kind-'+kind,function() {
                 this.appendValueInput('ENTITY').setCheck('StemcraftEntity');
-                this.appendDummyInput().appendField('is')
-                    .appendField(new B.FieldDropdown([['a mob','mob'],['a player','player']]),'KIND');
+                this.appendDummyInput().appendField('is a '+kind);
                 this.setOutput(true,'Boolean'); this.setInputsInline(true); this.setStyle(styleName('condition'));
             });
+            if (byId.has('spawn-mob')) {
+                make('entry-mob',function() {
+                    this.appendDummyInput().appendField('mob in loop');
+                    this.setOutput(true,'StemcraftEntity'); this.setStyle(styleName('chip'));
+                });
+                make('mob-exists',function() {
+                    this.appendValueInput('MOB_subject').setCheck('StemcraftEntity').appendField('mob exists?');
+                    this.setOutput(true,'Boolean'); this.setStyle(styleName('mobs'));
+                });
+                make('mobs-in-range',function() {
+                    this.appendDummyInput().appendField('mobs within').appendField(new B.FieldNumber(6,1,32,1),'RADIUS');
+                    this.appendValueInput('POSITION').setCheck('StemcraftPosition').appendField('blocks of');
+                    this.setOutput(true,'StemcraftList'); this.setStyle(styleName('mobs')); this.setInputsInline(true);
+                });
+            }
             const hasPlayerLists = registered.some(s => s.fields.some(f => f.kind === 'player-list'));
+            make('world-list',function() {
+                this.appendDummyInput().appendField('loaded worlds');
+                this.setOutput(true,'StemcraftList');
+                this.setStyle(styleName('world'));
+            });
             if (hasPlayerLists) {
+                for (const [id,label] of [['online-players','online players'],['empty-list','empty list']]) {
+                    make(id,function() {
+                        this.appendDummyInput().appendField(label);
+                        this.setOutput(true,'StemcraftList');
+                        this.setStyle(styleName('list'));
+                    });
+                }
                 make('named-list',function() {
                     this.appendDummyInput().appendField('list').appendField(textField('nearby','Use the same name as in set list.'),'NAME');
                     this.setOutput(true,'StemcraftList');
                     this.setStyle(styleName('list'));
                 });
-                make('players-in-range',function() {
-                    this.appendDummyInput().appendField(new B.FieldDropdown([['players','all'],['other players','others']]),'WHO')
-                        .appendField('within').appendField(new B.FieldNumber(5,1,12,1),'RADIUS').appendField('blocks');
+                for (const other of [false,true]) make(other ? 'other-players-in-range':'players-in-range',function() {
+                    this.appendDummyInput().appendField(other ? 'other players within':'players within').appendField(new B.FieldNumber(5,1,12,1),'RADIUS').appendField('blocks');
                     this.appendValueInput('POSITION').setCheck('StemcraftPosition').appendField('of');
                     this.setInputsInline(true);
                     this.setOutput(true,'StemcraftList');
                     this.setTooltip('“Other players” leaves out the player who started the script.');
                     this.setStyle(styleName('target'));
                 });
-                make('player-position',function() {
-                    this.appendDummyInput().appendField('position of')
-                        .appendField(new B.FieldDropdown([['current player','player'],['player who started the script','owner']]),'WHO');
+            }
+            {
+                make('location-of',function() {
+                    this.appendValueInput('OBJECT').setCheck([
+                        'StemcraftPlayer','StemcraftItemEventPlayer','StemcraftBlock','StemcraftItem','StemcraftEntity','StemcraftNpc'
+                    ]).appendField('location of');
                     this.setOutput(true,'StemcraftPosition');
-                    this.setStyle(styleName('literal'));
+                    this.setTooltip('A player, placed block, held or dropped item, mob or NPC. A plain item ID has no location.');
                 });
                 make('coordinates',function() {
-                    const line = this.appendDummyInput().appendField('position');
+                    const line = this.appendDummyInput().appendField('location');
                     for (const axis of ['x','y','z']) {
                         const max = axis === 'y' ? 2048 : 30000000;
                         line.appendField(axis).appendField(new B.FieldNumber(axis === 'y' ? 64 : 0,-max,max),axis.toUpperCase());
                     }
-                    this.setTooltip('Coordinates in the script owner’s world.');
+                    this.setTooltip('X, Y and Z without a specified world.');
                     this.setOutput(true,'StemcraftPosition');
                     this.setStyle(styleName('literal'));
                 });
             }
 
-            if (hasPlayerLists) {
-                make('coordinate',function() {
-                    this.appendDummyInput().appendField(new B.FieldDropdown([['X','x'],['Y','y'],['Z','z']]),'AXIS');
-                    this.appendValueInput('POSITION').setCheck('StemcraftPosition').appendField('of');
+            {
+                for (const axis of ['x','y','z']) make('coordinate-'+axis,function() {
+                    this.appendValueInput('POSITION').setCheck('StemcraftPosition').appendField(axis.toUpperCase()+' of');
                     this.setInputsInline(true); this.setOutput(true,'StemcraftNumber'); this.setStyle(styleName('values'));
                 });
                 make('distance',function() {
@@ -540,37 +884,108 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     this.setInputsInline(true); this.setOutput(true,'StemcraftPosition'); this.setStyle(styleName('values'));
                 });
             }
+            if (variablesEnabled) {
+                make('get-variable',function() {
+                    this.appendDummyInput().appendField('get').appendField(variableField(),'VARIABLE');
+                    addVariableMenu(this);
+                    this.setOutput(true,['StemcraftText','StemcraftNumber','Boolean','StemcraftList','StemcraftPosition','StemcraftEntity']);
+                    this.setStyle(styleName('variable'));
+                });
+                make('type-of-variable',function() {
+                    this.appendDummyInput().appendField('type of').appendField(variableField(),'VARIABLE');
+                    addVariableMenu(this);
+                    this.setOutput(true,'StemcraftText');
+                    this.setStyle(styleName('variable'));
+                });
+                make('boolean-value',function() {
+                    this.appendDummyInput().appendField(new B.FieldDropdown([['true','true'],['false','false']]),'FLAG');
+                    this.setOutput(true,'Boolean');
+                    this.setStyle(styleName('condition'));
+                });
+            }
+
+            if (eventLists.has('npc')) {
+                make('npc-name',function() {
+                    this.appendValueInput('NPC').setCheck('StemcraftNpc').appendField('name of NPC');
+                    this.setOutput(true,'StemcraftText');
+                });
+            }
             const toolBlock = (id,fields,inputs) => ({kind:'block',type:name(id),...(fields ? {fields} : {}),...(inputs ? {inputs} : {})});
+            const variablePalette = () => [
+                {kind:'button',text:'Make a variable',callbackkey:'stem-variable-make'},
+                ...sortedVariables().flatMap(VARIABLE => ['get-variable','set-variable','type-of-variable']
+                    .map(id => toolBlock(id,{VARIABLE})))
+            ];
             const shadowLiteral = (text,kind='literal') => ({shadow:{type:name(kind),fields:{TEXT:text}}});
             const numberShadow = number => ({shadow:{type:name('number'),fields:{NUMBER:number}}});
-            const hasNumbers = [...reporters.values()].some(r => r.kind === 'number');
-            const toolOptions = Object.entries({event:'Events',control:'Control',condition:'Logic',math:'Maths',target:'Players',inventory:'Inventory',
-                    world:'World',positions:'Positions',list:'Lists',values:'Values',action:'Actions'})
+            const categoryOf = spec => ({
+                'spawn-mob':'mobs','deal-damage':'mobs','plant-flower':'blocks',
+                'multiply-drops':'drops','scale-entry-count':'items'
+            })[spec.id] || (spec.fields.some(f=>f.kind==='action-npc') ? 'npcs' : spec.category);
+            const toolOptions = Object.entries({event:'Events',control:'Control',condition:'Logic',math:'Maths',text:'Text',target:'Players',inventory:'Inventory',
+                    items:'Items',blocks:'Blocks',drops:'Drops',mobs:'Mobs',npcs:'NPCs',world:'World',positions:'Locations',
+                    list:'Lists',variable:'Variables',values:'Values',action:'Actions'})
                 .map(([kind,label]) => {
-                    let contents = registered.filter(s => s.category === kind).map(spec => spec.id==='say'
+                    let contents = registered.filter(s => categoryOf(s) === kind && !['multiply-drops','scale-entry-count'].includes(s.id)).map(spec => spec.id === 'tell'
+                        ? toolBlock(spec.id,null,{MESSAGE:shadowLiteral('Hello!','text')})
+                        : spec.id==='say' || spec.fields.some(f=>f.kind==='recipients')
                         ? toolBlock(spec.id,null,{MESSAGE:shadowLiteral('Power activated!','text')})
+                        : spec.id === 'equip-mob' ? toolBlock(spec.id,null,{MOB_equipment:shadowLiteral('golden_helmet')})
+                        : spec.id === 'set-stack-amount' ? toolBlock(spec.id,null,{NUMBER:numberShadow(0)})
                         : spec.id === 'heal'
                             ? toolBlock(spec.id,null,{NUMBER:numberShadow(1)})
-                        : spec.id === 'spawn-mob'
-                            ? toolBlock(spec.id,null,{POSITION:{shadow:{type:name('player-position'),fields:{WHO:'owner'}}}})
                             : toolBlock(spec.id));
-                    if (kind === 'target' && hasPlayerLists) contents.push(toolBlock('players-in-range'),toolBlock('player-position'));
-                    if (kind === 'inventory') contents.push(toolBlock('has-item'),toolBlock('item-count'),toolBlock('held-item'));
-                    if (kind === 'world') contents.push(toolBlock('world-detail'),toolBlock('world-time'));
-                    if (kind === 'math' && hasNumbers) contents.push(toolBlock('number',{NUMBER:4}),
-                        toolBlock('arithmetic',null,{LEFT:numberShadow(4),RIGHT:numberShadow(2)}),
-                        toolBlock('round',null,{NUMBER:numberShadow(3.6)}));
+                    if (kind === 'variable' && variablesEnabled) contents = variablePalette();
+                    if (kind === 'condition' && variablesEnabled) contents.push(toolBlock('boolean-value'));
+                    if (kind === 'text' && variablesEnabled && extensionOnly)
+                        contents.push(toolBlock('text',{TEXT:'Hello'}));
+                    if (kind === 'text' && !extensionOnly) {
+                        contents.push(toolBlock('text',{TEXT:'Hello!'}));
+                        for (const [id,[,inputs]] of Object.entries(textOps)) {
+                            contents.push(toolBlock('string-'+id,null,Object.fromEntries(inputs.map(([key])=>[
+                                key,textOpNumericInput(key) ? numberShadow(key==='end' ? 3 : 1) :
+                                    shadowLiteral(({search:'lo',other:'world'})[key] || 'Hello','text')
+                            ]))));
+                        }
+                    }
+                    if (kind === 'mobs' && byId.has('spawn-mob'))
+                        contents.push(toolBlock('mob-exists'),toolBlock('mobs-in-range'),toolBlock('entry-mob'));
+                    if (extensionOnly) return {kind:'category',name:label,category:kind,colour:categoryColour(kind),contents};
+                    if (kind === 'positions') contents.push(toolBlock('location-of'),toolBlock('coordinates'),...['x','y','z'].map(axis=>toolBlock('coordinate-'+axis)),
+                        toolBlock('offset-position'),toolBlock('distance'),...equality.map(([,op])=>toolBlock('position-compare-'+op)));
+                    if (kind === 'math') contents.push(toolBlock('number',{NUMBER:4}),
+                        ...mathOps.map(([op])=>toolBlock('arithmetic-'+op,null,{LEFT:numberShadow(4),RIGHT:numberShadow(2)})),
+                        ...roundOps.map(([op])=>toolBlock('round-'+op,null,{NUMBER:numberShadow(3.6)})),
+                        toolBlock('sqrt',null,{NUMBER:numberShadow(9)}));
+                    if (kind === 'condition') contents.push(
+                        ...relations.map(([,op])=>toolBlock('number-compare-'+op,null,{LEFT:numberShadow(1),RIGHT:numberShadow(4)})),
+                        ...equality.map(([,op])=>toolBlock('text-equals-'+op,null,{RIGHT:shadowLiteral('Hello','text')})));
+                    if (kind === 'world') contents.unshift(...worldQueries.map(([query])=>toolBlock('world-'+query)),
+                        toolBlock('biome-at-player'),toolBlock('world-of-player'),toolBlock('world-named'),
+                        toolBlock('world-list'),...(hasPlayerLists ? [toolBlock('world-entry')] : []));
+                    if (kind === 'items') contents.push(toolBlock('held-item-main'),toolBlock('held-item-off'));
+                    for (const [id,reporter] of reporters) {
+                        const category = ({'entry-material':'items','entry-count':'items','entry-item':'items','entry-block':'blocks'})[id]
+                            || reporter.category || 'values';
+                        if (category === kind) contents.push(toolBlock('reporter-'+id));
+                    }
+                    if (itemUseEditor) {
+                        if (kind === 'list' && hasPlayerLists) contents.push(toolBlock('online-players'),toolBlock('empty-list'),toolBlock('named-list'));
+                        if (kind === 'target' && hasPlayerLists) contents.push(toolBlock('current-player'));
+                        if (kind === 'target') contents.push(toolBlock('has-respawn-point'),toolBlock('is-player-online'),toolBlock('respawn-point'));
+                        return {kind:'category',name:label,category:kind,colour:categoryColour(kind),contents};
+                    }
+                    if (kind === 'target' && hasPlayerLists) contents.push(toolBlock('players-in-range'),toolBlock('other-players-in-range'));
+                    if (kind === 'list' && hasPlayerLists) contents.push(toolBlock('online-players'),toolBlock('empty-list'));
+                    if (kind === 'target') contents.push(toolBlock('is-player-online'));
+                    if (eventLists.has('npc') && kind === 'npcs') contents.push(toolBlock('npc-name'));
+                    if (kind === 'inventory') contents.push(toolBlock('has-item'),toolBlock('item-count'));
                     if (kind === 'target') contents.push(toolBlock('current-player'));
                     if (kind === 'list' && hasPlayerLists) contents.push(toolBlock('named-list'));
-                    if (kind === 'positions' && hasPlayerLists) contents.push(toolBlock('coordinates'),toolBlock('coordinate'),
-                        toolBlock('offset-position'),toolBlock('distance'),toolBlock('position-compare'));
-                    for (const [id,reporter] of reporters) if ((reporter.category || 'values') === kind)
-                        contents.push(toolBlock('reporter-'+id));
-                    if (kind === 'condition' && eventLists.has('damager')) contents.push(toolBlock('entity-kind'));
+                    if (eventLists.has('damager') && kind === 'mobs') contents.push(toolBlock('entity-kind-mob'));
+                    if (eventLists.has('damager') && kind === 'target') contents.push(toolBlock('entity-kind-player'));
                     if (kind === 'condition') contents = contents.concat(
                         [{kind:'sep',gap:12}, toolBlock('and'),toolBlock('or'),toolBlock('not'),
-                         ...(hasNumbers ? [toolBlock('number-compare',{RELATION:'lt'},{RIGHT:numberShadow(4)})] : []),
-                         toolBlock('text-equals',null,{RIGHT:shadowLiteral('iron_ore','text')}),
                          toolBlock('category',null,{VALUE:shadowLiteral('#ore','category-value')})]);
                     if (kind === 'values') contents = contents.concat(
                         [toolBlock('object-name'),toolBlock('object-type')],
@@ -581,13 +996,15 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             for (const {category,contents} of toolOptions) {
                 for (const block of contents) if (block.kind === 'block') categoryByType.set(block.type,category);
             }
+            if (!readOnly) registerContinuousToolbox(B);
             workspace = B.inject(host, {
-                renderer:'zelos', theme:getTheme(B), readOnly, toolbox:readOnly ? undefined :
+                renderer:'zelos', theme:getTheme(B), readOnly,
+                plugins:readOnly ? undefined : {toolbox:continuousToolbox}, toolbox:readOnly ? undefined :
                     {kind:'categoryToolbox',contents:toolOptions.map(({category,...option}) => option)},
                 media:'/assets/vendor/blockly/media/', sounds:false, trashcan:false,
                 grid:{spacing:24,length:2,colour:'#d2d3d8',snap:false},
                 move:{scrollbars:true,drag:true,wheel:true},
-                zoom:{controls:true,wheel:false,startScale:0.84,minScale:0.45,maxScale:1.6,scaleSpeed:1.15}
+                zoom:{controls:true,wheel:false,startScale:0.72,minScale:0.45,maxScale:1.6,scaleSpeed:1.15}
             });
             host.classList.add('has-blockly');
             const toolbox = workspace.getToolbox();
@@ -606,55 +1023,106 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             // clear of that flyout, while leaving narrow or read-only views uncluttered.
             const showFlyout = !readOnly && host.clientWidth >= 650 && toolOptions.length > 0;
             if (showFlyout) toolbox?.selectItemByPosition(0);
-            if (chooseEvent && toolbox) chooseEvent.onclick = () => {
-                const index = toolOptions.findIndex(category => category.name === 'Events');
-                toolbox.selectItemByPosition(index < 0 ? 0 : index);
-                chooseEvent.hidden = true;
-                toolbox.getToolboxItems()[index < 0 ? 0 : index]?.getDiv()?.querySelector('[role=treeitem]')?.focus();
-            };
             if (undo) undo.onclick = () => {
                 workspace.undo(false);
                 sync();
             };
 
             const fromPosition = value => {
+                if (value.kind==='location-variable') return variableConnection('get-variable',value.name).block;
+                if (value.kind==='npc-location') return {type:name('location-of'),inputs:{OBJECT:{block:{type:name(eventBlockId('npc'))}}}};
+                if (value.kind==='location-of') {
+                    const object=value.object;
+                    if (object.startsWith('variable:') || object.startsWith('spawn:')) return {type:name('location-of'),inputs:{OBJECT:fromMob(object)}};
+                    const source = object==='player' ? 'current-player' : object==='owner' ? eventBlockId('player')
+                        : object==='entry-mob' ? 'entry-mob' : ['entry-block','entry-item'].includes(object) ? 'reporter-'+object : eventBlockId(object);
+                    return {type:name('location-of'),inputs:{OBJECT:object.startsWith('held-') ? fromItemObject(object) : {block:{type:name(source)}}}};
+                }
+                if (value.kind==='respawn-point') return {type:name('respawn-point')};
                 if (value.kind==='coordinates') return {type:name('coordinates'),fields:{X:value.x,Y:value.y,Z:value.z}};
                 if (value.kind==='offset') return {type:name('offset-position'),fields:{X:value.x,Y:value.y,Z:value.z},
                     inputs:{BASE:{block:fromPosition(value.base)}}};
-                if (value.kind==='from' || value.kind==='to') return {type:name(eventBlockId(value.kind))};
-                return {type:name('player-position'),fields:{WHO:value.kind}};
+                if (['from','to','location'].includes(value.kind)) return {type:name(eventBlockId(value.kind))};
+                return {type:name('location-of'),inputs:{OBJECT:fromPlayer(value.kind==='owner')}};
             };
+            // Old saves had implicit player sources. Show that source as a wired block.
+            const fromPlayer = owner => owner ? {block:{type:name(eventBlockId('player'))}}
+                : {block:{type:name('current-player')}};
+            const fromWorld = (owner,named,entry=false) => entry ? {block:{type:name('world-entry')}} : named
+                ? {block:{type:name('world-named'),fields:{NAME:named}}}
+                : {block:{type:name('world-of-player'),inputs:{PLAYER:fromPlayer(owner)}}};
+            const fromStringOperation = (id,value) => ({block:{
+                type:name('string-'+id),
+                inputs:Object.fromEntries(textOps[id][1].map(([key])=>[key,
+                    textOpNumericInput(key) ? fromNumber(value[key]) : fromText(value[key])]))
+            }});
+            if (variablesEnabled && !readOnly) registerVariableButton();
             const fromNumber = value => {
                 if (typeof value==='number') return numberShadow(value);
-                if (value.reporter==='item-count') return {block:{type:name('item-count'),fields:{ITEM:value.material}}};
-                if (value.reporter==='world-time') return {block:{type:name('world-time')}};
-                if (value.reporter==='round') return {block:{type:name('round'),fields:{MODE:value.mode},inputs:{NUMBER:fromNumber(value.value)}}};
-                if (value.reporter==='arithmetic') return {block:{type:name('arithmetic'),fields:{OP:value.operator},
+                if (value.reporter==='variable') return variableConnection('get-variable',value.name);
+                if (Object.hasOwn(textOps,value.reporter)) return fromStringOperation(value.reporter,value);
+                if (value.reporter==='entry-count') return {block:{type:name('reporter-entry-count'),
+                    inputs:{OBJECT:fromItemObject(value.object || 'entry-item')}}};
+                if (value.reporter==='item-count') return {block:{type:name('item-count'),fields:{ITEM:value.material},inputs:{PLAYER:fromPlayer(value.player==='owner')}}};
+                if (value.reporter==='world-time') return {block:{type:name('world-time'),inputs:{WORLD:fromWorld(value.player==='owner',value.world,value['world-entry'])}}};
+                if (value.reporter==='sqrt') return {block:{type:name('sqrt'),inputs:{NUMBER:fromNumber(value.value)}}};
+                if (value.reporter==='round') return {block:{type:name('round-'+value.mode),inputs:{NUMBER:fromNumber(value.value)}}};
+                if (value.reporter==='arithmetic') return {block:{type:name('arithmetic-'+value.operator),
                     inputs:{LEFT:fromNumber(value.left),RIGHT:fromNumber(value.right)}}};
                 if (value.reporter==='distance') return {block:{type:name('distance'),
                     inputs:{LEFT:{block:fromPosition(value.left)},RIGHT:{block:fromPosition(value.right)}}}};
-                if (value.reporter==='coordinate') return {block:{type:name('coordinate'),fields:{AXIS:value.axis},
+                if (value.reporter==='coordinate') return {block:{type:name('coordinate-'+value.axis),
                     inputs:{POSITION:{block:fromPosition(value.position)}}}};
+                if (['player-health','player-max-health'].includes(value.reporter))
+                    return {block:{type:name('reporter-'+value.reporter),inputs:{PLAYER:fromPlayer(value.player==='owner')}}};
                 return {block:{type:name(['damage','applied-damage'].includes(value.reporter) ? eventBlockId(value.reporter) : 'reporter-'+value.reporter)}};
+            };
+            const fromItemObject = source => {
+                const hit = /^held-(main|off)(-owner)?$/.exec(source);
+                if (hit) return {block:{type:name('held-item-'+hit[1]),inputs:{PLAYER:fromPlayer(Boolean(hit[2]))}}};
+                if (['tool','block'].includes(source)) return {block:{type:name(eventBlockId(source))}};
+                if (source === 'legacy-entry') return {block:{type:name('legacy-loop-object')}};
+                return {block:{type:name('reporter-'+source)}};
             };
             const fromText = value => {
                 if (typeof value==='string') return shadowLiteral(value,'text');
+                if (value.kind==='npc' && value.property==='name') return {block:{type:name('npc-name'),
+                    inputs:{NPC:{block:{type:name(eventBlockId('npc'))}}}}};
+                if (value.property==='variable' || value.property==='variable-type')
+                    return variableConnection(value.property==='variable' ? 'get-variable' : 'type-of-variable',value.kind);
+                if (Object.hasOwn(textOps,value['text-op'])) return fromStringOperation(value['text-op'],value);
+                if (value.property==='material-of') return {block:{type:name('reporter-entry-material'),
+                    inputs:{OBJECT:fromItemObject(value.kind)}}};
                 if (value.property==='event' && value.kind==='cause') return {block:{type:name(eventBlockId('cause'))}};
-                if (value.property==='held-item') return {block:{type:name('held-item'),fields:{HAND:value.kind}}};
-                if (value.property==='world') return {block:{type:name('world-detail'),fields:{DETAIL:value.kind}}};
+                if (['held-item','held-item-of-event-player'].includes(value.property)) return {block:{type:name('held-item-'+value.kind),
+                    inputs:{PLAYER:fromPlayer(value.property==='held-item-of-event-player')}}};
+                if (value.property.startsWith('entry-world:')) return {block:{type:name('world-'+value.property.slice(12)),
+                    inputs:{WORLD:fromWorld(false,null,true)}}};
+                if (value.property.startsWith('named-world:')) return {block:{type:name('world-'+value.property.slice(12)),
+                    inputs:{WORLD:fromWorld(false,value.kind)}}};
+                if (['world','world-of-event-player'].includes(value.property)) {
+                    const owner=value.property==='world-of-event-player';
+                    return value.kind==='biome' ? {block:{type:name('biome-at-player'),inputs:{PLAYER:fromPlayer(owner)}}}
+                        : {block:{type:name('world-'+value.kind),inputs:{WORLD:fromWorld(owner)}}};
+                }
                 return {block:{type:name('object-'+value.property),
                     inputs:{OBJECT:{block:{type:name(value.kind==='player' ? 'current-player' : eventBlockId(value.kind))}}}}};
             };
             const fromExpr = expr => {
-                if (expr?.op === 'has-item') return {type:name(expr.op),fields:{ITEM:expr.material}};
-                if (expr?.op === 'text-equals') return {type:name(expr.op),fields:{RELATION:expr.relation || 'eq'},
+                if (expr?.op === 'variable-truth') return variableConnection('get-variable',expr.name).block;
+                if (expr?.op === 'boolean') return {type:name('boolean-value'),fields:{FLAG:String(expr.value)}};
+                if (expr?.op === 'mob-exists') return {type:name('mob-exists'),inputs:{MOB_subject:fromMob(expr.subject)}};
+                if (expr?.op === 'has-respawn-point') return {type:name(expr.op)};
+                if (expr?.op === 'is-player-online') return {type:name(expr.op),inputs:{NAME:fromText(expr.name)}};
+                if (expr?.op === 'has-item') return {type:name(expr.op),fields:{ITEM:expr.material},inputs:{PLAYER:fromPlayer(expr.player==='owner')}};
+                if (expr?.op === 'text-equals') return {type:name(expr.op+'-'+(expr.relation || 'eq')),
                     inputs:{LEFT:fromText(expr.left),RIGHT:fromText(expr.right)}};
-                if (expr?.op === 'position-compare') return {type:name(expr.op),fields:{RELATION:expr.relation},
+                if (expr?.op === 'position-compare') return {type:name(expr.op+'-'+expr.relation),
                     inputs:{LEFT:{block:fromPosition(expr.left)},RIGHT:{block:fromPosition(expr.right)}}};
                 if (expr?.op === 'not') return {type:name(expr.op),inputs:{LEFT:{block:fromExpr(expr.left)}}};
-                if (expr?.op === 'entity-kind') return {type:name('entity-kind'),fields:{KIND:expr.value},
+                if (expr?.op === 'entity-kind') return {type:name('entity-kind-'+expr.value),
                     inputs:{ENTITY:{block:{type:name(eventBlockId(expr.entity.kind))}}}};
-                if (expr?.op === 'number-compare') return {type:name(expr.op),fields:{RELATION:expr.relation},inputs:{
+                if (expr?.op === 'number-compare') return {type:name(expr.op+'-'+expr.relation),inputs:{
                     LEFT:fromNumber(expr.left),RIGHT:fromNumber(expr.right)
                 }};
                 if (!['and','or','is','category'].includes(expr?.op))
@@ -663,28 +1131,36 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     LEFT:{block:fromExpr(expr.left)},RIGHT:{block:fromExpr(expr.right)}
                 }} : {type:name(expr.op),inputs:{
                     SOURCE:{block:{type:name(['block','tool','event-block','event-tool'].includes(expr.source)
-                        ? eventBlockId(expr.source.replace(/^event-/,'')) : 'reporter-'+expr.source)}},
+                        ? eventBlockId(expr.source.replace(/^event-/,'')) : 'reporter-'+expr.source),
+                        ...(expr.source==='entry-material' ? {inputs:{OBJECT:fromItemObject('legacy-entry')}} : {})}},
                     VALUE:shadowLiteral(expr.value,expr.op === 'category' ? 'category-value' : 'literal')
                 }};
             };
             const fromPlayerList = value => {
+                if (value?.kind === 'variable') return variableConnection('get-variable',value.name).block;
+                if (['online-players','world-list','empty-list'].includes(value?.kind)) return {type:name(value.kind)};
+                if (value?.kind === 'mobs-in-range') return {type:name('mobs-in-range'),fields:{RADIUS:value.radius},
+                    inputs:{POSITION:{block:fromPosition(value.position)}}};
                 if (value?.kind === 'event-list') return {type:name('event-list-'+value.name)};
                 if (value?.kind === 'list') return {type:name('named-list'),fields:{NAME:value.name}};
                 const centre=fromPosition(value.position);
-                return {type:name('players-in-range'),fields:{WHO:value['exclude-owner'] ? 'others':'all',RADIUS:value.radius},
+                return {type:name(value['exclude-owner'] ? 'other-players-in-range':'players-in-range'),fields:{RADIUS:value.radius},
                     inputs:{POSITION:{block:centre}}};
             };
             const fromMessage = value => {
                 if (typeof value === 'string') return shadowLiteral(value,'text');
                 const body = value.value;
                 switch (value.kind) {
+                    case 'variable': return variableConnection('get-variable',value.name);
+                    case 'variable-type': return variableConnection('type-of-variable',value.name);
                     case 'text': return fromText(body);
                     case 'number': return fromNumber(body);
                     case 'position': return {block:fromPosition(body)};
+                    case 'mob-reference': return fromMob(body);
                     case 'condition': return {block:fromExpr(body)};
                     case 'list-value': return {block:fromPlayerList(body)};
                     case 'object': return {block:{type:name(body.kind==='player' ? 'current-player' : eventBlockId(body.kind))}};
-                    case 'entry-material': return {block:{type:name('reporter-entry-material')}};
+                    case 'entry-material': return {block:{type:name('reporter-entry-material'),inputs:{OBJECT:fromItemObject('legacy-entry')}}};
                     case 'category': return shadowLiteral(body,'category-value');
                     case 'literal': return shadowLiteral(body,'literal');
                     default: throw new Error('This message contains an unsupported value.');
@@ -696,16 +1172,39 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 const spec = byId.get(node.type);
                 if (!spec) throw new Error('An existing rule uses an unsupported block: ' + node.type + '.');
                 const out = {type:name(node.type),fields:{},inputs:{}};
+                const legacyAction = spec.fields.some(f=>f.kind==='action-message' && typeof node[f.id]==='string')
+                    && !spec.fields.some(f=>['action-npc','action-player'].includes(f.kind) && node[f.id] !== undefined);
                 for (const f of spec.fields) {
-                    if (f.kind === 'expression') out.inputs.TEST = {block:fromExpr(node[f.id])};
+                    if (f.kind === 'action-npc') {
+                        if (node[f.id]==='npc' || legacyAction) out.inputs['ACTION_'+f.id] = {block:{type:name(eventBlockId('npc'))}};
+                    }
+                    else if (f.kind === 'action-player') {
+                        if (node[f.id] || legacyAction) out.inputs['ACTION_'+f.id] = fromPlayer(node[f.id]!=='player');
+                    }
+                    else if (f.kind === 'action-message') {
+                        if (node[f.id] != null) out.inputs['ACTION_'+f.id] = fromText(node[f.id]);
+                    }
+                    else if (f.kind === 'variable-name') out.fields.VARIABLE = node[f.id];
+                    else if (f.kind === 'variable-value') out.inputs.VARIABLE_VALUE = fromMessage(node[f.id]);
+                    else if (f.kind === 'expression') out.inputs.TEST = {block:fromExpr(node[f.id])};
+                    else if (f.kind === 'recipients') out.inputs.RECIPIENTS = ['player','owner'].includes(node[f.id]?.kind)
+                        ? fromPlayer(node[f.id].kind==='owner') : {block:fromPlayerList(node[f.id])};
+                    else if (f.kind === 'heal-target') out.inputs.PLAYER = fromPlayer(node[f.id]==='owner');
                     else if (f.kind === 'player-list') out.inputs.LIST = {block:fromPlayerList(node[f.id])};
                     else if (f.kind === 'position') out.inputs.POSITION = {block:fromPosition(node[f.id])};
+                    else if (f.kind === 'mutable-stack') out.inputs.STACK = fromItemObject(node[f.id] || 'entry-item');
+                    else if (f.kind === 'mob-reference') out.inputs['MOB_'+f.id] = fromMob(node[f.id]);
+                    else if (f.kind === 'mob-equipment') out.inputs.MOB_equipment = node[f.id].startsWith('new:')
+                        ? shadowLiteral(node[f.id].slice(4)) : fromItemObject(node[f.id]);
                     else if (f.kind === 'entity') out.inputs.ENTITY = {block:{type:name(eventBlockId(node[f.id].kind))}};
                     else if (f.kind === 'number-value') out.inputs.NUMBER = fromNumber(node[f.id]);
                     else if (f.kind === 'say-value') out.inputs.MESSAGE = fromMessage(node[f.id]);
-                    else out.fields[f.id] = node[f.id] ?? f.initial;
+                    else if (f.kind === 'text-value') out.inputs.MESSAGE = shadowLiteral(node[f.id],'text');
+                    else if (f.kind !== 'event-player') out.fields[f.id] = node[f.id] ?? f.initial;
                 }
                 if (node.children?.length) out.inputs.DO = {block:fromList(node.children)};
+                if (spec['else-socket'] && node.otherwise?.length) out.inputs.ELSE = {block:fromList(node.otherwise)};
+                if (node.type==='spawn-mob' && node.result) out.extraState={result:node.result};
                 if (node['legacy-cap'] != null) out.extraState = {legacyCap:node['legacy-cap']};
                 const next = hat(spec) ? null : fromList(nodes,index+1);
                 if (next) out.next = {block:next};
@@ -725,17 +1224,46 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 B.Events.enable();
             }
 
-            const idOf = type => type.startsWith(prefix) ? type.slice(prefix.length).replace(/_/g,'-') : '';
+            const idOf = type => exactBlockIds.get(type) || '';
             const linked = (block,key) => block.getInputTargetBlock(key);
             const toPosition = (block,depth=1) => {
                 if (!block || depth>4) throw new Error('Connect a position with at most three offsets.');
                 const type=idOf(block.type);
                 const coords=()=>({x:block.getFieldValue('X'),y:block.getFieldValue('Y'),z:block.getFieldValue('Z')});
+                if (type==='respawn-point') return {kind:'respawn-point'};
                 if (type==='coordinates') return {kind:'coordinates',...coords()};
                 if (type==='offset-position') return {kind:'offset',...coords(),base:toPosition(linked(block,'BASE'),depth+1)};
-                if (type==='player-position') return {kind:block.getFieldValue('WHO')};
-                if (type==='event-value-from' || type==='event-value-to') return {kind:type.slice('event-value-'.length)};
+                if (type==='get-variable') return {kind:'location-variable',name:variableFrom(block)};
+                if (type==='location-of') {
+                    const source=idOf(linked(block,'OBJECT')?.type || '');
+                    if (source==='event-value-spawned-mob') return {kind:'location-of',object:toMob(linked(block,'OBJECT'))};
+                    if (source==='get-variable') return {kind:'location-of',object:'variable:'+variableFrom(linked(block,'OBJECT'))};
+                    const object=({'current-player':'player','event-value-player':'owner',
+                        'event-value-npc':'npc','event-value-mob':'mob','event-value-damager':'damager',
+                        'event-value-target':'target','event-value-spawned-mob':'spawned-mob','entry-mob':'entry-mob',
+                        'event-value-block':'block','event-value-tool':'tool',
+                        'reporter-entry-block':'entry-block','reporter-entry-item':'entry-item'})[source] ||
+                        (['held-item-main','held-item-off'].includes(source) ? toItemObject(linked(block,'OBJECT'),true) : null);
+                    if (!object) throw new Error('Connect a player, block, item, mob or NPC.');
+                    return {kind:'location-of',object};
+                }
+                if (['event-value-from','event-value-to','event-value-location'].includes(type)) return {kind:type.slice('event-value-'.length)};
                 throw new Error('Connect a position.');
+            };
+            const mobBlock = ref => ref==='entry-mob' ? 'entry-mob' : ref==='player' ? 'current-player'
+                : eventBlockId(ref==='owner' ? 'player' : ref);
+            const fromMob = ref => ref.startsWith('variable:') ? variableConnection('get-variable',ref.slice(9))
+                : ref.startsWith('spawn:') ? {block:{type:name(eventBlockId('spawned-mob')),extraState:{result:ref.slice(6)}}}
+                : {block:{type:name(mobBlock(ref))}};
+            const toMob = block => {
+                const id=idOf(block?.type || '');
+                if (id==='get-variable') return 'variable:'+variableFrom(block);
+                if (id==='event-value-spawned-mob' && block.stemSpawnResult) return 'spawn:'+block.stemSpawnResult;
+                if (id==='entry-mob') return id;
+                if (id==='current-player') return 'player';
+                if (id==='event-value-player') return 'owner';
+                if (['mob','target','damager','spawned-mob'].some(ref=>eventBlockId(ref)===id)) return id.slice('event-value-'.length);
+                throw new Error('Connect a player or mob chip.');
             };
             const toEntity = block => {
                 if (idOf(block?.type || '') !== 'event-value-damager') throw new Error('Connect an entity, such as Damager.');
@@ -746,29 +1274,90 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (!/^(?:[a-z0-9_]{1,64}|stemcraft:[a-z0-9_][a-z0-9_-]{0,63})$/.test(material)) throw new Error('Use a item ID such as apple or stemcraft:apple_pie.');
                 return material;
             };
+            const toNpc = block => {
+                if (idOf(block?.type || '')!==eventBlockId('npc')) throw new Error('Connect an NPC.');
+                return 'npc';
+            };
+            const toPlayer = block => {
+                const id=idOf(block?.type || '');
+                if (id==='current-player') return 'player';
+                if (id===eventBlockId('player')) return 'owner';
+                throw new Error('Connect a player.');
+            };
+            const toWorld = block => {
+                const id=idOf(block?.type || '');
+                if (id==='world-of-player') return {player:toPlayer(linked(block,'PLAYER'))};
+                if (id==='world-entry') return {'world-entry':true};
+                if (id==='world-named') {
+                    const world=block.getFieldValue('NAME').trim();
+                    if (!/^[a-zA-Z0-9_.:/-]{1,100}$/.test(world)) throw new Error('Enter a loaded world name or ID.');
+                    return {world};
+                }
+                throw new Error('Connect a world.');
+            };
+            const toStringOperation = (id,b,depth) => {
+                if (depth > 7) throw new Error('Use at most seven nested text and maths blocks.');
+                const [output,inputs]=textOps[id];
+                return {[output==='StemcraftNumber' ? 'reporter' : 'text-op']:id,
+                    ...Object.fromEntries(inputs.map(([key])=>[key,textOpNumericInput(key)
+                        ? toNumber(linked(b,key),depth+1) : toText(linked(b,key),depth+1)]))};
+            };
+            const toItemObject = (block,itemOnly=false) => {
+                const id=idOf(block?.type || '');
+                if (id === 'event-value-tool') return 'tool';
+                if (id === 'event-value-block' && !itemOnly) return 'block';
+                if (id === 'reporter-entry-item') return 'entry-item';
+                if (id === 'reporter-entry-block' && !itemOnly) return 'entry-block';
+                if (id === 'legacy-loop-object' && !itemOnly) return 'legacy-entry';
+                if (['held-item-main','held-item-off'].includes(id)) return 'held-'+id.slice(10)+
+                    (toPlayer(linked(block,'PLAYER'))==='owner' ? '-owner' : '');
+                throw new Error(itemOnly ? 'Connect an item stack.' : 'Connect a block or item stack.');
+            };
             const toNumber = (b,depth=1) => {
                 if (depth>7) throw new Error('Use at most seven nested maths blocks.');
                 const kind=idOf(b?.type || '');
                 if (kind==='number') return b.getFieldValue('NUMBER');
-                if (kind==='world-time') return {reporter:kind};
-                if (kind==='item-count') return {reporter:kind,material:itemId(b)};
-                if (kind==='round') return {reporter:kind,mode:b.getFieldValue('MODE'),value:toNumber(linked(b,'NUMBER'),depth+1)};
-                if (kind==='arithmetic') return {reporter:kind,operator:b.getFieldValue('OP'),
+                if (kind==='get-variable') return {reporter:'variable',name:variableFrom(b)};
+                if (kind.startsWith('string-') && Object.hasOwn(textOps,kind.slice(7)))
+                    return toStringOperation(kind.slice(7),b,depth);
+                if (kind==='world-time') return {reporter:kind,...toWorld(linked(b,'WORLD'))};
+                if (kind==='item-count') return {reporter:kind,material:itemId(b),player:toPlayer(linked(b,'PLAYER'))};
+                if (kind==='sqrt') return {reporter:'sqrt',value:toNumber(linked(b,'NUMBER'),depth+1)};
+                if (kind.startsWith('round-')) return {reporter:'round',mode:kind.slice(6),value:toNumber(linked(b,'NUMBER'),depth+1)};
+                if (kind.startsWith('arithmetic-')) return {reporter:'arithmetic',operator:kind.slice(11),
                     left:toNumber(linked(b,'LEFT'),depth+1),right:toNumber(linked(b,'RIGHT'),depth+1)};
                 if (kind==='distance') return {reporter:kind,left:toPosition(linked(b,'LEFT')),right:toPosition(linked(b,'RIGHT'))};
-                if (kind==='coordinate') return {reporter:'coordinate',axis:b.getFieldValue('AXIS'),position:toPosition(linked(b,'POSITION'))};
+                if (kind.startsWith('coordinate-')) return {reporter:'coordinate',axis:kind.slice(11),position:toPosition(linked(b,'POSITION'))};
                 if (['event-value-damage','event-value-applied-damage'].includes(kind))
                     return {reporter:kind.slice('event-value-'.length)};
                 const reporter=kind.replace(/^reporter-/, '');
+                if (reporter==='entry-count') return {reporter,object:toItemObject(linked(b,'OBJECT'),true)};
+                if (['player-health','player-max-health'].includes(reporter)) return {reporter,player:toPlayer(linked(b,'PLAYER'))};
                 if (reporters.get(reporter)?.kind==='number') return {reporter};
                 throw new Error('Connect a number or a value such as Damage.');
             };
-            const toText = block => {
+            const toText = (block,depth=1) => {
+                if (depth > 7) throw new Error('Use at most seven nested text and maths blocks.');
                 const id=idOf(block?.type || '');
+                if (id.startsWith('string-') && Object.hasOwn(textOps,id.slice(7)))
+                    return toStringOperation(id.slice(7),block,depth);
                 if (id==='text') return block.getFieldValue('TEXT');
+                if (id==='get-variable' || id==='type-of-variable')
+                    return {property:id==='get-variable' ? 'variable':'variable-type',kind:variableFrom(block)};
+                if (id==='npc-name') return {property:'name',kind:toNpc(linked(block,'NPC'))};
+                if (id==='reporter-entry-material') return {property:'material-of',kind:toItemObject(linked(block,'OBJECT'))};
                 if (id==='event-value-cause') return {property:'event',kind:'cause'};
-                if (id==='held-item') return {property:id,kind:block.getFieldValue('HAND')};
-                if (id==='world-detail') return {property:'world',kind:block.getFieldValue('DETAIL')};
+                if (['held-item-main','held-item-off'].includes(id)) return {
+                    property:toPlayer(linked(block,'PLAYER'))==='owner' ? 'held-item-of-event-player':'held-item',kind:id.slice(10)};
+                if (id==='biome-at-player') return {
+                    property:toPlayer(linked(block,'PLAYER'))==='owner' ? 'world-of-event-player':'world',kind:'biome'};
+                if (['world-name','world-dimension','world-weather'].includes(id)) {
+                    const source=toWorld(linked(block,'WORLD'));
+                    const kind=id.slice(6);
+                    return source['world-entry'] ? {property:'entry-world:'+kind,kind:'world'}
+                        : source.world ? {property:'named-world:'+kind,kind:source.world}
+                        : {property:source.player==='owner'?'world-of-event-player':'world',kind};
+                }
                 if (id==='object-name' || id==='object-type') {
                     const source=idOf(linked(block,'OBJECT')?.type || '');
                     const kind=({'event-value-block':'block','event-value-tool':'tool','current-player':'player','event-value-damager':'damager'})[source];
@@ -781,21 +1370,28 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (!block) throw new Error('Snap a comparison into each open logic socket.');
                 if (depth > 7) throw new Error('There are too many nested logic blocks.');
                 const op = idOf(block.type);
-                if (op === 'has-item') return {op,material:itemId(block)};
+                if (op === 'get-variable') return {op:'variable-truth',name:variableFrom(block)};
+                if (op === 'boolean-value') return {op:'boolean',value:block.getFieldValue('FLAG')==='true'};
+                if (op === 'mob-exists') return {op,subject:toMob(linked(block,'MOB_subject'))};
+                if (op === 'has-respawn-point') return {op};
+                if (op === 'is-player-online') return {op,name:toText(linked(block,'NAME'))};
+                if (op === 'has-item') return {op,material:itemId(block),player:toPlayer(linked(block,'PLAYER'))};
                 if (op === 'and' || op === 'or') return {op,
                     left:toExpr(linked(block,'LEFT'),depth+1),right:toExpr(linked(block,'RIGHT'),depth+1)};
                 if (op === 'not') return {op,left:toExpr(linked(block,'LEFT'),depth+1)};
-                if (op === 'position-compare') return {op,relation:block.getFieldValue('RELATION'),
+                if (op.startsWith('position-compare-')) return {op:'position-compare',relation:op.slice(17),
                     left:toPosition(linked(block,'LEFT')),right:toPosition(linked(block,'RIGHT'))};
-                if (op === 'text-equals') return {op,relation:block.getFieldValue('RELATION'),
+                if (op.startsWith('text-equals-')) return {op:'text-equals',relation:op.slice(12),
                     left:toText(linked(block,'LEFT')),right:toText(linked(block,'RIGHT'))};
-                if (op === 'entity-kind') return {op,entity:toEntity(linked(block,'ENTITY')),value:block.getFieldValue('KIND')};
-                if (op === 'number-compare') return {op,relation:block.getFieldValue('RELATION'),
+                if (op.startsWith('entity-kind-')) return {op:'entity-kind',entity:toEntity(linked(block,'ENTITY')),value:op.slice(12)};
+                if (op.startsWith('number-compare-')) return {op:'number-compare',relation:op.slice(15),
                     left:toNumber(linked(block,'LEFT')),right:toNumber(linked(block,'RIGHT'))};
                 if (op !== 'is' && op !== 'category') throw new Error('Use a comparison in this logic socket.');
                 const sourceType=idOf(linked(block,'SOURCE')?.type || '');
                 const source=['event-value-block','event-value-tool'].includes(sourceType)
                     ? sourceType.replace('event-value-','event-') : sourceType.replace(/^reporter-/,'');
+                if (source==='entry-material' && toItemObject(linked(linked(block,'SOURCE'),'OBJECT'))!=='legacy-entry')
+                    throw new Error('Use a text comparison with Material of and a Minecraft ID.');
                 const literal = linked(block,'VALUE');
                 const expected = op === 'category' ? 'category-value' : 'literal';
                 if ((!['event-block','event-tool'].includes(source) && !reporters.has(source)) || idOf(literal?.type || '') !== expected)
@@ -814,20 +1410,26 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             };
             const toPlayerList = block => {
                 const kind = idOf(block?.type || '');
+                if (['online-players','world-list','empty-list'].includes(kind)) return {kind};
+                if (kind==='get-variable') return {kind:'variable',name:variableFrom(block)};
                 if (kind.startsWith('event-list-')) return {kind:'event-list',name:kind.slice('event-list-'.length)};
                 if (kind === 'named-list') return {kind:'list',name:listName(block.getFieldValue('NAME'))};
-                if (kind !== 'players-in-range') throw new Error('Connect a list.');
+                if (kind==='mobs-in-range') return {kind,radius:block.getFieldValue('RADIUS'),position:toPosition(linked(block,'POSITION'))};
+                if (!['players-in-range','other-players-in-range'].includes(kind)) throw new Error('Connect a list.');
                 const position=toPosition(linked(block,'POSITION'));
-                return {kind,radius:block.getFieldValue('RADIUS'),'exclude-owner':block.getFieldValue('WHO')==='others',position};
+                return {kind:'players-in-range',radius:block.getFieldValue('RADIUS'),'exclude-owner':kind==='other-players-in-range',position};
             };
             const toMessage = block => {
                 const id=idOf(block?.type || '');
                 const checks=block?.outputConnection?.getCheck() || [];
                 const typed=(kind,value)=>({kind,value});
                 if (!block) throw new Error('Type a message or connect a value to say.');
+                if (id==='get-variable' || id==='type-of-variable')
+                    return {kind:id==='get-variable' ? 'variable':'variable-type',name:variableFrom(block)};
                 if (id==='text') {
                     const text=toText(block);
                     if (text.trim()) return text;
+                    if (block.outputConnection?.targetBlock()?.getField('VARIABLE')) return typed('text',text);
                     throw new Error('Type a message or connect a value to say.');
                 }
                 if (id==='category-value' || id==='literal') {
@@ -835,8 +1437,11 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     if (!text || text.length>80) throw new Error('Use a short Minecraft ID or category.');
                     return typed(id==='category-value' ? 'category':'literal',text);
                 }
-                if (id==='reporter-entry-material') return typed('entry-material',true);
-                const objects={'event-value-block':'block','event-value-tool':'tool','current-player':'player','event-value-damager':'damager'};
+                if (id==='reporter-entry-material')
+                    return toItemObject(linked(block,'OBJECT')) === 'legacy-entry' ? typed('entry-material',true) : typed('text',toText(block));
+                const objects={'event-value-block':'block','event-value-tool':'tool','current-player':'player',
+                    'event-value-player':'player','event-value-damager':'damager'};
+                if (['entry-mob','event-value-mob','event-value-target','event-value-spawned-mob'].includes(id)) return typed('mob-reference',toMob(block));
                 if (Object.hasOwn(objects,id)) return typed('object',{kind:objects[id],property:'name'});
                 if (checks.includes('StemcraftText')) return typed('text',toText(block));
                 if (checks.includes('StemcraftNumber')) return typed('number',toNumber(block));
@@ -859,10 +1464,13 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     const id=idOf(block.type);
                     const reporter=reporters.get(id.replace(/^reporter-/, ''));
                     const carried=id.match(/^event-(?:value|list)-(.+)$/);
-                    const unavailable=carried && !Object.hasOwn(events,carried[1]);
-                    const mismatch = reporter?.['entry-types'] && !reporter['entry-types'].includes(entry)
+                    const unavailable=carried && carried[1]!=='spawned-mob' && !Object.hasOwn(events,carried[1]);
+                    const spawnMissing = id==='event-value-spawned-mob' && block.stemSpawnResult
+                        && !Object.hasOwn(events,'spawn:'+block.stemSpawnResult);
+                    const mismatch = reporter?.['entry-types'] && entry !== 'unknown' && !reporter['entry-types'].includes(entry)
                         && (reporter['entry-types'][0] !== 'player' || (entry && entry !== 'unknown'));
-                    const message = unavailable ? 'This chip needs an event with the same value.' : mismatch ? (reporter.warning || 'Player health needs a player, not a block or item.')
+                    const message = spawnMissing ? 'Put this chip after the spawn block it came from in the same event.' : id==='entry-mob' && !['mob','unknown'].includes(entry) ? 'Use this chip inside a loop over mobs.' : id === 'world-entry' && !['world','unknown'].includes(entry) ? 'Use this world inside a loop over worlds.'
+                        : unavailable ? 'This chip needs an event with the same value.' : mismatch ? (reporter.warning || 'Player health needs a player, not a block or item.')
                         : reporter?.contexts && !reporter.contexts.includes(context) ? reporter.warning : null;
                     warnBlock(block,message);
                     if (message) warnings.push(message);
@@ -874,17 +1482,21 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         if (!spec) continue;
                         const mismatch = !spec.contexts.includes(context);
                         let message = mismatch ? (context === rootContext
-                            ? 'Put this block under an event.' : spec['context-warning'])
+                            ? 'Put this block under an event.' : (spec['context-warning'] || 'This block is not available under this event.'))
                             : (ancestors.includes(spec.id) && spec['nested-warning'] || null);
-                        if (spec.id === 'scale-entry-count' && entry !== 'item') message='Use this inside a loop over items.';
-                        for (const socket of ['TEST','POSITION','NUMBER','ENTITY','MESSAGE']) markValues(linked(block,socket),context,entry,events);
+                        if (['scale-entry-count','set-stack-amount'].includes(spec.id) && !['item','unknown'].includes(entry))
+                            message='Connect an item stack inside a loop over Drops.';
+                        if (spec['once-for-repeating'] && ['item-while-held','item-while-carried'].includes(context)
+                            && !ancestors.includes('run-once')) message='Put Tell inside Debounce to avoid repeating chat.';
+                        for (const socket of ['TEST','POSITION','NUMBER','STACK','ENTITY','MESSAGE','PLAYER','RECIPIENTS','VARIABLE_VALUE','MOB_subject','MOB_mount','MOB_equipment']) markValues(linked(block,socket),context,entry,events);
                         if (message && context !== rootContext) warnings.push(message);
                         const list = linked(block,'LIST');
                         let childEntry = entry;
                         if (list) {
                             const source=idOf(list.type);
-                            let type='player';
+                            let type=source === 'world-list' ? 'world' : source === 'mobs-in-range' ? 'mob' : 'player';
                             let problem=null;
+                            if (source === 'get-variable') type='unknown';
                             if (source === 'named-list') type=locals.get(list.getFieldValue('NAME').trim().toLowerCase()) || 'unknown';
                             if (source.startsWith('event-list-')) {
                                 const name=source.slice('event-list-'.length);
@@ -894,7 +1506,11 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                             warnBlock(list,problem);
                             list.getSvgRoot()?.classList.toggle('stem-invalid-value',!!problem);
                             if (problem) { warnings.push(problem); message ||= problem; }
-                            if (idOf(list.type)==='players-in-range') markValues(linked(list,'POSITION'),context,entry,events);
+                            if (source.endsWith('players-in-range') || source==='mobs-in-range') markValues(linked(list,'POSITION'),context,entry,events);
+                            if (spec.id === 'for-each-world' && !['world','mob','unknown'].includes(type)) {
+                                message ||= 'Connect a list of worlds or mobs.';
+                                warnings.push(message);
+                            }
                             if (spec.id === 'set-player-list') locals.set(block.getFieldValue('name').trim().toLowerCase(),type);
                             else childEntry=type;
                         }
@@ -902,6 +1518,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         if (spec.children) mark(linked(block,'DO'),spec['inherits-context'] ? context : spec.children,
                             [...ancestors,spec.id],hat(spec) ? (spec.id==='on-item-drops' ? {...spec['event-values'],blocks:'Blocks'} : spec['event-values']) : events,
                             new Map(locals),childEntry);
+                        if (spec['else-socket']) mark(linked(block,'ELSE'),context,[...ancestors,spec.id],events,new Map(locals),entry);
+                        if (spec.id==='spawn-mob') events={...events,['spawn:'+block.stemSpawnResult]:true};
                     }
                 };
                 const toList = (first,context,depth) => {
@@ -915,20 +1533,51 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                             throw new Error('This script has reached its block limit.');
                         const node = {type};
                         for (const f of spec.fields) {
-                            if (f.kind === 'expression') node[f.id] = toExpr(linked(block,'TEST'));
+                            if (f.kind === 'variable-name') node[f.id] = variableFrom(block);
+                            else if (f.kind === 'variable-value') node[f.id] = toMessage(linked(block,'VARIABLE_VALUE'));
+                            else if (f.kind === 'action-npc') node[f.id] = toNpc(linked(block,'ACTION_'+f.id));
+                            else if (f.kind === 'action-player') node[f.id] = toPlayer(linked(block,'ACTION_'+f.id));
+                            else if (f.kind === 'action-message') node[f.id] = toText(linked(block,'ACTION_'+f.id));
+                            else if (f.kind === 'expression') node[f.id] = toExpr(linked(block,'TEST'));
+                            else if (f.kind === 'recipients') {
+                                const recipient=linked(block,'RECIPIENTS');
+                                const recipientType=idOf(recipient?.type || '');
+                                if (!recipient) throw new Error('Connect a player or a list to Tell.');
+                                node[f.id] = recipientType === 'current-player' || recipientType === eventBlockId('player')
+                                    ? {kind:toPlayer(recipient)} : toPlayerList(recipient);
+                            }
+                            else if (f.kind === 'heal-target') node[f.id] = toPlayer(linked(block,'PLAYER'))==='owner' ? 'owner' : 'current';
                             else if (f.kind === 'player-list') node[f.id] = toPlayerList(linked(block,'LIST'));
                             else if (f.kind === 'position') node[f.id] = toPosition(linked(block,'POSITION'));
+                            else if (f.kind === 'mutable-stack') {
+                                const target = toItemObject(linked(block,'STACK'),true);
+                                if (target !== 'entry-item') throw new Error('Connect a dropped stack from a loop over items.');
+                                node[f.id] = target;
+                            }
+                            else if (f.kind === 'mob-reference') node[f.id] = toMob(linked(block,'MOB_'+f.id));
+                            else if (f.kind === 'mob-equipment') {
+                                const value=linked(block,'MOB_equipment');
+                                node[f.id]=idOf(value?.type || '')==='literal' ? 'new:'+value.getFieldValue('TEXT').trim().toLowerCase()
+                                    : toItemObject(value,true);
+                            }
                             else if (f.kind === 'entity') node[f.id] = toEntity(linked(block,'ENTITY'));
                             else if (f.kind === 'number-value') node[f.id] = toNumber(linked(block,'NUMBER'));
                             else if (f.kind === 'say-value') node[f.id] = toMessage(linked(block,'MESSAGE'));
+                            else if (f.kind === 'text-value') {
+                                const message = linked(block,'MESSAGE')?.getFieldValue('TEXT');
+                                if (!message?.trim() || message.length > 512) throw new Error('Enter a message of up to 512 characters.');
+                                node[f.id] = message;
+                            }
                             else if (f.kind === 'list-name') node[f.id] = listName(block.getFieldValue(f.id));
-                            else node[f.id] = block.getFieldValue(f.id);
+                            else if (f.kind !== 'event-player') node[f.id] = block.getFieldValue(f.id);
                         }
                         if (spec.children) {
                             const child = linked(block,'DO');
                             if (!child && !hat(spec)) throw new Error('Add at least one block inside “' + spec.label + '”.');
                             node.children = toList(child,spec['inherits-context'] ? context : spec.children,depth+1);
                         }
+                        if (spec['else-socket'] && linked(block,'ELSE')) node.otherwise = toList(linked(block,'ELSE'),context,depth+1);
+                        if (spec.id==='spawn-mob') node.result=block.stemSpawnResult;
                         if (block.stemLegacyCap != null) node['legacy-cap'] = block.stemLegacyCap;
                         out.push(node);
                     }
@@ -937,7 +1586,6 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 try {
                     const tops = workspace.getTopBlocks(true);
                     if (undo) undo.disabled = !workspace.getUndoStack().length;
-                    if (chooseEvent) chooseEvent.hidden = tops.some(block => byId.get(idOf(block.type))?.contexts.includes(rootContext));
                     tops.forEach(block => mark(block, rootContext));
                     const children = tops.flatMap(block => toList(block,rootContext,2));
                     input.value = JSON.stringify([{...lifetime,children}]);

@@ -176,8 +176,9 @@ h3 { font-size: 1.02rem; }
 .sidebar-logo { display: block; width: 190px; max-width: 100%; height: 48px; object-fit: contain; object-position: left center; }
 .module-nav { gap: .2rem; }
 .module-nav-group { display: grid; gap: .2rem; min-width: 0; }
-.module-nav button { min-height: 42px; padding: .55rem .65rem; border-radius: 11px; color: #435158; font-size: .88rem; }
-.module-nav button:hover { color: var(--accent-strong); background: var(--surface-subtle); }
+.module-nav :is(button, .sidebar-console) { min-height: 42px; padding: .55rem .65rem; border-radius: 11px; color: #435158; font-size: .88rem; }
+.module-nav :is(button, .sidebar-console):hover { color: var(--accent-strong); background: var(--surface-subtle); }
+.module-nav .sidebar-console { text-decoration: none; }
 .module-nav button.active { border-color: #bae6fd; color: var(--accent-strong); background: var(--accent-soft); font-weight: 700; }
 .module-nav .module-nav-link { display: flex; width: 100%; align-items: center; gap: .7rem; text-align: left; }
 .module-subnav { display: grid; gap: .15rem; margin: 0 0 .35rem 1.2rem; padding-left: .55rem; border-left: 1px solid var(--line-strong); }

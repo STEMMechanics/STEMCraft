@@ -315,6 +315,7 @@ public final class STEMCraft extends JavaPlugin {
         recipes.onEnable();
         rules.onEnable();
         loot.onEnable();
+        new dev.stemcraft.service.rules.MobScriptEvents(this);
         itemAbilities.onEnable();
         itemEditor.onEnable();
         regions.onEnable();

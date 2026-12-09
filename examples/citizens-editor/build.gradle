@@ -18,8 +18,23 @@ dependencies {
         exclude group: "*", module: "*"
     }
     compileOnly("com.google.code.gson:gson:2.11.0")
+
+    testImplementation project(":api")
+    testImplementation("io.papermc.paper:paper-api:${rootProject.ext.paperApiVersion}")
+    testImplementation("net.citizensnpcs:citizens-main:2.0.35-SNAPSHOT") {
+        exclude group: "*", module: "*"
+    }
+    testImplementation("com.google.code.gson:gson:2.11.0")
+    testImplementation("org.junit.jupiter:junit-jupiter:5.11.0")
+    testImplementation("org.mockito:mockito-core:5.23.0")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.11.0")
 }
 
 tasks.named("jar", Jar) {
     archiveBaseName.set("STEMCraft-Citizens-Editor")
+}
+
+
+tasks.named("test", Test) {
+    useJUnitPlatform()
 }

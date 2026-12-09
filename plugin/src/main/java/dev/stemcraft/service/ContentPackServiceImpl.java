@@ -667,7 +667,7 @@ public final class ContentPackServiceImpl extends BaseService implements Content
 
     /** Update one structured configuration value, with the same revision guard as document saves. */
     DocumentSaveResult saveEditorValue(@NotNull String packId, @NotNull String relativePath,
-                                       @NotNull String path, @NotNull Object value,
+                                       @NotNull String path, @org.jetbrains.annotations.Nullable Object value,
                                        String expectedRevision) {
         ContentPackDocument document = findDocument(packId, relativePath);
         if (document == null || !document.file().isFile()) return new DocumentSaveResult(false, "Document not found.", null);

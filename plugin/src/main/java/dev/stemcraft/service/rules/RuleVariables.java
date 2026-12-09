@@ -1,0 +1,153 @@
+package dev.stemcraft.service.rules;
+
+import java.math.BigDecimal;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/** Small typed scratchpad created for each event run, never shared between players or activations. */
+public final class RuleVariables {
+    public static final String SET = "set-variable";
+    public static final String GET = "variable";
+    public static final String TYPE = "variable-type";
+    private final Map<String, Value> values = new HashMap<>();
+
+    public enum Type { NUMBER, TEXT, BOOLEAN, LIST, PLAYER, MOB, LOCATION }
+
+    public record Value(Type type, Object data, String playerLabel) {
+        public double number() {
+            return type == Type.NUMBER ? ((Number) data).doubleValue() : Double.NaN;
+        }
+        public boolean truth() {
+            return type == Type.BOOLEAN && Boolean.TRUE.equals(data);
+        }
+    }
+
+    public static String name(Object raw) {
+        if (raw instanceof String text && text.strip().matches("[a-zA-Z][a-zA-Z0-9_]{0,23}"))
+            return text.strip().toLowerCase(Locale.ROOT);
+        throw new IllegalArgumentException("Use a variable name like score or current_player (up to 24 letters, digits or underscores).");
+    }
+
+    public static Value number(double value) {
+        return Double.isFinite(value) ? new Value(Type.NUMBER, value, null) : null;
+    }
+
+    public static Value text(String value) {
+        return value == null ? null : new Value(Type.TEXT, value, null);
+    }
+
+    public static Value location(RulePositions.Point location) {
+        return location == null ? null : new Value(Type.LOCATION,location,null);
+    }
+
+    public RulePositions.Point location(String name) {
+        Value value = get(name);
+        return value != null && value.type() == Type.LOCATION ? (RulePositions.Point)value.data() : null;
+    }
+
+    public static Value bool(boolean value) {
+        return new Value(Type.BOOLEAN, value, null);
+    }
+
+    public static Value list(List<?> entries) {
+        return new Value(Type.LIST, entries instanceof ConsumableScriptInterpreter.DropList<?> ? entries : List.copyOf(entries), null);
+    }
+
+    public static Value player(Object player, String label) {
+        return player == null ? null : new Value(Type.PLAYER, player, label);
+    }
+
+    public static Value mob(org.bukkit.entity.Entity entity) {
+        return entity == null ? null : new Value(Type.MOB,entity,entity.getName());
+    }
+
+    public Value get(String name) {
+        return values.get(name);
+    }
+
+    public void set(String name, Value value) {
+        if (value == null) values.remove(name);
+        else values.put(name, value);
+    }
+
+    public String type(String name) {
+        Value value = get(name);
+        return value == null ? "unset" : value.type().name().toLowerCase(Locale.ROOT);
+    }
+
+    public double number(String name) {
+        Value value = get(name);
+        return value == null ? Double.NaN : value.number();
+    }
+
+    public boolean truth(String name) {
+        Value value = get(name);
+        return value != null && value.truth();
+    }
+
+    public String textValue(String name) {
+        return display(get(name));
+    }
+
+    public static String display(Value value) {
+        if (value == null) return null;
+        return switch (value.type()) {
+            case NUMBER -> BigDecimal.valueOf(value.number()).stripTrailingZeros().toPlainString();
+            case TEXT, BOOLEAN -> value.data().toString();
+            case LOCATION -> {
+                var point = (RulePositions.Point)value.data();
+                yield "x: "+display(number(point.x()))+", y: "+display(number(point.y()))+", z: "+display(number(point.z()));
+            }
+            case PLAYER, MOB -> value.playerLabel();
+            case LIST -> {
+                int size = ((List<?>)value.data()).size();
+                yield "[" + size + (size == 1 ? " entry]" : " entries]");
+            }
+        };
+    }
+
+    /** Values available in simpler item-use profiles as well as the generic workspace. */
+    public static Map<String,Object> basicOperand(Object raw) {
+        if (raw instanceof String literal && literal.length() <= 512) return Map.of("kind","text","value",literal);
+        if (!(raw instanceof Map<?,?> value)) throw new IllegalArgumentException("Connect a value to this block.");
+        String kind = String.valueOf(value.get("kind"));
+        Object input = value.get("value");
+        return switch (kind) {
+            case "mob-reference" -> Map.of("kind",kind,"value",RuleMobActions.reference(input));
+            case GET, TYPE -> Map.of("kind",kind,"name",name(value.get("name")));
+            case "position" -> Map.of("kind",kind,"value",RulePositions.normalizeItemLocation(input));
+            case "number" -> Map.of("kind",kind,"value",RuleExpressions.basicNumber(input));
+            case "text" -> Map.of("kind","text","value",RuleExpressions.basicTextOperand(input));
+            case "literal", "category" -> {
+                if (!(input instanceof String text) || text.length() > 512)
+                    throw new IllegalArgumentException("Use text up to 512 characters.");
+                yield Map.of("kind","text","value",text);
+            }
+            case "condition" -> {
+                if (!(input instanceof Map<?,?> condition) || !java.util.Set.of("has-respawn-point","variable-truth","boolean","is-player-online","number-compare","text-equals","position-compare").contains(String.valueOf(condition.get("op"))))
+                    throw new IllegalArgumentException("Connect a supported item condition.");
+                String op = String.valueOf(condition.get("op"));
+                if ("position-compare".equals(op)) yield Map.of("kind",kind,"value",RulePositions.normalizeItemComparison(condition));
+                if ("text-equals".equals(op)) yield Map.of("kind",kind,"value",RuleExpressions.basicTextCompare(condition));
+                if ("number-compare".equals(op)) yield Map.of("kind",kind,"value",RuleExpressions.basicNumberCompare(condition));
+                if ("variable-truth".equals(op)) yield Map.of("kind",kind,"value", Map.of("op",op,"name",name(condition.get("name"))));
+                if ("boolean".equals(op) && condition.get("value") instanceof Boolean supplied)
+                    yield Map.of("kind",kind,"value",Map.of("op",op,"value",supplied));
+                if ("has-respawn-point".equals(op)) yield Map.of("kind",kind,"value",Map.of("op",op));
+                if ("is-player-online".equals(op))
+                    yield Map.of("kind",kind,"value",Map.of("op",op,"name",
+                        RuleExpressions.basicOnlineNameOperand(condition.get("name"))));
+                throw new IllegalArgumentException("Connect a Boolean value.");
+            }
+            case "object" -> {
+                if (!(input instanceof Map<?,?> object) || !"player".equals(object.get("kind")))
+                    throw new IllegalArgumentException("Connect the player from this item event here.");
+                yield Map.of("kind",kind,"value",Map.of("kind","player"));
+            }
+            case "list-value" -> Map.of("kind",kind,"value",RuleListValues.basicSource(input));
+            default -> throw new IllegalArgumentException("Use number, text, Boolean, list, player, or variable here.");
+        };
+    }
+}

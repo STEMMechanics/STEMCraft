@@ -164,7 +164,7 @@ final class AttachedMobScripts implements EditorWebModule {
     private void died(EntityDeathEvent event) {
         Definition mob = byEntity(event.getEntity());
         if (mob != null && !AttachedScripts.running())
-            mob.program().run(AttachedScripts.Hat.MOB_DEATH, event.getEntity(), null, event.getEntity().getKiller(), null);
+            mob.program().run(AttachedScripts.Hat.MOB_DEATH, event.getEntity(), null, event.getEntity().getKiller(), null, event.getDrops());
     }
 
     @Override public @NotNull String id() { return "mobs"; }

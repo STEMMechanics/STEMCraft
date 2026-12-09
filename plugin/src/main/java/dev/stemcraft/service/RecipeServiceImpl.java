@@ -92,6 +92,9 @@ public class RecipeServiceImpl extends BaseService implements RecipeService {
             for (ContentPackDocument document : plugin.contentPacks().documents(packId)) {
                 loadRecipes(document.config().getSection("recipes", false), document.packId());
             }
+            for (ContentPackDocument document : plugin.contentPacks().documents(packId)) {
+                loadItemWorkbenchRecipes(document);
+            }
         } catch (RuntimeException exception) {
             unloadContentPack(packId);
             plugin.getLogger().warning("[recipes] Refusing to activate '" + packId + "': "
@@ -105,6 +108,53 @@ public class RecipeServiceImpl extends BaseService implements RecipeService {
     public void unloadContentPack(@NotNull String packId) {
         java.util.Set<NamespacedKey> keys = ownedRecipes.remove(packId);
         if (keys != null) keys.forEach(Bukkit::removeRecipe);
+    }
+
+    private RecipeChoice workbenchIngredientChoice(String id) {
+        if (id.startsWith("minecraft:")) {
+            Material material = Material.matchMaterial(id);
+            if (material != null) return new RecipeChoice.MaterialChoice(material);
+        } else {
+            ItemStack custom = api.items().createCustomItem(id, 1);
+            if (custom != null) return RecipeChoice.exactChoice(custom);
+        }
+        throw new IllegalArgumentException("Unknown crafting ingredient: " + id);
+    }
+
+    private void loadItemWorkbenchRecipes(ContentPackDocument document) {
+        var items = document.config().getSection("custom-items", false);
+        if (items == null) return;
+        loadingOwner = document.packId();
+        try {
+            for (String name : items.getKeys(false)) {
+                var item = items.getSection(name, false);
+                if (item == null) continue;
+                var config = item.getSection(ItemCraftingRecipe.FIELD, false);
+                if (config == null) continue;
+                String id = name.contains(":") ? name : document.namespace() + ":" + name;
+                ItemStack result = api.items().createCustomItem(id, 1);
+                if (result == null) throw new IllegalArgumentException("Recipe result does not exist: " + id);
+                var recipe = ItemCraftingRecipe.parse(Map.of("mode", config.getString("mode", ""),
+                    "amount", config.getInt("amount", 1), "grid", config.getStringList("grid")), result.getMaxStackSize(),
+                    ingredient -> api.items().createCustomItem(ingredient, 1) != null);
+                if (recipe == null) continue;
+                result.setAmount(recipe.amount());
+                NamespacedKey recipeKey = new NamespacedKey(plugin, "item_editor/" +
+                    document.packId() + "/" + id.replace(':', '/'));
+                Recipe crafting;
+                if ("shaped".equals(recipe.mode())) {
+                    var shaped = new ShapedRecipe(recipeKey, result);
+                    shaped.shape(recipe.shape().toArray(String[]::new));
+                    recipe.ingredients().forEach((symbol, ingredient) -> shaped.setIngredient(symbol, workbenchIngredientChoice(ingredient)));
+                    crafting = shaped;
+                } else {
+                    var shapeless = new ShapelessRecipe(recipeKey, result);
+                    recipe.ingredients().values().forEach(ingredient -> shapeless.addIngredient(workbenchIngredientChoice(ingredient)));
+                    crafting = shapeless;
+                }
+                if (!addRecipe(crafting)) throw new IllegalArgumentException("A recipe already uses " + recipeKey);
+            }
+        } finally { loadingOwner = "__root__"; }
     }
 
     private void loadRecipes(ConfigSection recipesSec, String owner) {
@@ -372,19 +422,28 @@ public class RecipeServiceImpl extends BaseService implements RecipeService {
     private ItemStack createRecipeResult(String configured, int amount) {
         if (configured == null || configured.isBlank()) return null;
         String value = configured.trim();
-        String customId = value.regionMatches(true, 0, "custom:", 0, 7) ? value.substring(7) : value;
-        ItemStack custom = api.items().createCustomItem(customId, Math.max(1, amount));
-        if (custom != null) return custom;
-        Material material = Material.matchMaterial(value.toUpperCase(Locale.ROOT));
+        boolean explicitCustom = value.regionMatches(true, 0, "custom:", 0, 7);
+        boolean vanilla = value.regionMatches(true, 0, "minecraft:", 0, 10);
+        if (!vanilla) {
+            String customId = explicitCustom ? value.substring(7) : value;
+            ItemStack custom = api.items().createCustomItem(customId, Math.max(1, amount));
+            if (custom != null || explicitCustom) return custom;
+        }
+        Material material = Material.matchMaterial(vanilla ? value.substring(10) : value);
         return material == null ? null : new ItemStack(material, Math.max(1, amount));
     }
 
     private RecipeChoice ingredientChoice(String configured) {
         if (configured == null || configured.isBlank()) return null;
         String value = configured.trim();
-        ItemStack custom = api.items().createCustomItem(value, 1);
-        if (custom != null) return RecipeChoice.exactChoice(custom);
-        Material material = Material.matchMaterial(value.toUpperCase(Locale.ROOT));
+        boolean explicitCustom = value.regionMatches(true, 0, "custom:", 0, 7);
+        boolean vanilla = value.regionMatches(true, 0, "minecraft:", 0, 10);
+        if (!vanilla) {
+            ItemStack custom = api.items().createCustomItem(explicitCustom ? value.substring(7) : value, 1);
+            if (custom != null) return RecipeChoice.exactChoice(custom);
+            if (explicitCustom) return null;
+        }
+        Material material = Material.matchMaterial(vanilla ? value.substring(10) : value);
         return material == null ? null : new RecipeChoice.MaterialChoice(material);
     }
 
@@ -477,7 +536,7 @@ public class RecipeServiceImpl extends BaseService implements RecipeService {
 
     private boolean addRecipe(org.bukkit.inventory.Recipe recipe) {
         boolean added = Bukkit.addRecipe(recipe);
-        if (recipe instanceof org.bukkit.Keyed keyed) {
+        if (added && recipe instanceof org.bukkit.Keyed keyed) {
             ownedRecipes.computeIfAbsent(loadingOwner, ignored -> new java.util.HashSet<>()).add(keyed.getKey());
         }
         return added;

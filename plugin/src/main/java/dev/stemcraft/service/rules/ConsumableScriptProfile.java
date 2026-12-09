@@ -19,8 +19,6 @@ import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
-import org.bukkit.entity.EntityType;
-import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.entity.LivingEntity;
@@ -67,12 +65,10 @@ final class ConsumableScriptProfile implements ConsumableScripts {
     private Activation activation;
     private record FlowerBudget(int window,int count) { }
     private final Map<UUID,FlowerBudget> flowers = new HashMap<>();
-    private final Map<UUID,FlowerBudget> mobSpawns = new HashMap<>();
     private final Map<UUID,Integer> nextWalk = new HashMap<>();
     private boolean returningDamage;
     private final Map<Player, Double> pendingHeals = new HashMap<>();
-    private final ConsumableScriptInterpreter<Player> interpreter = new ConsumableScriptInterpreter<>(
-        new ConsumableScriptInterpreter.Host<>() {
+    private final ConsumableScriptInterpreter.Host<Player> playerHost = new ConsumableScriptInterpreter.Host<>() {
             public void bindEnd(Player owner, int seconds, List<RuleBlock> children) {
                 var current = activation;
                 if (current == null || !current.owner().equals(owner.getUniqueId()) || seconds < 1
@@ -113,6 +109,7 @@ final class ConsumableScriptProfile implements ConsumableScripts {
                 active.add(new MiningRule(Bukkit.getCurrentTick() + seconds * 20, block, tool, children));
             }
             public Iterable<Player> nearby(Player owner, int radius) {
+                if (!usable(owner)) return List.of();
                 Location centre = owner.getLocation();
                 return centre.getNearbyPlayers(radius).stream()
                     .filter(other -> !owner.equals(other) && usable(other)
@@ -123,7 +120,9 @@ final class ConsumableScriptProfile implements ConsumableScripts {
                 Map<?,?> pos = (Map<?,?>)query.get("position");
                 Player player = "player".equals(pos.get("kind")) ? target : owner;
                 if (!usable(player)) return List.of();
-                Location centre = "coordinates".equals(pos.get("kind")) ? new Location(owner.getWorld(),
+                var world = pos.get("world") instanceof UUID id ? Bukkit.getWorld(id) : owner.getWorld();
+                if (world == null) return List.of();
+                Location centre = "coordinates".equals(pos.get("kind")) ? new Location(world,
                     ((Number)pos.get("x")).doubleValue(), ((Number)pos.get("y")).doubleValue(),
                     ((Number)pos.get("z")).doubleValue()) : player.getLocation();
                 int radius = ((Number)query.get("radius")).intValue();
@@ -132,7 +131,10 @@ final class ConsumableScriptProfile implements ConsumableScripts {
                     && (!exclude || !owner.equals(other)) && other.getLocation().distanceSquared(centre) <= radius * radius)
                     .limit(24).toList();
             }
-            public String playerName(Player player) { return player.getName(); }
+            public String playerName(Player player) { return player == null ? null : player.getName(); }
+            public Iterable<Player> onlinePlayers() { return List.copyOf(Bukkit.getOnlinePlayers()); }
+            public boolean canMessagePlayer(Player player) { return player != null && player.isOnline(); }
+            public void warning(String message) { Bukkit.getLogger().warning(message); }
             public int itemCount(Player player, String material) { return inventoryItemCount(player, material); }
             public String heldItem(Player player, String hand) {
                 if (!usable(player)) return "minecraft:air";
@@ -158,7 +160,7 @@ final class ConsumableScriptProfile implements ConsumableScripts {
             }
             public double worldTime(Player player) { return usable(player) ? player.getWorld().getTime() : Double.NaN; }
             public RulePositions.Point position(Player player) { return usable(player) ? point(player.getLocation()) : null; }
-            public void spawnMob(Player player,String mob,RulePositions.Point point) { spawnAt(player,mob,point); }
+            public org.bukkit.entity.LivingEntity spawnMobResult(Player player,String mob,RulePositions.Point point) { return RuleMobSpawns.spawn(player,mob,point); }
             public void giveEffect(Player player,String effect,int level,int seconds) {
                 if (!usable(player)) return;
                 var type = switch (effect) {
@@ -188,7 +190,41 @@ final class ConsumableScriptProfile implements ConsumableScripts {
                 if (hurt(player)) pendingHeals.merge(player,hearts,Math::max);
             }
             public void message(Player player, String message) { if (usable(player)) player.sendMessage(Component.text(message)); }
-        });
+        };
+    private final ConsumableScriptInterpreter<Player> interpreter = new ConsumableScriptInterpreter<>(playerHost);
+
+    void runShared(Player actor, List<RuleBlock> program, Map<String,Object> inputs,
+                   ConsumableScriptInterpreter.Extension<Player> extensions) {
+        if (actor != null && !usable(actor)) return;
+        var damage = inputs.get("damage") instanceof org.bukkit.event.entity.EntityDamageEvent hit
+            ? new ConsumableScriptInterpreter.Damage(
+                inputs.get("damager") instanceof Player ? "player" : inputs.containsKey("damager") ? "mob" : "",
+                inputs.get("damager") instanceof org.bukkit.entity.Entity entity ? entity.getName() : null,
+                hit.getFinalDamage()/2, () -> hit.setCancelled(true), amount -> {},
+                hit.getCause().name().toLowerCase(Locale.ROOT)) : null;
+        Map<String,List<ConsumableScriptInterpreter.Entry<Player>>> lists = Map.of();
+        if (inputs.get("items") instanceof List<?> raw) {
+            @SuppressWarnings("unchecked") var items = (List<org.bukkit.inventory.ItemStack>)raw;
+            lists = Map.of("items",stackDrops(items));
+        }
+        new ConsumableScriptInterpreter<>(playerHost, extensions).runEvent(program,actor,
+            new ConsumableScriptInterpreter.EventValues<>(lists,null,null,damage,new RuleVariables(),inputs));
+    }
+
+    static <P> ConsumableScriptInterpreter.DropList<P> stackDrops(List<org.bukkit.inventory.ItemStack> items) {
+        var drops = new ConsumableScriptInterpreter.DropList<P>(items::clear);
+        for (var stack : List.copyOf(items)) {
+            drops.add(new ConsumableScriptInterpreter.Entry<>(null,stack.getType().getKey().asString(),stack::getAmount,
+                factor -> stack.setAmount(Math.min(stack.getMaxStackSize(),stack.getAmount()*factor)),null,null,
+                amount -> {
+                    boolean pending = items.stream().anyMatch(item -> item == stack);
+                    if (!pending) return;
+                    if (amount == 0) items.removeIf(item -> item == stack);
+                    else stack.setAmount(Math.min(stack.getMaxStackSize(),amount));
+                }));
+        }
+        return drops;
+    }
 
     ConsumableScriptProfile(STEMCraftAPI api) { this.api = api; }
 
@@ -245,7 +281,6 @@ final class ConsumableScriptProfile implements ConsumableScripts {
         eventRules.clear();
         nextWalk.clear();
         flowers.clear();
-        mobSpawns.clear();
         miningRules.clear();
         endRules.clear();
         activation = null;
@@ -334,7 +369,7 @@ final class ConsumableScriptProfile implements ConsumableScripts {
         return factor[0];
     }
 
-    private static RulePositions.Point point(Location loc) { return new RulePositions.Point(loc.getX(),loc.getY(),loc.getZ()); }
+    private static RulePositions.Point point(Location loc) { return RulePositions.Point.of(loc); }
 
     private void onWalk(PlayerMoveEvent event) {
         Player player=event.getPlayer();
@@ -347,27 +382,8 @@ final class ConsumableScriptProfile implements ConsumableScripts {
         runEvent(player,"on-walk",new ConsumableScriptInterpreter.EventValues<>(Map.of(),point(event.getFrom()),point(event.getTo()),null));
     }
 
-    private void spawnAt(Player player,String mob,RulePositions.Point point) {
-        if (!usable(player)) return;
-        var world = player.getWorld();
-        var at = new Location(world,point.x(),point.y(),point.z());
-        if (at.getBlockY() < world.getMinHeight() || at.getBlockY() >= world.getMaxHeight()-1
-            || at.distanceSquared(player.getLocation()) > 256 || !world.isChunkLoaded(at.getBlockX() >> 4,at.getBlockZ() >> 4)
-            || !at.getBlock().isPassable()) return;
-        EntityType type = EntityType.valueOf(mob.toUpperCase(Locale.ROOT));
-        int tick=Bukkit.getCurrentTick();
-        var budget=mobSpawns.get(player.getUniqueId());
-        int count=budget == null || tick-budget.window() >= 600 ? 0 : budget.count();
-        if (count >= 12) return;
-        mobSpawns.put(player.getUniqueId(),new FlowerBudget(count == 0 ? tick : budget.window(),count+1));
-        String tag="stemcraft_script_"+player.getUniqueId();
-        if (world.getNearbyEntities(player.getLocation(),16,16,16,e -> e.getScoreboardTags().contains(tag)).size() >= 12)
-            return;
-        world.spawnEntity(at,type,CreatureSpawnEvent.SpawnReason.CUSTOM).addScoreboardTag(tag);
-    }
-
     private void plantAt(Player player,String flower,RulePositions.Point point) {
-        if (!usable(player)) return;
+        if (!usable(player) || !point.belongsTo(player.getWorld())) return;
         Location loc = new Location(player.getWorld(),point.x(),point.y(),point.z());
         var world=player.getWorld();
         if (loc.getBlockY() <= world.getMinHeight() || loc.getBlockY() >= world.getMaxHeight()
@@ -399,7 +415,7 @@ final class ConsumableScriptProfile implements ConsumableScripts {
             : net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText().serialize(customName);
         var values=new ConsumableScriptInterpreter.Damage(raw instanceof Player ? "player" : "mob",name,
             event.getFinalDamage()/2.0, () -> event.setCancelled(true), hearts -> amount[0] = Math.max(amount[0],Math.min(hearts,512)));
-        runEvent(wearer,"on-damage",new ConsumableScriptInterpreter.EventValues<>(Map.of(),null,null,values));
+        runEvent(wearer,"on-damage",new ConsumableScriptInterpreter.EventValues<>(Map.of(),null,null,values,new RuleVariables(),Map.of("damager-location",source.getLocation(),"damager",source)));
         if (amount[0] > 0) api.tasks().runLater(1L,() -> {
             if (!usable(wearer) || !source.isValid() || source.isDead() || source.getWorld()!=wearer.getWorld()
                 || source.getLocation().distanceSquared(wearer.getLocation())>128*128) return;
@@ -411,7 +427,7 @@ final class ConsumableScriptProfile implements ConsumableScripts {
     private void onExplosion(Location centre, List<Block> blocks) {
         if (eventRules.isEmpty() || blocks.isEmpty()) return;
         var snapshots = blocks.stream().limit(24)
-            .map(block -> ConsumableScriptInterpreter.Entry.<Player>block(block.getType().name())).toList();
+            .map(block -> ConsumableScriptInterpreter.Entry.<Player>block(block.getType().name(),point(block.getLocation()))).toList();
         for (Player player : centre.getNearbyPlayers(16)) {
             if (usable(player) && player.getLocation().distanceSquared(centre) <= 256)
                 runEvent(player,"on-explosion",Map.of("blocks",snapshots));
@@ -428,33 +444,64 @@ final class ConsumableScriptProfile implements ConsumableScripts {
 
     @Override
     public void blockBrokenWithoutDrops(@NotNull Player player, @NotNull Material block, @NotNull Material tool) {
-        if (tracksBlockBreak(player)) runBreakRules(player,block,tool,List.of(),ignored -> {});
+        blockBrokenWithoutDrops(player,block,tool,null,null);
+    }
+
+    @Override
+    public void blockBrokenWithoutDrops(@NotNull Player player, @NotNull Material block, @NotNull Material tool,
+                                        Location location, ItemStack toolStack) {
+        if (tracksBlockBreak(player)) runBreakRules(player,block,tool,List.of(),ignored -> {}, location, toolStack);
     }
 
     @Override
     public int blockDrops(@NotNull BlockDropItemEvent event, @NotNull Material tool) {
+        return blockDrops(event,tool,null);
+    }
+
+    @Override
+    public int blockDrops(@NotNull BlockDropItemEvent event,@NotNull Material tool,ItemStack toolStack) {
         Player player = event.getPlayer();
         Material block = event.getBlockState().getType();
         int[] bulk = {blockDropMultiplier(player,block,tool)};
         if (!tracksBlockBreak(player)) return bulk[0];
-        var items = event.getItems().stream().limit(24).map(item -> new ConsumableScriptInterpreter.Entry<Player>(
-            null,item.getItemStack().getType().name(), () -> item.getItemStack().getAmount(), factor -> {
-                var stack = item.getItemStack().clone();
-                stack.setAmount(Math.min(stack.getMaxStackSize(),stack.getAmount() * factor));
-                item.setItemStack(stack);
-            })).toList();
-        runBreakRules(player,block,tool,items,n -> bulk[0] = Math.max(bulk[0],n));
-        return bulk[0];
+        boolean[] suppressed = {false};
+        var items = new ConsumableScriptInterpreter.DropList<Player>(() -> {
+            event.getItems().clear();
+            suppressed[0] = true;
+        });
+        for (var item : event.getItems()) {
+            java.util.function.IntConsumer setter = amount -> {
+                if (!event.getItems().contains(item)) return;
+                if (amount == 0) {
+                    event.getItems().remove(item);
+                    items.removeIf(entry -> entry.setAmount() != null && entry.quantity() == 0);
+                } else {
+                    var stack = item.getItemStack().clone();
+                    stack.setAmount(Math.min(stack.getMaxStackSize(),amount));
+                    item.setItemStack(stack);
+                }
+            };
+            items.add(new ConsumableScriptInterpreter.Entry<>(null,item.getItemStack().getType().name(),
+                () -> event.getItems().contains(item) ? item.getItemStack().getAmount() : 0,
+                factor -> setter.accept(item.getItemStack().getAmount() * factor),point(item.getLocation()),null,setter));
+        }
+        runBreakRules(player,block,tool,items,n -> bulk[0] = Math.max(bulk[0],n),event.getBlockState().getLocation(),toolStack);
+        return suppressed[0] ? 0 : bulk[0];
     }
 
     private void runBreakRules(Player player, Material block, Material tool, List<ConsumableScriptInterpreter.Entry<Player>> items,
-                               java.util.function.IntConsumer bulk) {
-        var values = Map.of("blocks",List.of(ConsumableScriptInterpreter.Entry.<Player>block(block.name())),"items",items);
+                               java.util.function.IntConsumer bulk, Location location, ItemStack toolStack) {
+        var inputs = new java.util.LinkedHashMap<String,Object>();
+        if (location != null) inputs.put("block-location",location);
+        Location holder = !tool.isAir() ? player.getLocation() : null;
+        if (holder != null) inputs.put("tool-location",holder);
+        if (toolStack != null) inputs.put("tool-stack",toolStack);
+        var values = Map.of("blocks",List.of(ConsumableScriptInterpreter.Entry.<Player>block(block.name(),RulePositions.Point.of(location))),"items",items);
         int now = Bukkit.getCurrentTick();
         for (EventRule rule : List.copyOf(eventRules.getOrDefault(player.getUniqueId(),List.of()))) {
             if (rule.expires() - now > 0 && rule.event().equals("on-item-drops")
                 && ConsumableScriptBlocks.matches(rule.block(),block.name()) && ConsumableScriptBlocks.matches(rule.tool(),tool.name()))
-                interpreter.runEvent(rule.blocks(),player,values,block.name(),tool.name(),bulk);
+                interpreter.runEvent(rule.blocks(),player,values,block.name(),tool.name(),bulk,Map.copyOf(inputs));
         }
         flushHealing();
     }
@@ -473,9 +520,8 @@ final class ConsumableScriptProfile implements ConsumableScripts {
     }
 
     private void tickTimedRules() {
-        if (timers.isEmpty() && miningRules.isEmpty() && eventRules.isEmpty() && endRules.isEmpty() && mobSpawns.isEmpty()) return;
+        if (timers.isEmpty() && miningRules.isEmpty() && eventRules.isEmpty() && endRules.isEmpty()) return;
         int now = Bukkit.getCurrentTick();
-        if (now % 20 == 0) mobSpawns.values().removeIf(budget -> now-budget.window() >= 600);
         eventRules.values().forEach(list -> list.removeIf(rule -> rule.expires() - now <= 0));
         eventRules.values().removeIf(List::isEmpty);
         miningRules.values().forEach(list -> list.removeIf(rule -> rule.expires() - now <= 0));

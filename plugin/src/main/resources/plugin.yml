@@ -27,3 +27,9 @@ permissions:
   stemcraft.mob.spawn:
     description: Spawn a saved custom STEMCraft mob in Minecraft.
     default: op
+  stemcraft.scopescripts.edit:
+    description: View enabled world and server ScriptBlocks programs.
+    default: op
+  stemcraft.scopescripts.publish:
+    description: Create, change and remove pack-backed world and server ScriptBlocks programs.
+    default: op
