@@ -24,8 +24,8 @@ const path = require('node:path');
           fields:[{id:'material',kind:'action-message',label:'',initial:'white_wool'},{id:'position',kind:'position',label:'at'}]},
         {id:'unset-variable',label:'unset',category:'variable',contexts:['WORN'],children:'',
           fields:[{id:'variable-name',kind:'variable-name'}]},
-        {id:'give-effect',label:'give',category:'target',contexts:['WORN'],children:'',fields:[
-          {id:'effect',kind:'action-message',label:'status effect',initial:'speed'},
+        {id:'give-effect',label:'give effect',category:'target',contexts:['WORN'],children:'',fields:[
+          {id:'effect',kind:'action-message',label:'',initial:'speed'},
           {id:'level',kind:'number',label:'level',min:1,max:3,initial:1},
           {id:'duration',kind:'number',label:'for',min:1,max:30,initial:10,suffix:'sec'}]},
         {id:'if-expression',label:'if',category:'control',contexts:['WORN'],children:'WORN',
@@ -39,6 +39,7 @@ const path = require('node:path');
       window.openVariableFixture = (value,draft=null) => {
         document.querySelector('main').innerHTML=editor.render({attributes:{
         '$root-type':'attached-events','$root-context':'ATTACHED_ROOT','$catalogue':JSON.stringify(catalogue),
+        '$effect-choices':JSON.stringify(['speed','wither','nausea','poison','minecraft_test:extra_effect']),
         '$reporters':JSON.stringify([{id:'entry-material',label:'material of',kind:'text',category:'items'}])
         }}, value,' name="rule"','');
         editor.bind(document.querySelector('[data-rule-list]'),draft);
@@ -157,7 +158,7 @@ const path = require('node:path');
       const dropdown=effect.getInputTargetBlock('ACTION_effect');
       if (!(dropdown.getField('EFFECT') instanceof Blockly.FieldDropdown)) throw new Error('Missing effect dropdown');
       if (effect.getInputTargetBlock('EFFECT_level').getFieldValue('NUMBER') !== 2) throw new Error('Missing numeric shadow');
-      return {effectChoices:dropdown.getField('EFFECT').getOptions(false).map(([,value])=>value),setBlockLabel:setBlock.inputList.map(input=>input.fieldRow.map(field=>field.getText()).join(' ')).join(' ').trim(),
+      return {effectLabel:effect.getInput('HEADER').fieldRow.map(field=>field.getText()).join(' '),effectChoices:dropdown.getField('EFFECT').getOptions(false).map(([,value])=>value),setBlockLabel:setBlock.inputList.map(input=>input.fieldRow.map(field=>field.getText()).join(' ')).join(' ').trim(),
         setBlockSockets:setBlock.inputList.map(input=>input.name),
         direct:material.getInputTargetBlock('OBJECT').type.endsWith('_coordinates'),
         hasLocation:material.getInput('OBJECT').connection.getCheck().includes('StemcraftPosition'),
@@ -177,7 +178,9 @@ const path = require('node:path');
     assert.equal(newBlockRoundTrip.raw[2].children[0].type,'place-workshop-block');
     assert.equal(newBlockRoundTrip.raw[2].children[0].material,'white_wool');
     assert.deepEqual(newBlockRoundTrip.raw[2].children[1].message.value,{property:'player-name',kind:'owner'});
-    assert.ok(newBlockRoundTrip.effectChoices.includes('wither'));
+    assert.equal(newBlockRoundTrip.effectLabel,'give effect');
+    for (const effect of ['wither','nausea','poison','minecraft_test:extra_effect'])
+      assert.ok(newBlockRoundTrip.effectChoices.includes(effect));
     assert.deepEqual(newBlockRoundTrip.raw[2].children[2].duration,{reporter:'arithmetic',operator:'add',left:2,right:3});
     assert.deepEqual(newBlockRoundTrip.raw[2].children[3].test,{op:'has-effect',player:'owner',effect:'wither'});
     assert.deepEqual(newBlockRoundTrip.raw[2].children[3].children[0].effect,{

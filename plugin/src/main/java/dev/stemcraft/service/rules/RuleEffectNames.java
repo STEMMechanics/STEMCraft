@@ -1,15 +1,15 @@
 package dev.stemcraft.service.rules;
 
+import org.bukkit.Bukkit;
 import org.bukkit.NamespacedKey;
+import org.bukkit.Registry;
+import org.bukkit.potion.PotionEffectType;
 
 import java.util.Locale;
-import java.util.Set;
+import java.util.List;
 
 /** Stored effect names and computed text share the same Minecraft name checks. */
 public final class RuleEffectNames {
-    private static final Set<String> SHARED = Set.of("speed","jump_boost","night_vision",
-        "slow_falling","water_breathing","fire_resistance","wither","weakness","slowness");
-
     private RuleEffectNames() {}
 
     public static Object source(Object raw, boolean ordinaryItem) {
@@ -42,14 +42,24 @@ public final class RuleEffectNames {
         return NamespacedKey.fromString(text.strip().toLowerCase(Locale.ROOT).replace(' ','_'));
     }
 
-    static org.bukkit.potion.PotionEffectType sharedType(String effect) {
-        String name = sharedName(effect);
-        return name == null ? null : org.bukkit.Registry.MOB_EFFECT.get(NamespacedKey.minecraft(name));
+    static PotionEffectType sharedType(String effect) {
+        var key = itemKey(effect);
+        return key == null ? null : Registry.MOB_EFFECT.get(key);
+    }
+
+    /** The running server, not a fixed editor allowlist, defines the effect choices. */
+    static List<String> choices() {
+        if (Bukkit.getServer() == null) return List.of();
+        return Registry.MOB_EFFECT.stream().map(PotionEffectType::getKey)
+            .map(RuleEffectNames::displayId).sorted().toList();
+    }
+
+    private static String displayId(NamespacedKey key) {
+        return NamespacedKey.MINECRAFT.equals(key.getNamespace()) ? key.getKey() : key.toString();
     }
 
     static String sharedName(String text) {
         var key = itemKey(text);
-        return key != null && NamespacedKey.MINECRAFT.equals(key.getNamespace()) && SHARED.contains(key.getKey())
-            ? key.getKey() : null;
+        return key == null ? null : displayId(key);
     }
 }

@@ -10,7 +10,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RuleEffectNamesTest {
-    @Test void sharedEffectUsesExistingAllowlistForLiteralAndComputedNames() {
+    @Test void sharedEffectsAcceptLiteralAndComputedRegistryKeys() {
         var effects = new ArrayList<String>();
         var engine = new ConsumableScriptInterpreter<>(new ConsumableScriptInterpreter.Host<String>() {
             public boolean hurt(String target) { return false; }
@@ -30,10 +30,21 @@ class RuleEffectNamesTest {
                     "list",Map.of("kind","split-text","text","wither","separator","|")),
                 "level",Map.of("reporter","arithmetic","operator","add","left",1,"right",1),
                 "duration",Map.of("reporter","arithmetic","operator","multiply","left",2,"right",3)),
-            effect(join("minecraft:", "instant_health")),effect(join("wrong:", "speed"))));
+            effect("Poison"),effect(join("minecraft:", "instant_health")),effect(join("example:", "custom"))));
         engine.run(ConsumableScriptBlocks.validate(rules),"player","player",false,n -> fail());
-        assertEquals(List.of("water_breathing:1:10","night_vision:1:10","wither:2:6"),effects);
-        assertThrows(IllegalArgumentException.class,() -> ConsumableScriptBlocks.validate(start(List.of(effect("instant health")))));
+        assertEquals(List.of("water_breathing:1:10","night_vision:1:10","wither:2:6","poison:1:10","instant_health:1:10","example:custom:1:10"),effects);
+        assertThrows(IllegalArgumentException.class,() -> ConsumableScriptBlocks.validate(start(List.of(effect("not?an?effect")))));
+    }
+
+    @Test void serverRegistrySuppliesChoicesAndRejectsUnknownEffects() {
+        org.mockbukkit.mockbukkit.MockBukkit.mock();
+        try {
+            assertTrue(RuleEffectNames.choices().containsAll(List.of("speed","poison","instant_health","nausea")));
+            assertEquals(org.bukkit.potion.PotionEffectType.POISON,RuleEffectNames.sharedType("Minecraft:Poison"));
+            assertNull(RuleEffectNames.sharedType("example:unknown_effect"));
+        } finally {
+            org.mockbukkit.mockbukkit.MockBukkit.unmock();
+        }
     }
 
     @Test void splitUsesLiteralSeparatorsAndBoundsTheList() {

@@ -76,7 +76,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
 
     function render(field, value, common, disabled) {
         const program = Array.isArray(value) ? JSON.stringify(value) : value;
-        const options = Object.fromEntries(['catalogue','tool-choices','block-choices','max-blocks','max-depth','root-type','root-context','root-default','reporters','instructions','item-use-editor','extension-only','workspace-context','workspace-notes','workspace-layout']
+        const options = Object.fromEntries(['catalogue','effect-choices','tool-choices','block-choices','max-blocks','max-depth','root-type','root-context','root-default','reporters','instructions','item-use-editor','extension-only','workspace-context','workspace-notes','workspace-layout']
             .map(key => [key,field.attributes?.['$'+key] || '']));
         return '<div class="webview-field wide stemcraft-rules" data-rule-list data-rule-options="' +
             esc(JSON.stringify(options)) + '"' + (disabled ? ' data-read-only' : '') + '>' +
@@ -1015,23 +1015,24 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             }
             const effectAction = id => id === 'effect' || id === 'give-effect';
             const effectNumbers = new Set(['level','duration','duration-ticks','amplifier']);
-            const sharedEffects = ['speed','jump_boost','night_vision','slow_falling','water_breathing','fire_resistance',
+            const baseEffects = ['speed','jump_boost','night_vision','slow_falling','water_breathing','fire_resistance',
                 'wither','weakness','slowness'];
-            const ordinaryEffects = [...sharedEffects,'absorption','bad_omen','blindness','conduit_power','darkness',
+            const fallbackEffects = [...baseEffects,'absorption','bad_omen','blindness','conduit_power','darkness',
                 'dolphins_grace','glowing','haste','health_boost','hero_of_the_village','hunger','infested',
                 'instant_damage','instant_health','invisibility','levitation','luck','mining_fatigue','nausea','oozing',
                 'poison','raid_omen','regeneration','resistance','saturation','strength','trial_omen','unluck','weaving','wind_charged'];
             const effectId = value => typeof value === 'string'
                 ? value.trim().toLowerCase().replace(/^minecraft:/,'').replaceAll(' ','_') : '';
-            const knownEffects = ordinary => ordinary ? ordinaryEffects : sharedEffects;
-            const makeEffectDropdown = (id,ordinary) => make(id,function() {
-                const options = knownEffects(ordinary).map(effect=>[effect.replaceAll('_',' '),effect]);
+            const serverEffects = JSON.parse(opts['effect-choices'] || '[]');
+            const knownEffects = [...new Set(serverEffects.length ? serverEffects : fallbackEffects)].sort();
+            const makeEffectDropdown = id => make(id,function() {
+                const options = knownEffects.map(effect=>[effect.replaceAll('_',' '),effect]);
                 this.appendDummyInput().appendField(new B.FieldDropdown(options),'EFFECT');
                 this.setOutput(true,'StemcraftText');
                 this.setStyle(styleName('target'));
             });
-            makeEffectDropdown('shared-effect-choice',false);
-            makeEffectDropdown('status-effect-choice',true);
+            makeEffectDropdown('shared-effect-choice');
+            makeEffectDropdown('status-effect-choice');
             registered.forEach(spec => make(spec.id,function() {
                 this.setStyle(styleName(spec.category));
 
@@ -1086,7 +1087,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     if (Object.hasOwn(actionTypes,f.kind)) {
                         const socket = this.appendValueInput('ACTION_'+f.id).setCheck(actionTypes[f.kind]);
                         if (spec.id === 'place-workshop-block' && f.id === 'material') socket.appendField('to');
-                        else if (!(f.kind === 'action-npc' && spec.label === 'Make')) socket.appendField(f.label);
+                        else if (f.label && !(f.kind === 'action-npc' && spec.label === 'Make')) socket.appendField(f.label);
                         continue;
                     }
                     if (['mob-reference','mob-equipment','mob-text'].includes(f.kind)) continue;
@@ -1171,9 +1172,12 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     this.appendValueInput('ENTITY').setCheck('StemcraftEntity').appendField('hearts of damage to');
                 if (['effect','give-effect'].includes(spec.id)) {
                     const firstNumber = spec.fields.find(f=>effectNumbers.has(f.id));
-                    if (firstNumber) this.moveInputBefore('ACTION_effect','EFFECT_'+firstNumber.id);
-                    this.setTooltip(spec.id==='effect' ? 'Give the player a Minecraft status effect, such as speed.'
-                        : 'Give the current player a supported status effect, such as speed or water breathing. Inside a player loop, give it to each player.');
+                    if (this.getInput('PLAYER')) {
+                        this.moveInputBefore('ACTION_effect','PLAYER');
+                        this.getInput('PLAYER').appendField('to');
+                    } else if (firstNumber) this.moveInputBefore('ACTION_effect','EFFECT_'+firstNumber.id);
+                    this.setTooltip(spec.id==='effect' ? 'Give the player an effect. Pick one or connect a Text block. Instant effects only work when the item is used.'
+                        : 'Give the current player an effect. Pick one or connect a Text block. Instant effects do not run from passive equipment. Inside a player loop, give it to each player.');
                 }
                 if (isSpawn(spec.id)) this.setTooltip(
                     'Spawn a mob in a loaded location within 16 blocks of the event. Drag the chip to use this block’s mob in the same event.');
@@ -1733,9 +1737,9 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             }
             const fromEffectText = (value,ordinary=itemUseEditor) => {
                 const key=effectId(value);
-                return knownEffects(ordinary).includes(key)
+                return knownEffects.includes(key)
                     ? {shadow:{type:name(ordinary ? 'status-effect-choice' : 'shared-effect-choice'),fields:{EFFECT:key}}}
-                    : fromText(value);
+                    : typeof value === 'string' ? shadowLiteral(value,'text') : fromText(value);
             };
             const toolBlock = (id,fields,inputs) => {
                 const effectDefaults = effectAction(id) ? Object.fromEntries((byId.get(id)?.fields || [])

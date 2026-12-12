@@ -77,7 +77,7 @@ final class ConsumableScriptBlocks {
             List.of(num("times","Times",1,12,6))),
         new Block("spawn-mob", "spawn", "world", PEOPLE, null, List.of(
             new Field("mob","Mob",1,40,"chicken"),new Field("position","Position",0,0,Map.of("kind","owner")))),
-        new Block("give-effect", "give", "target", PEOPLE, null, List.of(
+        new Block("give-effect", "give effect", "target", PEOPLE, null, List.of(
             new Field("effect","Effect",1,40,"speed"),num("level","Level",1,3,1),
             num("duration","Duration",1,30,10))),
         new Block("set-player-air", "set remaining air of", "target", PEOPLE, null, List.of(
@@ -171,7 +171,7 @@ final class ConsumableScriptBlocks {
             "event-values", consumableEventValues(block.id()),
             "inherits-context", inheritsContext(block), "context-warning", contextWarning(block),
             "nested-warning", playerLoop(block.id()) ? NEARBY_NESTING : "",
-            "fields", block.fields().stream().map(f -> Map.of("id", f.id(), "label", switch (f.id()) { case "effect" -> "status effect"; case "level" -> "level"; case "duration" -> "for"; case "name" -> switch (block.id()) {
+            "fields", block.fields().stream().map(f -> Map.of("id", f.id(), "label", switch (f.id()) { case "level" -> "level"; case "duration" -> "for"; case "name" -> switch (block.id()) {
                     case "add-player-to-list" -> "to list";
                     case "remove-player-from-list" -> "from list";
                     default -> "";

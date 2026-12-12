@@ -217,7 +217,7 @@ public final class AttachedScripts {
             if (entity == null || entity.isDead()) return;
             var type = RuleEffectNames.sharedType(effect);
             // Periodic equipment refreshes leases only. Do not replace a longer or stronger external effect.
-            if (type == null) return;
+            if (type == null || equipped && type.isInstant()) return;
             int ticks = equipped ? Math.min(25, seconds * 20) : seconds * 20;
             PotionEffect current = entity.getPotionEffect(type);
             if (!equipped || current == null ||

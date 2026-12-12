@@ -16,6 +16,8 @@ final class RuleWorkspace {
                               Map<String, Object> options) {
         Map<String, String> attrs = new LinkedHashMap<>();
         attrs.put("$catalogue", JSON.toJson(catalogue));
+        if (catalogue.stream().anyMatch(block -> "effect".equals(block.get("id")) || "give-effect".equals(block.get("id"))))
+            attrs.put("$effect-choices", JSON.toJson(RuleEffectNames.choices()));
         options.forEach((key,value) -> attrs.put("$" + key, value instanceof String text ? text : JSON.toJson(value)));
         return new WebViewField("rule-list", name, "ScriptBlocks", JSON.toJson(program),
             "", false, null, List.of(), attrs, true);

@@ -138,7 +138,7 @@ public final class ItemUseScriptEditor {
             block("pull-player","pull the event player","target",ANY,List.of(
                 Map.of("id","position","kind","position"),Map.of("id","speed","kind","number-value","initial",1)),false),
             block("teleport", "teleport", "action", List.of(USE), List.of(eventPlayer(), Map.of("id","position","kind","position")), false),
-            block("effect", "give", "target", ANY, List.of(eventPlayer(), Map.of("id","effect","label","status effect","kind","action-message","initial","minecraft:speed"),
+            block("effect", "give effect", "target", ANY, List.of(eventPlayer(), Map.of("id","effect","label","","kind","action-message","initial","minecraft:speed"),
                 number("duration-ticks", "for", 1, 1200, 30, "ticks"), number("amplifier", "amplifier", 0, 4, 0, "")), false)
         ));
         return RuleWorkspace.field(FIELD, visual, catalogue, Map.of("root-type", ROOT, "root-context", CONTEXT,
