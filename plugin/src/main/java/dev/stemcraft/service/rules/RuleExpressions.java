@@ -100,7 +100,9 @@ public final class RuleExpressions {
                 return RuleTextOperations.normalize(query,id,false,
                     value -> basicTextOperand(value,depth+1),value -> basicNumber(value,depth+1));
             Object property = query.get("property"), kind = query.get("kind");
-            if ("custom-mob-id".equals(property)) return Map.of("property",property,"kind",RuleMobActions.reference(kind));
+            if (("custom-mob-id".equals(property) || "mob-tag".equals(property))) return Map.of("property",property,"kind",RuleMobActions.reference(kind));
+            if (("material-of".equals(property) || "material".equals(property) || "name".equals(property)) &&
+                ("block".equals(kind) || "tool".equals(kind))) return Map.of("property",property,"kind",kind);
             if (("world".equals(property) || "world-of-event-player".equals(property))
                 && java.util.Set.of("name","dimension","weather","biome").contains(String.valueOf(kind)))
                 return Map.of("property",property,"kind",kind);
@@ -165,11 +167,20 @@ public final class RuleExpressions {
             return RuleTextOperations.normalize(query,id,false,v -> textOperand(v,values,depth+1),v -> numberOperand(v,values,depth+1));
         if (raw instanceof Map<?,?> query) {
             Object property = query.get("property"), kind = query.get("kind");
-            if ("custom-mob-id".equals(property)) return Map.of("property",property,"kind",RuleMobActions.reference(kind));
+            if (RulePlayerData.TEAM.equals(property))
+                return Map.of("property",property,"kind",playerSource(Map.of("player",kind == null ? "" : kind)));
+            if (property instanceof String id)
+                for (String prefix : java.util.List.of(RulePlayerData.PROGRESS,RulePlayerData.ROUND_TEAM))
+                    if (id.startsWith(prefix))
+                        return Map.of("property",prefix+RulePlayerData.key(id.substring(prefix.length())),
+                            "kind",playerSource(Map.of("player",kind == null ? "" : kind)));
+            if (("custom-mob-id".equals(property) || "mob-tag".equals(property))) return Map.of("property",property,"kind",RuleMobActions.reference(kind));
+            if (("material-of".equals(property) || "material".equals(property) || "name".equals(property)) &&
+                ("block".equals(kind) || "tool".equals(kind))) return Map.of("property",property,"kind",kind);
             if (RuleVariables.GET.equals(property) || RuleVariables.TYPE.equals(property))
                 return Map.of("property",property,"kind",RuleVariables.name(kind));
             if ("material-of".equals(property)) return Map.of("property",property,"kind",materialSource(kind,false));
-            if ("event".equals(property) && "cause".equals(kind))
+            if ("event".equals(property) && ("cause".equals(kind) || "reply".equals(kind)))
                 return Map.of("property",property,"kind",kind);
             if (("held-item".equals(property) || "held-item-of-event-player".equals(property)) && ("main".equals(kind) || "off".equals(kind)))
                 return Map.of("property",property,"kind",kind);
@@ -186,7 +197,7 @@ public final class RuleExpressions {
         if (raw instanceof String text && text.length() <= 100) return text;
         if (raw instanceof Map<?,?> value && value.get("property") instanceof String property
             && java.util.Set.of("name","type").contains(property)
-            && value.get("kind") instanceof String kind && (TypedProcedures.isAlias(kind) || java.util.Set.of("block","tool","player","damager","npc").contains(kind)))
+            && value.get("kind") instanceof String kind && (TypedProcedures.isAlias(kind) || java.util.Set.of("block","tool","player","owner","damager","npc","mob").contains(kind)))
             return Map.of("property",property,"kind",kind);
         throw new IllegalArgumentException("Connect text, a name or a type to both sides of the text comparison.");
     }
@@ -230,6 +241,8 @@ public final class RuleExpressions {
             return n.doubleValue();
         if (raw instanceof Map<?,?> reporter && reporter.get("reporter") instanceof String id) {
             if (RuleVariables.GET.equals(id)) return Map.of("reporter",id,"name",RuleVariables.name(reporter.get("name")));
+            if ("slime-size".equals(id))
+                return Map.of("reporter",id,"subject",RuleMobActions.reference(reporter.get("subject")));
             if (STOPWATCH_SECONDS.equals(id)) return Map.of("reporter",id);
             if (RuleTextOperations.NUMBER.contains(id))
                 return RuleTextOperations.normalize(reporter,id,true,
@@ -244,7 +257,7 @@ public final class RuleExpressions {
             if ("world-time".equals(id) && reporter.containsKey("player"))
                 return Map.of("reporter",id,"player",playerSource(reporter));
             if (basic && "entry-count".equals(id) &&
-                !java.util.Set.of("held-main","held-main-owner","held-off","held-off-owner").contains(String.valueOf(reporter.get("object"))))
+                !java.util.Set.of("held-main","held-main-owner","held-off","held-off-owner","tool").contains(String.valueOf(reporter.get("object"))))
                 throw new IllegalArgumentException("Connect an item in a player’s hand.");
             if ("entry-count".equals(id) && reporter.containsKey("object"))
                 return Map.of("reporter",id,"object",materialSource(reporter.get("object"),true));

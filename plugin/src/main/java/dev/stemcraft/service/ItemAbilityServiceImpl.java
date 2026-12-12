@@ -120,6 +120,7 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
         api.events().register(EntityDamageByEntityEvent.class, this::handleDamage, EventPriority.MONITOR, true);
         api.events().register(EntityDamageEvent.class, this::handleAttachedDamage, EventPriority.HIGHEST, true);
         api.events().register(EntityDamageByEntityEvent.class, this::handleConfirmedSwordDamage, EventPriority.MONITOR, true);
+        api.events().register(EntityDamageByEntityEvent.class, this::handleShieldBlock, EventPriority.MONITOR, true);
         mobScripts = new AttachedMobScripts(plugin, api);
         mobScripts.enable();
         scopeScripts = new ScopeScriptBlocks(plugin,api);
@@ -261,7 +262,7 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
         if (section == null) return result;
         for (Map.Entry<String, Object> sectionEntry : section.entrySet()) {
             String trigger = sectionEntry.getKey();
-            if (!Set.of("while-equipped", "on-hit", "on-hurt", "on-projectile-hit", "on-consume", "on-walk")
+            if (!Set.of("while-equipped", "on-hit", "on-hurt", "on-shield-block", "on-projectile-hit", "on-consume", "on-walk")
                 .contains(normalize(trigger))) {
                 errors.add(path + "." + trigger + " is not a supported trigger.");
                 continue;
@@ -312,7 +313,7 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
             AttachedScripts.Program attached = null;
             if (AttachedScripts.ACTION.equals(type)) {
                 AttachedScripts.Profile profile = AttachedScripts.Profile.forTrigger(trigger);
-                if (profile == null) { errors.add(path + ": Use a sword or armour trigger for ScriptBlocks."); continue; }
+                if (profile == null) { errors.add(path + ": Use a sword, shield or armour trigger for ScriptBlocks."); continue; }
                 try {
                     attached = AttachedScripts.compile(map.get("blocks"), profile);
                 } catch (IllegalArgumentException invalid) {
@@ -358,6 +359,28 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
             }
         }
         if (!event.isCancelled() && mobScripts != null) mobScripts.damage(event, attacker);
+    }
+
+    void handleShieldBlock(EntityDamageByEntityEvent event) {
+        if (AttachedScripts.running() || event.isCancelled() || !(event.getEntity() instanceof Player wearer)) return;
+        Entity source=event.getDamager();
+        Entity damager=source instanceof Projectile projectile && projectile.getShooter() instanceof Entity shooter ? shooter : source;
+        if (!(damager instanceof LivingEntity) || damager.equals(wearer)) return;
+        if (wearer.isBlocking() && AttachedScripts.shieldBlockedDamage(event) > 0) {
+            var active=wearer.getActiveItem();
+            var slot=wearer.getActiveItemHand();
+            if (active.getType() == Material.SHIELD && (slot == EquipmentSlot.HAND || slot == EquipmentSlot.OFF_HAND))
+                runAttachment(wearer,active,slot,"on-shield-block",AttachedScripts.Hat.SHIELD_BLOCK,damager,event);
+        }
+        if (event.getFinalDamage() <= 0) return;
+        // One held-shield event, even if two matching shields are equipped.
+        for (var slot : List.of(EquipmentSlot.HAND,EquipmentSlot.OFF_HAND)) {
+            var item=wearer.getInventory().getItem(slot);
+            if (item.getType() != Material.SHIELD || abilitiesFor(item).stream().filter(a -> slotMatches(a.slot(),slot)).flatMap(a -> a.actions().stream()).noneMatch(
+                a -> relevantAttachment(a,AttachedScripts.Hat.SHIELD_HIT,false))) continue;
+            runAttachment(wearer,item,slot,"on-shield-block",AttachedScripts.Hat.SHIELD_HIT,damager,event);
+            break;
+        }
     }
 
     private static boolean melee(EntityDamageEvent event) {
@@ -710,7 +733,7 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
     private static String defaultTarget(String trigger) {
         return switch (normalize(trigger)) {
             case "on-hit", "on-projectile-hit" -> "struck";
-            case "on-hurt" -> "attacker";
+            case "on-hurt", "on-shield-block" -> "attacker";
             default -> "self";
         };
     }

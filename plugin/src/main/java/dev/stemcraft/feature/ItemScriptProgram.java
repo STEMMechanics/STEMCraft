@@ -6,6 +6,7 @@ import dev.stemcraft.service.rules.RulePositions;
 import dev.stemcraft.service.rules.RuleMobSpawns;
 import dev.stemcraft.service.rules.RuleMobActions;
 import dev.stemcraft.service.rules.RuleSignals;
+import dev.stemcraft.service.rules.RuleWorldActions;
 import dev.stemcraft.service.rules.RuleWorlds;
 import org.bukkit.World;
 import dev.stemcraft.service.rules.RuleExpressions;
@@ -26,7 +27,7 @@ import java.util.stream.IntStream;
 /** Typed, bounded ScriptBlocks profile for server-side custom item use. */
 final class ItemScriptProgram {
     enum Trigger {
-        USE("item-use"), HOLD_START("item-hold-start"), WHILE_HELD("item-while-held"), WHILE_CARRIED("item-while-carried");
+        USE("item-use"), HOLD_START("item-hold-start"), WHILE_HELD("item-while-held"), WHILE_CARRIED("item-while-carried"), PROJECTILE_LAUNCH("item-projectile-launch"), PROJECTILE_IMPACT("item-projectile-impact"), BLOCK_DROPS("item-block-drops"), DROPPED_SETTLED("item-dropped-settled");
         final String id;
         Trigger(String id) { this.id = id; }
         boolean repeats() { return this == WHILE_HELD || this == WHILE_CARRIED; }
@@ -39,6 +40,15 @@ final class ItemScriptProgram {
     interface Context {
         Location respawnPoint();
         default Location playerLocation() { return null; }
+        default Location eventLocation() { return null; }
+        default void pull(RulePositions.Point point,double speed) {}
+        default org.bukkit.inventory.ItemStack projectileItem() { return null; }
+        default org.bukkit.block.Block impactBlock() { return null; }
+        default org.bukkit.Material eventBlockMaterial() { return impactBlock() == null ? null : impactBlock().getType(); }
+        default void writeDrop(org.bukkit.Material material,int amount,boolean replace) {}
+        default void clearDrops() {}
+        default void changeDropMaterial(org.bukkit.Material from,org.bukkit.Material to) {}
+        default void moveDropped(RulePositions.Point point) {}
         boolean teleport(Location location);
         void tell(MessageType type, String message);
         default String playerName() { return null; }
@@ -102,7 +112,7 @@ final class ItemScriptProgram {
 
     static Map<Trigger, EventProgram> compileEvents(Object source, String path) {
         if (!(source instanceof List<?> events) || events.size() > Trigger.values().length) {
-            throw invalid(path, "expected at most one of each item-use, item-hold-start, item-while-held or item-while-carried event");
+            throw invalid(path, "expected at most one of each item event");
         }
         var compiled = new EnumMap<Trigger, EventProgram>(Trigger.class);
         int[] count = new int[1];
@@ -114,7 +124,7 @@ final class ItemScriptProgram {
             for (Trigger candidate : Trigger.values()) {
                 if (candidate.id.equals(event.get("event"))) trigger = candidate;
             }
-            if (trigger == null) throw invalid(at + ".event", "expected item-use, item-hold-start, item-while-held or item-while-carried");
+            if (trigger == null) throw invalid(at + ".event", "expected an item event");
             if (compiled.containsKey(trigger)) throw invalid(at + ".event", "duplicate " + trigger.id + " event");
             if (!trigger.repeats() && event.containsKey("interval-ticks"))
                 throw invalid(at + ".interval-ticks", "only supported by repeating held/carried events");
@@ -183,6 +193,9 @@ final class ItemScriptProgram {
     private static RulePositions.Point location(Map<?,?> value,Context ctx,Frame frame) {
         return RulePositions.locate(value,source -> switch (source) {
             case "respawn-point" -> RulePositions.Point.of(ctx.respawnPoint());
+            case "location" -> RulePositions.Point.of(ctx.eventLocation());
+            case "object:block" -> ctx.impactBlock() == null ? null : RulePositions.Point.of(ctx.impactBlock().getLocation());
+            case "object:tool" -> RulePositions.Point.of(ctx.eventLocation());
             case "player", "owner", "object:player", "object:owner" -> RulePositions.Point.of(ctx.playerLocation());
             case "object:spawned-mob", "object:entry-mob" -> {
                 var target = entity(source.substring(7),ctx,frame);
@@ -195,7 +208,7 @@ final class ItemScriptProgram {
                 }
                 yield source.startsWith("variable:") ? frame.variables().location(source.substring(9)) : null;
             }
-        });
+        },(selected,steps) -> RulePositions.inFront(ctx.playerLocation(),steps));
     }
 
     @SuppressWarnings("unchecked")
@@ -237,6 +250,11 @@ final class ItemScriptProgram {
     }
 
     private static String worldText(String property,String object,Context ctx,Frame frame) {
+        if ("name".equals(property) || "material-of".equals(property) || "material".equals(property)) {
+            if ("block".equals(object)) return ctx.eventBlockMaterial() == null ? null : ctx.eventBlockMaterial().getKey().toString();
+            if ("tool".equals(object)) return ctx.projectileItem() == null ? null : ctx.projectileItem().getType().getKey().toString();
+        }
+        if ("mob-tag".equals(property)) return RuleMobActions.tagOf(entity(object,ctx,frame));
         if ("custom-mob-id".equals(property)) return RuleMobSpawns.customIdOf(entity(object,ctx,frame));
         if (property.startsWith("named-world:")) return RuleWorlds.text(ctx.loadedWorld(object),property.substring(12));
         if (property.startsWith("entry-world:")) return RuleWorlds.text(frame.loopWorld(),property.substring(12));
@@ -267,6 +285,7 @@ final class ItemScriptProgram {
             return switch (String.valueOf(source.get("object"))) {
                 case "held-main", "held-main-owner" -> ctx.heldAmount(false);
                 case "held-off", "held-off-owner" -> ctx.heldAmount(true);
+                case "tool" -> ctx.projectileItem() == null ? Double.NaN : ctx.projectileItem().getAmount();
                 default -> Double.NaN;
             };
         }
@@ -366,6 +385,58 @@ final class ItemScriptProgram {
                 : List.<Statement>of();
             return (ctx, frame) -> run(test.test(ctx,frame) ? yes : no, ctx, frame);
         }
+        if (block.containsKey("clear-drops")) {
+            if (trigger != Trigger.BLOCK_DROPS) throw invalid(at,"use this block under the custom tool's block-drop event");
+            keys(block,at,Set.of("clear-drops"));
+            keys(map(block.get("clear-drops"),at),at,Set.of());
+            return (ctx,frame) -> ctx.clearDrops();
+        }
+        if (block.containsKey("change-drop-material")) {
+            if (trigger != Trigger.BLOCK_DROPS) throw invalid(at,"use this block under the custom tool's block-drop event");
+            keys(block,at,Set.of("change-drop-material"));
+            var args=map(block.get("change-drop-material"),at);
+            keys(args,at,Set.of("material","new-material"));
+            var from=dropMaterial(args.get("material"),at+".material");
+            var to=dropMaterial(args.get("new-material"),at+".new-material");
+            return (ctx,frame) -> ctx.changeDropMaterial(from,to);
+        }
+        for (String action : List.of("replace-drops","add-to-drops")) if (block.containsKey(action)) {
+            if (trigger != Trigger.BLOCK_DROPS) throw invalid(at,"use this block under the custom tool's block-drop event");
+            keys(block,at,Set.of(action));
+            var args=map(block.get(action),at);
+            keys(args,at,Set.of("material","amount"));
+            var material=dropMaterial(args.get("material"),at+".material");
+            var amount=RuleExpressions.basicNumber(args.get("amount"));
+            return (ctx,frame) -> {
+                double quantity=numberValue(amount,ctx,frame);
+                if (!Double.isFinite(quantity) || quantity != Math.rint(quantity) || quantity < 1 || quantity > 64)
+                    throw invalid(at+".amount","choose a whole drop amount from 1 to 64");
+                ctx.writeDrop(material,(int)quantity,"replace-drops".equals(action));
+            };
+        }
+        if (block.containsKey("move-dropped-item")) {
+            if (trigger != Trigger.DROPPED_SETTLED) throw invalid(at,"use this block when the custom dropped item lands");
+            keys(block,at,Set.of("move-dropped-item"));
+            var args=map(block.get("move-dropped-item"),at);
+            keys(args,at,Set.of("position"));
+            var source=RulePositions.normalizeItemLocation(args.get("position"));
+            return (ctx,frame) -> {
+                var point=location(source,ctx,frame);
+                if (point != null) ctx.moveDropped(point);
+            };
+        }
+        if (block.containsKey("pull-player")) {
+            keys(block,at,Set.of("pull-player"));
+            var args = map(block.get("pull-player"),at);
+            keys(args,at,Set.of("position","speed"));
+            var point = RulePositions.normalizeItemLocation(args.get("position"));
+            var speed = RuleExpressions.basicNumber(args.get("speed"));
+            return (ctx,frame) -> {
+                double value = numberValue(speed,ctx,frame);
+                var target = location(point,ctx,frame);
+                if (target != null && Double.isFinite(value) && value > 0) ctx.pull(target,value);
+            };
+        }
         if (block.containsKey("teleport")) {
             if (trigger != Trigger.USE) throw invalid(at, "teleport is only supported after using the item");
             keys(block, at, Set.of("teleport"));
@@ -457,7 +528,14 @@ final class ItemScriptProgram {
             var args = RuleMobActions.validate(action,map(block.get(action),at),true);
             return (ctx,frame) -> RuleMobActions.run(action,args,key -> entity(key,ctx,frame),
                 args.get("position") instanceof Map<?,?> pos ? location(pos,ctx,frame) : null,
-                key -> ctx.player() == null ? null : key.startsWith("held-off") ? ctx.player().getInventory().getItemInOffHand() : ctx.player().getInventory().getItemInMainHand());
+                key -> ctx.player() == null ? null : key.startsWith("held-off") ? ctx.player().getInventory().getItemInOffHand() : ctx.player().getInventory().getItemInMainHand(),
+                ctx.player());
+        }
+        for (String action : RuleWorldActions.ACTIONS) if (block.containsKey(action)) {
+            keys(block,at,Set.of(action));
+            var args = RuleWorldActions.validate(action,map(block.get(action),at),true);
+            return (ctx,frame) -> RuleWorldActions.run(action,args,ctx.player(),
+                args.get("position") instanceof Map<?,?> pos ? location(pos,ctx,frame) : null);
         }
         for (String action : RuleSignals.ACTIONS) if (block.containsKey(action)) {
             keys(block,at,Set.of(action));
@@ -579,6 +657,12 @@ final class ItemScriptProgram {
         Map<?, ?> args = map(value, path);
         keys(args, path, Set.of("player"));
         player(args.get("player"), path + ".player");
+    }
+
+    private static org.bukkit.Material dropMaterial(Object value,String path) {
+        var material=org.bukkit.Material.matchMaterial(string(value,path));
+        if (material == null || !material.isItem() || material.isAir()) throw invalid(path,"choose a Minecraft item");
+        return material;
     }
 
     private static void player(Object value, String path) {

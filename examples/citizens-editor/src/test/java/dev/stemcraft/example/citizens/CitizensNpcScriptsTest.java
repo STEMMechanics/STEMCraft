@@ -39,6 +39,26 @@ class CitizensNpcScriptsTest {
     }
 
     @Test
+    void onlyTheMatchingPrivateReplyHatRuns() {
+        var blocks = mock(ScriptBlocks.class);
+        var npc = npc();
+        var player = mock(Player.class);
+        var data = mock(MetadataStore.class);
+        when(npc.data()).thenReturn(data);
+        when(npc.isSpawned()).thenReturn(true);
+        when(player.isOnline()).thenReturn(true);
+        var click = List.of(Map.of("type",CitizensScriptActions.SPEAK,"message","Start"));
+        var answer = List.of(Map.of("type",CitizensScriptActions.SPEAK,"message",Map.of("property","event","kind","reply")));
+        var hats = List.of(hat(CitizensScriptActions.CLICK,click),hat(CitizensDialogue.ANSWER,answer));
+        when(data.get(CitizensNpcScripts.METADATA)).thenReturn(new Gson().toJson(List.of(
+            Map.of("type",CitizensNpcScripts.ROOT,"children",hats))));
+        CitizensNpcScripts.dispatch(blocks,npc,player,CitizensDialogue.ANSWER,"Open sesame");
+        verify(blocks).runShared(eq(answer),argThat(e -> e.eventId().equals(CitizensDialogue.ANSWER)
+            && "Open sesame".equals(e.values().get("reply")) && e.values().get("player") == player));
+        verify(blocks,never()).runShared(eq(click),any());
+    }
+
+    @Test
     void savedLegacyClickBodyUsesRealNpcAndClickingPlayer() {
         var blocks = mock(ScriptBlocks.class);
         var npc = npc();

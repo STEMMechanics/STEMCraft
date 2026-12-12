@@ -48,6 +48,12 @@ class ScopeScriptBlocksTest {
                 .get("player-left-world"));
             assertEquals(List.of(body),ScopeScriptBlocks.readProgram(scope,workspace("player-walked",body))
                 .get("player-walked"));
+            assertEquals(List.of(body),ScopeScriptBlocks.readProgram(scope,workspace("player-clicked-block",body))
+                .get("player-clicked-block"));
+            assertEquals(List.of(body),ScopeScriptBlocks.readProgram(scope,workspace("player-placed-block",body))
+                .get("player-placed-block"));
+            assertEquals(List.of(body),ScopeScriptBlocks.readProgram(scope,workspace("player-clicked-mob",body))
+                .get("player-clicked-mob"));
         }
         assertEquals(java.util.Set.of("player","location","from","to"),ScopeScriptBlocks.playerEventCapabilities("player-walked"));
         assertEquals(java.util.Set.of("player"),ScopeScriptBlocks.playerEventCapabilities("player-left-world"));

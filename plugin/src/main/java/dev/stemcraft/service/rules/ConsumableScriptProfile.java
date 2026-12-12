@@ -211,10 +211,16 @@ final class ConsumableScriptProfile implements ConsumableScripts {
                 inputs.get("damager") instanceof org.bukkit.entity.Entity entity ? entity.getName() : null,
                 hit.getFinalDamage()/2, () -> hit.setCancelled(true), amount -> {},
                 hit.getCause().name().toLowerCase(Locale.ROOT)) : null;
-        Map<String,List<ConsumableScriptInterpreter.Entry<Player>>> lists = Map.of();
+        Map<String,List<ConsumableScriptInterpreter.Entry<Player>>> lists = new java.util.HashMap<>();
+        if (inputs.get("blocks") instanceof List<?> snapshots) {
+            lists.put("blocks",snapshots.stream().filter(RuleWorldActions.BlockSnapshot.class::isInstance)
+                .map(RuleWorldActions.BlockSnapshot.class::cast)
+                .map(snapshot -> ConsumableScriptInterpreter.Entry.<Player>block(snapshot.material(),point(snapshot.location())))
+                .toList());
+        }
         if (inputs.get("items") instanceof List<?> raw) {
             @SuppressWarnings("unchecked") var items = (List<org.bukkit.inventory.ItemStack>)raw;
-            lists = Map.of("items",stackDrops(items));
+            lists.put("items",stackDrops(items));
         }
         try {
             new ConsumableScriptInterpreter<>(session ? sessionHost : playerHost,extensions).runEvent(program,actor,actor,
@@ -229,7 +235,8 @@ final class ConsumableScriptProfile implements ConsumableScripts {
     }
 
     static <P> ConsumableScriptInterpreter.DropList<P> stackDrops(List<org.bukkit.inventory.ItemStack> items) {
-        var drops = new ConsumableScriptInterpreter.DropList<P>(items::clear);
+        var drops = new ConsumableScriptInterpreter.DropList<P>(items::clear,items::add,
+            added -> items.removeIf(candidate -> candidate == added));
         for (var stack : List.copyOf(items)) {
             drops.add(new ConsumableScriptInterpreter.Entry<>(null,stack.getType().getKey().asString(),stack::getAmount,
                 factor -> stack.setAmount(Math.min(stack.getMaxStackSize(),stack.getAmount()*factor)),null,null,

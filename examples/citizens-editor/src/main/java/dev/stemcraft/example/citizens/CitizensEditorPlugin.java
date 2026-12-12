@@ -56,6 +56,7 @@ import java.util.logging.Level;
 public final class CitizensEditorPlugin extends JavaPlugin {
     private static final Gson GSON = new Gson();
     private EditorWebModule module;
+    private CitizensDialogue dialogue;
     private ScriptBlocks blocks = ScriptBlocks.UNAVAILABLE;
     private final List<ScriptAction> registeredActions = new ArrayList<>();
     private final Map<java.util.UUID,String> reportedScriptErrors = new LinkedHashMap<>();
@@ -69,7 +70,11 @@ public final class CitizensEditorPlugin extends JavaPlugin {
             return;
         }
         blocks = api.rules().scriptBlocks();
-        for (ScriptAction action : CitizensScriptActions.examples()) {
+        saveDefaultConfig();
+        dialogue = new CitizensDialogue(api.dialogs(),blocks,() -> getConfig().getStringList("workshop-tour-worlds"));
+        var actions = new ArrayList<>(CitizensScriptActions.examples());
+        actions.addAll(dialogue.actions());
+        for (ScriptAction action : actions) {
             if (blocks.register(action)) registeredActions.add(action);
             else getLogger().warning("Could not register the ScriptBlocks action " + action.id() + ".");
         }
@@ -84,6 +89,7 @@ public final class CitizensEditorPlugin extends JavaPlugin {
         if (api != null && module != null) api.editorWeb().unregisterModule(module);
         registeredActions.forEach(blocks::unregister);
         registeredActions.clear();
+        if (dialogue != null) dialogue.close();
         reportedScriptErrors.clear();
     }
 
@@ -260,7 +266,7 @@ public final class CitizensEditorPlugin extends JavaPlugin {
                     CitizensNpcScripts.field(blocks,npc,saved)),List.of(),
                     context.writable() ? List.of(saveScript) : List.of(),1,"",true,"");
                 sections.add(2,new WebViewPanel("ScriptBlocks",
-                    "Choose what this NPC says when a player right-clicks it.",1,List.of(workspace),List.of(),""));
+                    "Make this NPC talk, ask a question, or let a player choose.",1,List.of(workspace),List.of(),""));
             } catch (RuntimeException error) {
                 sections.add(2,new WebViewEmpty("Citizens has a saved script that could not be opened. No changes were made."));
             }

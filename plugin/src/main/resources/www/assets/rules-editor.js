@@ -236,6 +236,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (!value || typeof value !== 'object') return;
                 const variableKinds = ['variable','variable-type','variable-truth'];
                 const found = value.type === 'set-variable' ? value['variable-name']
+                    : ['give-player-items','exchange-player-items','take-open-container-items'].includes(value.type) ? value.result
                     : variableKinds.includes(value.kind) || value.reporter === 'variable' || value.op === 'variable-truth' ? value.name
                     : ['variable','variable-type'].includes(value.property) ? value.kind : null;
                 if (typeof found === 'string') variableNames.add(variableName(found));
@@ -645,7 +646,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             }));
 
 
-            const chipOrder = ['player','npc','mob','target','location','spawned-mob','block','tool','items','blocks','from','to','damage','applied-damage','damager','cause'];
+            const chipOrder = ['player','npc','mob','target','location','spawned-mob','block','tool','items','blocks','from','to','damage','applied-damage','damager','cause','reply'];
             const isSpawn = id => id === 'spawn-mob' || id === 'spawn-custom-mob';
             const getEventLists = spec => Object.entries(isSpawn(spec?.id) ? {'spawned-mob':'Spawned mob'} : spec?.['event-values'] || {})
                 .map(([key,label]) => [key, String(label).toLowerCase()])
@@ -658,7 +659,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             };
             const eventType = key => ({
                 block:'StemcraftReporter', tool:'StemcraftReporter', blocks:'StemcraftList', items:'StemcraftList', from:'StemcraftPosition', to:'StemcraftPosition',
-                damage:'StemcraftNumber', 'applied-damage':'StemcraftNumber', cause:'StemcraftText', damager:'StemcraftEntity', player:'StemcraftItemEventPlayer', npc:'StemcraftNpc', mob:'StemcraftEntity', target:'StemcraftEntity', location:'StemcraftPosition', 'spawned-mob':'StemcraftEntity'
+                damage:'StemcraftNumber', 'applied-damage':'StemcraftNumber', cause:'StemcraftText', reply:'StemcraftText', damager:'StemcraftEntity', player:'StemcraftItemEventPlayer', npc:'StemcraftNpc', mob:'StemcraftEntity', target:'StemcraftEntity', location:'StemcraftPosition', 'spawned-mob':'StemcraftEntity'
             })[key];
             const eventOutputs = key => [eventType(key),...({block:['StemcraftBlock'],tool:['StemcraftItem'],player:['StemcraftPlayer']}[key] || [])];
             const eventBlockId = key => (eventType(key)==='StemcraftList' ? 'event-list-' : 'event-value-') + key;
@@ -852,6 +853,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     }
                     if (f.kind === 'mob-reference' || f.kind === 'mob-equipment') continue;
                     if (f.kind === 'variable-name') {
+                        if (f.label) line.appendField(f.label);
                         line.appendField(variableField(),'VARIABLE');
                         addVariableMenu(this);
                         continue;
@@ -880,6 +882,10 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     const stack = this.appendValueInput('STACK').setCheck('StemcraftMutableStack');
                     if (spec.id !== 'set-stack-amount') stack.appendField('for');
                 }
+                if (spec.id === 'take-open-container-items') this.setTooltip(
+                    'Take real stock from the opened container. If the player cannot carry it, nothing moves.');
+                if (spec.id === 'exchange-player-items') this.setTooltip(
+                    'Take and give together. If either part fails, the player keeps their items.');
                 if (spec.id === 'set-stack-amount') this.setTooltip('Change this pending stack. Set it to 0 to remove it from Drops.');
                 if (spec.id === 'clear-list') this.setTooltip('Empty a saved list. Clear Drops to stop all item drops from this break.');
                 for (const id of ['subject','equipment','position','mount']) {
@@ -892,16 +898,17 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 }
                 if (spec.fields.some(f => f.kind === 'position'))
                     this.appendValueInput('POSITION').setCheck(spec.id === 'teleport' && itemUseEditor ? 'StemcraftRespawnLocation' : 'StemcraftPosition')
-                        .appendField(['teleport','teleport-entity'].includes(spec.id) ? 'to' : 'at');
+                        .appendField(['teleport','teleport-entity','move-dropped-item'].includes(spec.id) ? 'to' : spec.id === 'pull-player' ? 'toward' : 'at');
                 if (spec.fields.some(f => f.kind === 'variable-value'))
                     this.appendValueInput('VARIABLE_VALUE').setCheck(['StemcraftText','StemcraftNumber',
                         'StemcraftList','StemcraftPlayer','StemcraftItemEventPlayer','StemcraftPosition','StemcraftEntity','Boolean']).appendField('to');
                 if (spec.fields.some(f => f.kind === 'text-value')) this.appendValueInput('MESSAGE').setCheck('StemcraftText');
-                if (['set-player-air','set-player-food'].includes(spec.id))
+                if (['set-player-air','set-player-food','bounce-player'].includes(spec.id))
                     this.appendValueInput('PLAYER').setCheck(['StemcraftPlayer','StemcraftItemEventPlayer']);
                 if (spec.fields.some(f => f.kind === 'number-value')) {
                     const number = this.appendValueInput('NUMBER').setCheck('StemcraftNumber');
                     if (['set-stack-amount','set-player-air','set-player-food'].includes(spec.id)) number.appendField('to');
+                    if (spec.id === 'pull-player') number.appendField('strength');
                     if (spec.id === 'heal') {
                         this.appendValueInput('PLAYER').setCheck(['StemcraftPlayer','StemcraftItemEventPlayer']).appendField('hearts for');
                     }
@@ -1063,6 +1070,27 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 this.appendValueInput('PLAYER').setCheck(playerInputs).appendField('world of');
                 this.setOutput(true,'StemcraftWorld');
             });
+            make('player-team-name',function() {
+                this.appendValueInput('PLAYER').setCheck(playerInputs).appendField('team name of');
+                this.setOutput(true,'StemcraftText');
+                this.setStyle(styleName('target'));
+            });
+            make('round-team-value',function() {
+                this.appendDummyInput().appendField('round team').appendField(textField('lab:race','Use the round’s key, like lab:race.'),'KEY');
+                this.appendValueInput('PLAYER').setCheck(playerInputs).appendField('of');
+                this.setInputsInline(true);
+                this.setOutput(true,'StemcraftText');
+                this.setStyle(styleName('target'));
+                this.setTooltip('Read the player’s team in this round. Returns empty text when the player has not joined.');
+            });
+            make('player-progress-value',function() {
+                this.appendDummyInput().appendField('progress').appendField(textField('museum:tour','Use a name like museum:tour.'),'KEY');
+                this.appendValueInput('PLAYER').setCheck(playerInputs).appendField('of');
+                this.setInputsInline(true);
+                this.setOutput(true,'StemcraftText');
+                this.setStyle(styleName('target'));
+                this.setTooltip('Read progress for the player who started this event. A key you have not set yet is empty text.');
+            });
             make('is-player-online',function() {
                 this.appendValueInput('NAME').setCheck('StemcraftText').appendField('is player');
                 this.appendDummyInput().appendField('online?');
@@ -1102,6 +1130,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             const textOps = {
                 uppercase: ['StemcraftText', [['text','uppercase']]],
                 lowercase: ['StemcraftText', [['text','lowercase']]],
+                trim: ['StemcraftText', [['text','trim spaces from']]],
                 'title-case': ['StemcraftText', [['text','title case']]],
                 'text-length': ['StemcraftNumber', [['text','length of']]],
                 'find-text': ['StemcraftNumber', [['search','find'],['text','in']]],
@@ -1199,6 +1228,16 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 this.appendDummyInput().appendField('is a '+kind);
                 this.setOutput(true,'Boolean'); this.setInputsInline(true); this.setStyle(styleName('condition'));
             });
+            make('slime-size',function() {
+                this.appendValueInput('MOB').setCheck('StemcraftEntity').appendField('slime size of');
+                this.setOutput(true,'StemcraftNumber');
+            });
+            make('mob-tag',function() {
+                this.appendValueInput('MOB').setCheck('StemcraftEntity').appendField('tag of');
+                this.setOutput(true,'StemcraftText');
+                this.setStyle(styleName('mobs'));
+                this.setTooltip('A tag stays with this mob while it exists. Returns empty text for an untagged mob.');
+            });
             make('custom-mob-id',function() {
                 this.appendValueInput('MOB').setCheck('StemcraftEntity').appendField('custom ID of');
                 this.setOutput(true,'StemcraftText');
@@ -1279,6 +1318,14 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     this.setInputsInline(true); this.setOutput(true,'StemcraftNumber');
                     this.setTooltip('Straight-line distance in blocks between two positions.');
                 });
+                make('in-front',function() {
+                    this.appendDummyInput().appendField('location').appendField(new B.FieldNumber(1,-8,8,1),'STEPS');
+                    this.appendValueInput('PLAYER').setCheck(playerInputs).appendField('blocks ahead of');
+                    this.setOutput(true,'StemcraftPosition');
+                    this.setStyle(styleName('positions'));
+                    this.setInputsInline(true);
+                    this.setTooltip('Looks in the closest horizontal direction. Use a negative number to go behind the player.');
+                });
                 make('offset-position',function() {
                     this.appendValueInput('BASE').setCheck('StemcraftPosition').appendField('offset');
                     const line=this.appendDummyInput().appendField('by');
@@ -1335,6 +1382,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         : spec.id==='say' || spec.fields.some(f=>f.kind==='recipients')
                         ? toolBlock(spec.id,null,{MESSAGE:shadowLiteral('Power activated!','text')})
                         : spec.id === 'equip-mob' ? toolBlock(spec.id,null,{MOB_equipment:shadowLiteral('golden_helmet')})
+                        : ['replace-drops','add-to-drops'].includes(spec.id) ? toolBlock(spec.id,null,{NUMBER:numberShadow(1)})
+                        : spec.id === 'pull-player' ? toolBlock(spec.id,null,{NUMBER:numberShadow(1)})
                         : spec.id === 'set-stack-amount' ? toolBlock(spec.id,null,{NUMBER:numberShadow(0)})
                         : ['set-player-air','set-player-food'].includes(spec.id)
                             ? toolBlock(spec.id,null,{NUMBER:numberShadow(spec.id==='set-player-air' ? 300 : 20)})
@@ -1356,10 +1405,10 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         }
                     }
                     if (kind === 'mobs' && byId.has('spawn-mob'))
-                        contents.push(toolBlock('mob-exists'),toolBlock('mobs-in-range'),toolBlock('entry-mob'),toolBlock('custom-mob-id'));
+                        contents.push(toolBlock('mob-exists'),toolBlock('mobs-in-range'),toolBlock('entry-mob'),toolBlock('custom-mob-id'),toolBlock('mob-tag'),toolBlock('slime-size'));
                     if (extensionOnly) return {kind:'category',name:label,category:kind,colour:categoryColour(kind),contents};
                     if (kind === 'positions') contents.push(toolBlock('location-of'),toolBlock('coordinates'),...['x','y','z'].map(axis=>toolBlock('coordinate-'+axis)),
-                        toolBlock('offset-position'),toolBlock('distance'),...equality.map(([,op])=>toolBlock('position-compare-'+op)));
+                        toolBlock('offset-position'),toolBlock('in-front'),toolBlock('distance'),...equality.map(([,op])=>toolBlock('position-compare-'+op)));
                     if (kind === 'math') contents.push(toolBlock('number',{NUMBER:4}),
                         ...mathOps.map(([op])=>toolBlock('arithmetic-'+op,null,{LEFT:numberShadow(4),RIGHT:numberShadow(2)})),
                         ...roundOps.map(([op])=>toolBlock('round-'+op,null,{NUMBER:numberShadow(3.6)})),
@@ -1372,6 +1421,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         toolBlock('biome-at-player'),toolBlock('world-of-player'),toolBlock('world-named'),
                         toolBlock('world-list'),...(hasPlayerLists ? [toolBlock('world-entry')] : []));
                     if (kind === 'items') contents.push(toolBlock('held-item-main'),toolBlock('held-item-off'));
+                    if (kind === 'target' && !itemUseEditor) contents.push(toolBlock('player-team-name'),toolBlock('round-team-value'),toolBlock('player-progress-value'));
                     for (const [id,reporter] of reporters) {
                         const category = ({'entry-material':'items','entry-count':'items','entry-item':'items','entry-block':'blocks'})[id]
                             || reporter.category || 'values';
@@ -1482,6 +1532,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 throw new Error('A saved parameter does not belong to a My Block.');
             };
             const fromPosition = value => {
+                if (value.kind==='in-front') return {type:name('in-front'),fields:{STEPS:value.steps},inputs:{PLAYER:fromPlayer(value.player)}};
                 if (isProcedureValue(value)) return fromProcedureValue(value).block;
                 if (value.kind==='location-variable') return variableConnection('get-variable',value.name).block;
                 if (value.kind==='npc-location') return {type:name('location-of'),inputs:{OBJECT:{block:{type:name(eventBlockId('npc'))}}}};
@@ -1537,6 +1588,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     inputs:{OBJECT:fromItemObject(value.object || 'entry-item')}}};
                 if (value.reporter==='item-count') return {block:{type:name('item-count'),fields:{ITEM:value.material},inputs:{PLAYER:fromPlayer(value.player)}}};
                 if (value.reporter==='world-time') return {block:{type:name('world-time'),inputs:{WORLD:fromWorld(value.player,value.world,value['world-entry'])}}};
+                if (value.reporter==='slime-size') return {block:{type:name('slime-size'),inputs:{MOB:fromMob(value.subject)}}};
                 if (value.reporter==='sqrt') return {block:{type:name('sqrt'),inputs:{NUMBER:fromNumber(value.value)}}};
                 if (value.reporter==='round') return {block:{type:name('round-'+value.mode),inputs:{NUMBER:fromNumber(value.value)}}};
                 if (value.reporter==='arithmetic') return {block:{type:name('arithmetic-'+value.operator),
@@ -1562,7 +1614,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             const fromText = value => {
                 if (isProcedureValue(value)) return fromProcedureValue(value);
                 if (typeof value==='string') return shadowLiteral(value,'text');
-                if (value.property==='custom-mob-id') return {block:{type:name('custom-mob-id'),
+                if (['custom-mob-id','mob-tag'].includes(value.property)) return {block:{type:name(value.property),
                     inputs:{MOB:fromMob(value.kind)}}};
                 if (value.kind==='npc' && value.property==='name') return {block:{type:name('npc-name'),
                     inputs:{NPC:{block:{type:name(eventBlockId('npc'))}}}}};
@@ -1571,7 +1623,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (Object.hasOwn(textOps,value['text-op'])) return fromStringOperation(value['text-op'],value);
                 if (value.property==='material-of') return {block:{type:name('reporter-entry-material'),
                     inputs:{OBJECT:fromItemObject(value.kind)}}};
-                if (value.property==='event' && value.kind==='cause') return {block:{type:name(eventBlockId('cause'))}};
+                if (value.property==='event' && ['cause','reply'].includes(value.kind)) return {block:{type:name(eventBlockId(value.kind))}};
                 if (['held-item','held-item-of-event-player'].includes(value.property)) return {block:{type:name('held-item-'+value.kind),
                     inputs:{PLAYER:fromPlayer(value.property==='held-item-of-event-player')}}};
                 if (value.property.startsWith('entry-world:')) return {block:{type:name('world-'+value.property.slice(12)),
@@ -1583,6 +1635,11 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     return value.kind==='biome' ? {block:{type:name('biome-at-player'),inputs:{PLAYER:fromPlayer(owner)}}}
                         : {block:{type:name('world-'+value.kind),inputs:{WORLD:fromWorld(owner)}}};
                 }
+                if (value.property==='player-team') return {block:{type:name('player-team-name'),inputs:{PLAYER:fromPlayer(value.kind)}}};
+                if (value.property?.startsWith('round-team:')) return {block:{type:name('round-team-value'),
+                    fields:{KEY:value.property.slice('round-team:'.length)},inputs:{PLAYER:fromPlayer(value.kind)}}};
+                if (value.property?.startsWith('player-progress:')) return {block:{type:name('player-progress-value'),
+                    fields:{KEY:value.property.slice('player-progress:'.length)},inputs:{PLAYER:fromPlayer(value.kind)}}};
                 if (value.property?.startsWith('world-of-player:')) {
                     const key=value.property.split(':')[1];
                     return key==='biome' ? {block:{type:name('biome-at-player'),inputs:{PLAYER:fromPlayer(value.kind)}}}
@@ -1591,7 +1648,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (isProcedureValue(value.kind)) return {block:{type:name('object-'+value.property),
                     inputs:{OBJECT:fromProcedureValue(value.kind)}}};
                 return {block:{type:name('object-'+value.property),
-                    inputs:{OBJECT:{block:{type:name(value.kind==='player' ? 'current-player' : eventBlockId(value.kind))}}}}};
+                    inputs:{OBJECT:{block:{type:name(value.kind==='player' ? 'current-player' : eventBlockId(value.kind==='owner' ? 'player' : value.kind))}}}}};
             };
             const fromExpr = expr => {
                 if (isProcedureValue(expr)) return fromProcedureValue(expr).block;
@@ -1765,6 +1822,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 const coords=()=>({x:block.getFieldValue('X'),y:block.getFieldValue('Y'),z:block.getFieldValue('Z')});
                 if (type==='respawn-point') return {kind:'respawn-point'};
                 if (type==='coordinates') return {kind:'coordinates',...coords()};
+                if (type==='in-front') return {kind:'in-front',player:toPlayer(linked(block,'PLAYER')),steps:Number(block.getFieldValue('STEPS'))};
                 if (type==='offset-position') return {kind:'offset',...coords(),base:toPosition(linked(block,'BASE'),depth+1)};
                 if (type==='get-variable') return {kind:'location-variable',name:variableFrom(block)};
                 if (type==='location-of') {
@@ -1867,6 +1925,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     return toStringOperation(kind.slice(7),b,depth);
                 if (kind==='world-time') return {reporter:kind,...toWorld(linked(b,'WORLD'))};
                 if (kind==='item-count') return {reporter:kind,material:itemId(b),player:toPlayer(linked(b,'PLAYER'))};
+                if (kind==='slime-size') return {reporter:kind,subject:toMob(linked(b,'MOB'))};
                 if (kind==='sqrt') return {reporter:'sqrt',value:toNumber(linked(b,'NUMBER'),depth+1)};
                 if (kind.startsWith('round-')) return {reporter:'round',mode:kind.slice(6),value:toNumber(linked(b,'NUMBER'),depth+1)};
                 if (kind.startsWith('arithmetic-')) return {reporter:'arithmetic',operator:kind.slice(11),
@@ -1891,12 +1950,18 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (id.startsWith('string-') && Object.hasOwn(textOps,id.slice(7)))
                     return toStringOperation(id.slice(7),block,depth);
                 if (id==='text') return block.getFieldValue('TEXT');
+                if (id==='player-team-name') return {property:'player-team',kind:toPlayer(linked(block,'PLAYER'))};
+                if (id==='player-progress-value' || id==='round-team-value') {
+                    const key=block.getFieldValue('KEY').trim();
+                    if (!/^[a-z][a-z0-9_-]{0,23}:[a-z][a-z0-9_/-]{0,39}$/.test(key)) throw new Error('Use a namespaced key like museum:tour.');
+                    return {property:(id==='round-team-value' ? 'round-team:' : 'player-progress:')+key,kind:toPlayer(linked(block,'PLAYER'))};
+                }
                 if (id==='get-variable' || id==='type-of-variable')
                     return {property:id==='get-variable' ? 'variable':'variable-type',kind:variableFrom(block)};
-                if (id==='custom-mob-id') return {property:'custom-mob-id',kind:toMob(linked(block,'MOB'))};
+                if (['custom-mob-id','mob-tag'].includes(id)) return {property:id,kind:toMob(linked(block,'MOB'))};
                 if (id==='npc-name') return {property:'name',kind:toNpc(linked(block,'NPC'))};
                 if (id==='reporter-entry-material') return {property:'material-of',kind:toItemObject(linked(block,'OBJECT'))};
-                if (id==='event-value-cause') return {property:'event',kind:'cause'};
+                if (['event-value-cause','event-value-reply'].includes(id)) return {property:'event',kind:id.slice(12)};
                 if (['held-item-main','held-item-off'].includes(id)) {
                     const player=toPlayer(linked(block,'PLAYER'));
                     if (isProcedureValue(player)) throw new Error('Use the event player to get a held item here.');
@@ -1919,7 +1984,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     const reference=procedureValue(linked(block,'OBJECT'),'object');
                     if (reference) return {property:id.slice(7),kind:reference};
                     const source=idOf(linked(block,'OBJECT')?.type || '');
-                    const kind=({'event-value-block':'block','event-value-tool':'tool','current-player':'player','event-value-damager':'damager'})[source];
+                    const kind=({'event-value-block':'block','event-value-tool':'tool','current-player':'player',
+                        'event-value-player':'owner','event-value-mob':'mob','event-value-damager':'damager'})[source];
                     if (kind) return {property:id.slice(7),kind};
                     throw new Error('Connect a block, item, player or mob to '+id.slice(7)+' of.');
                 }

@@ -156,6 +156,8 @@ final class ConsumableScriptBlocks {
         var contexts = PEOPLE.stream().map(Context::name).sorted().toList();
         var actions = new java.util.ArrayList<>(RuleMobActions.catalogue(contexts));
         actions.addAll(RuleSignals.catalogue(contexts));
+        actions.addAll(RuleInventory.catalogue(contexts));
+        actions.addAll(RuleWorldActions.catalogue(contexts));
         actions.add(RuleMobSpawns.customBlock(contexts));
         return java.util.stream.Stream.concat(actions.stream(),
             BLOCKS.stream().filter(block -> !LEGACY_PALETTE.contains(block.id())).<Map<String, Object>>map(block -> Map.of(
@@ -638,6 +640,10 @@ final class ConsumableScriptBlocks {
             if ("scale-entry-count".equals(kind) && !"item".equals(entry)
                 || "set-stack-amount".equals(kind) && !"item".equals(entry) && !"unknown".equals(entry))
                 throw new InvalidContext("Item count needs a loop over items.");
+            if (RuleInventory.DROP.equals(kind) && !event.containsKey("items"))
+                throw new InvalidContext("Use Add to pending drops under an event with drops.");
+            if (RuleInventory.TAKE.equals(kind) && !event.containsKey("opened-container"))
+                throw new InvalidContext("Use Take from opened container under the Container opened event.");
             if ("clear-list".equals(kind)) listType((Map<?,?>)block.args().get("list"),event,locals);
             for (String field : List.of("subject","mount")) {
                 if (block.args().get(field) instanceof String ref) checkMobReference(ref,event,entry);
@@ -703,6 +709,8 @@ final class ConsumableScriptBlocks {
             throw new InvalidContext("This event does not provide a player chip.");
         if ("location".equals(kind) && !event.containsKey(kind))
             throw new InvalidContext("This event does not provide a location chip.");
+        if ("mob".equals(kind) && Set.of("name","type").contains(String.valueOf(value.get("property"))) && !event.containsKey("mob"))
+            throw new InvalidContext("This event does not provide a mob chip.");
         if ("location-of".equals(kind)) {
             String object=String.valueOf(value.get("object"));
             String chip="owner".equals(object) ? "player" : object;
@@ -715,11 +723,13 @@ final class ConsumableScriptBlocks {
         if ((kind.startsWith("held-") && kind.endsWith("-owner") ||
             String.valueOf(value.get("object")).matches("held-(main|off)-owner")) && !event.containsKey("player"))
             throw new InvalidContext("Connect a player supplied by this event.");
+        if ("slime-size".equals(value.get("reporter")) && value.get("subject") instanceof String ref)
+            checkMobReference(ref,event,"unknown");
         if (Set.of("npc","npc-location").contains(kind) && !event.containsKey("npc"))
             throw new InvalidContext("Connect an NPC supplied by this event.");
         if ((Set.of("from","to","damager").contains(kind) && !event.containsKey(kind))
             || (Set.of("block","tool").contains(kind) && value.containsKey("property") && !event.containsKey(kind))
-            || ("event".equals(value.get("property")) && "cause".equals(kind) && !event.containsKey("cause"))
+            || ("event".equals(value.get("property")) && Set.of("cause","reply").contains(kind) && !event.containsKey(kind))
             || (Set.of("damage","applied-damage").contains(String.valueOf(value.get("reporter"))) && !event.containsKey(value.get("reporter"))))
             throw new InvalidContext("That value is only available under the event it came from.");
         if ((Set.of("world-of-event-player","held-item-of-event-player").contains(String.valueOf(value.get("property"))) || "owner".equals(value.get("player"))) && !event.containsKey("player"))
@@ -830,6 +840,16 @@ final class ConsumableScriptBlocks {
             if (RuleMobSpawns.CUSTOM.equals(kind)) {
                 if (!PEOPLE.contains(context)) throw new InvalidContext("Put Spawn Custom Mob under an event.");
                 result.add(new RuleBlock(kind,RuleMobSpawns.validateCustom(row,false),List.of()));
+                continue;
+            }
+            if (RuleInventory.ACTIONS.contains(kind)) {
+                if (!PEOPLE.contains(context)) throw new InvalidContext("Put this action under an event.");
+                result.add(new RuleBlock(kind,RuleInventory.validate(kind,row),List.of()));
+                continue;
+            }
+            if (RuleWorldActions.ACTIONS.contains(kind)) {
+                if (!PEOPLE.contains(context)) throw new InvalidContext("Put this action under an event.");
+                result.add(new RuleBlock(kind,RuleWorldActions.validate(kind,row,false),List.of()));
                 continue;
             }
             if (RuleSignals.ACTIONS.contains(kind)) {

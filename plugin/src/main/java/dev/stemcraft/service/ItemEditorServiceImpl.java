@@ -655,7 +655,9 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
                 AttachedScripts.editor("sword-script", AttachedScripts.gearBlocks(values.get("abilities"), AttachedScripts.Profile.SWORD),
                     AttachedScripts.Profile.SWORD).visibleWhen("material", AttachedScripts.materials(AttachedScripts.Profile.SWORD)),
                 AttachedScripts.editor("armour-script", AttachedScripts.gearBlocks(values.get("abilities"), AttachedScripts.Profile.ARMOUR),
-                    AttachedScripts.Profile.ARMOUR).visibleWhen("material", AttachedScripts.materials(AttachedScripts.Profile.ARMOUR))), 1))));
+                    AttachedScripts.Profile.ARMOUR).visibleWhen("material", AttachedScripts.materials(AttachedScripts.Profile.ARMOUR)),
+                AttachedScripts.editor("shield-script", AttachedScripts.gearBlocks(values.get("abilities"), AttachedScripts.Profile.SHIELD),
+                    AttachedScripts.Profile.SHIELD).visibleWhen("material", AttachedScripts.materials(AttachedScripts.Profile.SHIELD))), 1))));
         String[] ordinaryMaterials = Arrays.stream(Material.values()).filter(material -> material.isItem() && !material.isAir() &&
                 (values.containsKey("scriptblocks") || values.containsKey(ItemUseScriptEditor.NOTES)
                     || !supportsConsumeScript(material) && AttachedScripts.gearProfile(material) == null))
@@ -932,11 +934,15 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
             ItemCraftingRecipe.parse(values.get(ItemCraftingRecipe.FIELD), recipeResultLimit(values),
                 ingredient -> api.items().createCustomItem(ingredient, 1) != null);
         }
-        for (String scriptField : List.of("sword-script", "armour-script")) {
+        for (String scriptField : List.of("sword-script", "armour-script", "shield-script")) {
             if (!fields.containsKey(scriptField)) continue;
-            AttachedScripts.Profile profile = "sword-script".equals(scriptField) ? AttachedScripts.Profile.SWORD : AttachedScripts.Profile.ARMOUR;
+            AttachedScripts.Profile profile = switch (scriptField) {
+                case "sword-script" -> AttachedScripts.Profile.SWORD;
+                case "shield-script" -> AttachedScripts.Profile.SHIELD;
+                default -> AttachedScripts.Profile.ARMOUR;
+            };
             if (AttachedScripts.gearProfile(Material.matchMaterial(stringValue(values.get("material")))) != profile)
-                throw new IllegalArgumentException("Choose a compatible sword or armour material before saving that script.");
+                throw new IllegalArgumentException("Choose a compatible sword, shield or armour material before saving that script.");
             AttachedScripts.saveGear(values, values.get("abilities"), profile, fields.get(scriptField));
         }
         if (fields.containsKey(ItemUseScriptEditor.FIELD))

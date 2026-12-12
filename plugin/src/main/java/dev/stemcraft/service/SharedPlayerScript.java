@@ -25,7 +25,7 @@ final class SharedPlayerScript {
     private static final String SECTION = "shared";
     private static final String BLOCKS = "blocks";
     private static final String PATH = SECTION + "." + BLOCKS;
-    private static final ScriptContext WORKSPACE = new ScriptContext("minecraft:player","players/shared",Set.of("player","location","from","to"));
+    private static final ScriptContext WORKSPACE = new ScriptContext("minecraft:player","players/shared",Set.of("player","block","mob","location","from","to"));
     private static final Program EMPTY = new Program(List.of(),Map.of());
 
     private final STEMCraft plugin;

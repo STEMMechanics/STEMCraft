@@ -12,6 +12,7 @@ import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
+import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.List;
@@ -72,6 +73,26 @@ public final class MobScriptEvents implements Listener {
             publish(new Signal("mob-attacked",mob,event.getEntity(),event,mob.getLocation(),List.of()));
         if (!event.isCancelled() && event.getEntity() instanceof Mob mob)
             publish(new Signal("mob-hurt",mob,attacker,event,mob.getLocation(),List.of()));
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void split(org.bukkit.event.entity.EntityTransformEvent event) {
+        if (event.getTransformReason() != org.bukkit.event.entity.EntityTransformEvent.TransformReason.SPLIT
+            || !(event.getEntity() instanceof org.bukkit.entity.Slime parent)
+            || RuleMobActions.tagOf(parent).isEmpty()) return;
+        // Children are staged by Paper before they enter the world.
+        for (Entity child : event.getTransformedEntities()) {
+            if (child instanceof org.bukkit.entity.Slime) {
+                RuleMobSpawns.inheritOwnership(parent,child);
+                RuleMobActions.inheritGroup(parent,child);
+            }
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void shot(ProjectileLaunchEvent event) {
+        if (listeners.isEmpty() || !(event.getEntity().getShooter() instanceof Mob mob)) return;
+        publish(new Signal("mob-shot-projectile",mob,event.getEntity(),null,mob.getLocation(),List.of()));
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)

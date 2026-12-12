@@ -40,6 +40,19 @@ class AttachedScriptsTest {
             .contains(raw.getAsJsonObject().get("id").getAsString())).count());
     }
 
+    @SuppressWarnings("deprecation")
+    @Test
+    void shieldHatsUseTheirOwnProfileAndExposeActualBlockedDamage() {
+        var event=mock(EntityDamageEvent.class);
+        when(event.isApplicable(EntityDamageEvent.DamageModifier.BLOCKING)).thenReturn(true);
+        when(event.getDamage(EntityDamageEvent.DamageModifier.BLOCKING)).thenReturn(-6D);
+        assertEquals(6,AttachedScripts.shieldBlockedDamage(event));
+        assertEquals(AttachedScripts.Profile.SHIELD,AttachedScripts.gearProfile(Material.SHIELD));
+        var hit=program("shield-hit",Map.of("type","say","message","Shield reacted"));
+        assertTrue(AttachedScripts.compile(hit,AttachedScripts.Profile.SHIELD).has(AttachedScripts.Hat.SHIELD_HIT));
+        assertThrows(IllegalArgumentException.class,() -> AttachedScripts.compile(hit,AttachedScripts.Profile.ARMOUR));
+    }
+
     @Test
     void profileDoesNotAllowAnotherObjectsHatOrCancelAnOutgoingHit() {
         assertEquals(AttachedScripts.Profile.SWORD, AttachedScripts.gearProfile(Material.IRON_SWORD));

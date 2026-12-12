@@ -729,6 +729,8 @@ player_stats:
       message: "&e{player} has placed {value} blocks in {group}"
 
 entitlements:
+  # Permission-free badge IDs that ScriptBlocks may award to the event player.
+  scriptblocks-badges: []
   notifications:
     enabled: true
     ability-gained: "/survival//success/New ability: <yellow>{name}</yellow> — {description}"
@@ -1714,3 +1716,11 @@ item-grants:
       frequency: every
       if-missing: true
       items: ["stemcraft:homebound_charm"]
+
+scriptblocks:
+  # Exact "world,x,y,z" coordinates of wool tiles that a facilitator may hide briefly.
+  workshop-floor-tiles: []
+  # Exact "world;x;y;z" coordinates of redstone lamps a world script may switch.
+  stage-lamps: []
+  # Exact "world;x;y;z" coordinates of bare grass plots where script-owned mobs can plant.
+  garden-plots: []

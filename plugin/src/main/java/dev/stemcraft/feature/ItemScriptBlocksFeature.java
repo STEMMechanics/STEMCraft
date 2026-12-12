@@ -4,10 +4,23 @@ import dev.stemcraft.STEMCraft;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.service.rules.ScriptEvent;
 import dev.stemcraft.service.rules.ItemUseScriptEditor;
+import dev.stemcraft.service.rules.RulePositions;
+import com.destroystokyo.paper.event.player.PlayerLaunchProjectileEvent;
+import org.bukkit.FluidCollisionMode;
+import org.bukkit.block.Block;
+import org.bukkit.entity.AbstractArrow;
+import org.bukkit.entity.EnderPearl;
+import org.bukkit.entity.Item;
+import org.bukkit.entity.Projectile;
+import org.bukkit.event.entity.EntityShootBowEvent;
+import org.bukkit.event.entity.ProjectileHitEvent;
 import dev.stemcraft.api.service.config.ConfigSubscription;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.NamespacedKey;
+import org.bukkit.Material;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockDropItemEvent;
 import org.bukkit.Particle;
 import org.bukkit.SoundCategory;
 import org.bukkit.block.data.type.Bed;
@@ -22,6 +35,7 @@ import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
@@ -76,6 +90,24 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
         }
     }
 
+    private static final int MAX_TRACKED_PROJECTILES = 2048;
+    private static final long PROJECTILE_LIFETIME_MS = 120_000L;
+    private record ProjectileValue(ItemStack item, Location location, Block block, boolean pearl) {}
+    private record MiningKey(UUID owner, UUID world, int x,int y,int z) {
+        static MiningKey of(Player player, Location at) {
+            return new MiningKey(player.getUniqueId(),at.getWorld().getUID(),at.getBlockX(),at.getBlockY(),at.getBlockZ());
+        }
+    }
+    private record MiningValue(String id, ItemStack tool, int tick) {}
+    private record DropValue(BlockDropItemEvent event, ItemStack tool, List<ItemStack> staged) {}
+    private final Map<MiningKey,MiningValue> mining = new HashMap<>();
+    private record DroppedValue(String id,UUID owner,Item entity,int amount,long deadline) {}
+    private final Map<UUID,DroppedValue> droppedItems=new HashMap<>();
+    private record Shot(UUID player, String id, ItemStack item, long expiresAt) {}
+    private record PearlTeleport(Location impact,long expiresAt) {}
+    private final Map<UUID,Shot> shots = new LinkedHashMap<>();
+    private final Map<UUID,PearlTeleport> pearlTeleports = new HashMap<>();
+
     private record HeldKey(String item, ItemScriptProgram.Trigger trigger) { }
     private record HeldState(Definition definition, long nextTick, ItemScriptProgram.GuardState guards) { }
     private record Running(String item, Definition definition) { }
@@ -119,6 +151,21 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
         rootSubscription = api.config().onChange("config.yml", "custom-items", event -> queueScriptReload());
         api.tasks().repeating(HOLD_TASK, HOLD_SCAN_TICKS, HOLD_SCAN_TICKS, this::tickHeld);
         api.events().register(PlayerInteractEvent.class, this::interact, EventPriority.HIGH, false);
+        api.events().register(PlayerLaunchProjectileEvent.class, event ->
+            launch(event.getPlayer(),event.getProjectile(),event.getItemStack()), EventPriority.MONITOR,true);
+        api.events().register(EntityShootBowEvent.class, event -> {
+            if (event.getEntity() instanceof Player player && event.getProjectile() instanceof Projectile projectile) {
+                ItemStack item = event.getConsumable();
+                if (api.items().getCustomItemId(item) == null && projectile instanceof AbstractArrow arrow) item=arrow.getItemStack();
+                if (api.items().getCustomItemId(item) == null) item=event.getBow();
+                launch(player,projectile,item);
+            }
+        },EventPriority.MONITOR,true);
+        api.events().register(ProjectileHitEvent.class, this::impact, EventPriority.MONITOR,true);
+        api.events().register(BlockBreakEvent.class,this::snapshotMiningTool,EventPriority.MONITOR,true);
+        api.events().register(PlayerDropItemEvent.class,this::trackDroppedItem,EventPriority.MONITOR,true);
+        api.events().register(BlockDropItemEvent.class,this::miningDrops,EventPriority.HIGHEST,true);
+        api.events().register(PlayerTeleportEvent.class, this::replacePearlTeleport, EventPriority.HIGHEST,true);
         api.events().register(PlayerMoveEvent.class, event -> {
             Running cast = casting.get(event.getPlayer().getUniqueId());
             if (cast != null && cast.definition().policy().move() && event.hasChangedPosition()) {
@@ -160,6 +207,10 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
         for (UUID player : casting.keySet()) stopTasks(player);
         casting.clear();
         cooldowns.clear();
+        shots.clear();
+        mining.clear();
+        droppedItems.clear();
+        pearlTeleports.clear();
     }
 
     boolean suppressDeathDrop(ItemStack stack) {
@@ -404,6 +455,153 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
         return value;
     }
 
+    void launch(Player player,Projectile projectile,ItemStack stack) {
+        String id = api.items().getCustomItemId(stack);
+        Definition definition = id == null ? null : definitions.get(id);
+        if (definition == null || !definition.policy().allows(player.getWorld().getName())
+            || !player.isOnline() || player.isDead()) return;
+        var launch = definition.events().get(ItemScriptProgram.Trigger.PROJECTILE_LAUNCH);
+        var impact = definition.events().get(ItemScriptProgram.Trigger.PROJECTILE_IMPACT);
+        if (launch == null && impact == null || shots.containsKey(projectile.getUniqueId())) return;
+        long now = nowMillis.getAsLong();
+        shots.values().removeIf(shot -> shot.expiresAt() <= now);
+        if (impact != null) {
+            if (shots.size() >= MAX_TRACKED_PROJECTILES) shots.keySet().remove(shots.keySet().iterator().next());
+            shots.put(projectile.getUniqueId(), new Shot(player.getUniqueId(),id,stack.clone(),now+PROJECTILE_LIFETIME_MS));
+        }
+        if (launch != null) execute(player,id,ItemScriptProgram.Trigger.PROJECTILE_LAUNCH,launch.program(),
+            new ItemScriptProgram.GuardState(),0L,new ProjectileValue(stack,projectile.getLocation(),null,false));
+    }
+
+    void impact(ProjectileHitEvent event) {
+        Projectile projectile=event.getEntity();
+        Shot shot=shots.remove(projectile.getUniqueId());
+        if (shot == null || shot.expiresAt() <= nowMillis.getAsLong()
+            || !(projectile.getShooter() instanceof Player player) || !shot.player().equals(player.getUniqueId())
+            || !player.isOnline() || player.isDead() || !player.getWorld().equals(projectile.getWorld())) return;
+        var definition=definitions.get(shot.id());
+        if (definition == null || !definition.policy().allows(player.getWorld().getName())) return;
+        var program=definition.events().get(ItemScriptProgram.Trigger.PROJECTILE_IMPACT);
+        if (program == null) return;
+        execute(player,shot.id(),ItemScriptProgram.Trigger.PROJECTILE_IMPACT,program.program(),
+            new ItemScriptProgram.GuardState(),0L,new ProjectileValue(shot.item(),projectile.getLocation(),event.getHitBlock(),
+                projectile instanceof EnderPearl));
+    }
+
+    void replacePearlTeleport(PlayerTeleportEvent event) {
+        if (event.getCause() != PlayerTeleportEvent.TeleportCause.ENDER_PEARL || event.getTo() == null) return;
+        var marker=pearlTeleports.get(event.getPlayer().getUniqueId());
+        if (marker == null || marker.expiresAt() <= nowMillis.getAsLong()) return;
+        Location to=event.getTo();
+        if (marker.impact().getWorld().equals(to.getWorld()) && marker.impact().distanceSquared(to) <= 9D) {
+            pearlTeleports.remove(event.getPlayer().getUniqueId());
+            event.setCancelled(true);
+        }
+    }
+
+    static void pull(Player player,RulePositions.Point point,double speed) {
+        if (player.isInsideVehicle() || player.isGliding() || player.getGameMode() == org.bukkit.GameMode.SPECTATOR) return;
+        var world=player.getWorld();
+        if (point.world() != null && !world.getUID().equals(point.world())) return;
+        Location start=player.getEyeLocation();
+        var vector=new org.bukkit.util.Vector(point.x()-start.getX(),point.y()-start.getY(),point.z()-start.getZ());
+        double distance=vector.length();
+        if (!Double.isFinite(distance) || distance < .25 || distance > 32) return;
+        var direction=vector.multiply(1/distance);
+        double reach=Math.min(distance,4);
+        for (double step=.5;step<reach+.5;step+=.5) {
+            var sample=start.clone().add(direction.clone().multiply(Math.min(step,reach)));
+            if (!world.isChunkLoaded(sample.getBlockX() >> 4,sample.getBlockZ() >> 4)) return;
+        }
+        var block=world.rayTraceBlocks(start,direction,reach,FluidCollisionMode.NEVER,true);
+        if (block != null) reach=Math.min(reach,block.getHitPosition().distance(start.toVector())-.65);
+        if (reach < .25) return;
+        player.setVelocity(direction.multiply(Math.min(Math.clamp(speed,.1,1.5),reach*.35)));
+    }
+
+    void snapshotMiningTool(BlockBreakEvent event) {
+        if (dev.stemcraft.service.rules.WorkshopFloor.isBreakCheck(event)) return;
+        if (!event.isDropItems()) return;
+        Player player=event.getPlayer();
+        if (player.getGameMode() != org.bukkit.GameMode.SURVIVAL) return;
+        ItemStack tool=player.getInventory().getItemInMainHand();
+        String id=api.items().getCustomItemId(tool);
+        var definition=id == null ? null : definitions.get(id);
+        if (definition == null || !definition.events().containsKey(ItemScriptProgram.Trigger.BLOCK_DROPS)) return;
+        int tick=Bukkit.getCurrentTick();
+        mining.entrySet().removeIf(entry -> entry.getValue().tick() != tick);
+        if (mining.size() >= MAX_TRACKED_PROJECTILES) return;
+        mining.put(MiningKey.of(player,event.getBlock().getLocation()),new MiningValue(id,tool.clone(),tick));
+    }
+
+    void miningDrops(BlockDropItemEvent event) {
+        Player player=event.getPlayer();
+        Location at=event.getBlockState().getLocation();
+        MiningValue tool=mining.remove(MiningKey.of(player,at));
+        if (tool == null || tool.tick() != Bukkit.getCurrentTick() || event.isCancelled()) return;
+        var definition=definitions.get(tool.id());
+        if (definition == null || !definition.policy().allows(player.getWorld().getName())) return;
+        var program=definition.events().get(ItemScriptProgram.Trigger.BLOCK_DROPS);
+        if (program == null) return;
+        var drops=new DropValue(event,tool.tool(),new java.util.ArrayList<>());
+        execute(player,tool.id(),ItemScriptProgram.Trigger.BLOCK_DROPS,program.program(),new ItemScriptProgram.GuardState(),
+            0L,null,drops);
+        if (drops.staged().isEmpty()) return;
+        // Paper's event list supports removals but not new entities. Spawn additional
+        // stacks only once the final cancellation result is known.
+        api.tasks().nextTick(() -> {
+            if (event.isCancelled() || !at.getWorld().isChunkLoaded(at.getBlockX() >> 4,at.getBlockZ() >> 4)) return;
+            for (ItemStack stack : drops.staged())
+                at.getWorld().dropItemNaturally(at.clone().add(.5,.5,.5),stack);
+        });
+    }
+
+    void trackDroppedItem(PlayerDropItemEvent event) {
+        if (event.isCancelled() || droppedItems.size() >= 512) return;
+        var entity=event.getItemDrop();
+        var stack=entity.getItemStack();
+        String id=api.items().getCustomItemId(stack);
+        var definition=id == null ? null : definitions.get(id);
+        if (definition == null || !definition.events().containsKey(ItemScriptProgram.Trigger.DROPPED_SETTLED)) return;
+        droppedItems.put(entity.getUniqueId(),
+            new DroppedValue(id,event.getPlayer().getUniqueId(),entity,stack.getAmount(),nowMillis.getAsLong()+30_000L));
+    }
+
+    private void tickDroppedItems() {
+        if (droppedItems.isEmpty()) return;
+        long now=nowMillis.getAsLong();
+        for (DroppedValue value : List.copyOf(droppedItems.values())) {
+            var entity=value.entity();
+            var stack=entity.getItemStack();
+            if (now >= value.deadline() || !entity.isValid() || entity.isDead()
+                || stack.getAmount() != value.amount() || !value.id().equals(api.items().getCustomItemId(stack))) {
+                droppedItems.remove(entity.getUniqueId());
+                continue;
+            }
+            if (!entity.isOnGround() || entity.getVelocity().lengthSquared() > .025) continue;
+            droppedItems.remove(entity.getUniqueId());
+            Player player=Bukkit.getPlayer(value.owner());
+            var definition=definitions.get(value.id());
+            if (player == null || !player.isOnline() || !player.getWorld().equals(entity.getWorld())
+                || definition == null || !definition.policy().allows(entity.getWorld().getName())) continue;
+            var program=definition.events().get(ItemScriptProgram.Trigger.DROPPED_SETTLED);
+            if (program != null) execute(player,value.id(),ItemScriptProgram.Trigger.DROPPED_SETTLED,program.program(),
+                new ItemScriptProgram.GuardState(),0L,null,null,value);
+        }
+    }
+
+    static boolean moveDroppedItem(Item entity,RulePositions.Point point) {
+        if (!entity.isValid() || entity.isDead()) return false;
+        var world=entity.getWorld();
+        if (point.world() != null && !point.world().equals(world.getUID())) return false;
+        var at = new Location(world,point.x(),point.y(),point.z());
+        if (at.getY() < world.getMinHeight() || at.getY() >= world.getMaxHeight()
+            || !world.isChunkLoaded(at.getBlockX() >> 4,at.getBlockZ() >> 4)
+            || at.distanceSquared(entity.getLocation()) > 16L*16L || !world.getWorldBorder().isInside(at)
+            || !at.getBlock().isPassable()) return false;
+        return entity.teleport(at);
+    }
+
     private void interact(PlayerInteractEvent event) {
         if (event.getHand() != EquipmentSlot.HAND) return;
         Action action = event.getAction();
@@ -495,6 +693,7 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
     }
 
     private void tickHeld() {
+        tickDroppedItems();
         if (!hasPassiveScripts) return;
         holdingTick += HOLD_SCAN_TICKS;
         for (Player player : Bukkit.getOnlinePlayers()) advanceHeld(player, holdingTick);
@@ -526,7 +725,10 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
             var definition = definitions.get(id);
             if (!definition.policy().allows(world)) continue;
             for (var trigger : ItemScriptProgram.Trigger.values()) {
-                if (trigger == ItemScriptProgram.Trigger.USE || (!presentItem.getValue() && !definition.carried(trigger)))
+                if (trigger == ItemScriptProgram.Trigger.USE || trigger == ItemScriptProgram.Trigger.PROJECTILE_LAUNCH
+                    || trigger == ItemScriptProgram.Trigger.PROJECTILE_IMPACT || trigger == ItemScriptProgram.Trigger.BLOCK_DROPS
+                    || trigger == ItemScriptProgram.Trigger.DROPPED_SETTLED
+                    || (!presentItem.getValue() && !definition.carried(trigger)))
                     continue;
                 var event = definition.events().get(trigger);
                 if (event == null) continue;
@@ -566,10 +768,84 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
 
     private boolean execute(Player player, String id, ItemScriptProgram.Trigger trigger, ItemScriptProgram program, ItemScriptProgram.GuardState guards,
                             long tick) {
+        return execute(player,id,trigger,program,guards,tick,null);
+    }
+
+    private boolean execute(Player player,String id,ItemScriptProgram.Trigger trigger,ItemScriptProgram program,
+                            ItemScriptProgram.GuardState guards,long tick,ProjectileValue eventValue) {
+        return execute(player,id,trigger,program,guards,tick,eventValue,null);
+    }
+
+    private boolean execute(Player player,String id,ItemScriptProgram.Trigger trigger,ItemScriptProgram program,
+                            ItemScriptProgram.GuardState guards,long tick,ProjectileValue eventValue,DropValue dropValue) {
+        return execute(player,id,trigger,program,guards,tick,eventValue,dropValue,null);
+    }
+
+    private boolean execute(Player player,String id,ItemScriptProgram.Trigger trigger,ItemScriptProgram program,
+                            ItemScriptProgram.GuardState guards,long tick,ProjectileValue eventValue,DropValue dropValue,DroppedValue dropped) {
         class RuntimeContext implements ItemScriptProgram.Context {
             private boolean teleported;
             @Override public Location respawnPoint() { return validBedLanding(player); }
             @Override public Location playerLocation() { return player.getLocation(); }
+            @Override public Location eventLocation() {
+                if (dropped != null) return dropped.entity().getLocation();
+                return dropValue != null ? dropValue.event().getBlockState().getLocation()
+                    : eventValue == null ? null : eventValue.location();
+            }
+            @Override public Block impactBlock() { return dropValue != null ? dropValue.event().getBlock()
+                : eventValue == null ? null : eventValue.block(); }
+            @Override public Material eventBlockMaterial() {
+                return dropValue == null ? ItemScriptProgram.Context.super.eventBlockMaterial() : dropValue.event().getBlockState().getType();
+            }
+            @Override public ItemStack projectileItem() {
+                if (dropped != null) return dropped.entity().getItemStack();
+                return dropValue != null ? dropValue.tool()
+                : eventValue == null ? null : eventValue.item(); }
+            @Override public void moveDropped(RulePositions.Point point) {
+                if (dropped != null) moveDroppedItem(dropped.entity(),point);
+            }
+            @Override public void clearDrops() {
+                if (dropValue == null) return;
+                dropValue.event().getItems().clear();
+                dropValue.staged().clear();
+            }
+            @Override public void changeDropMaterial(Material from,Material to) {
+                if (dropValue == null || from == to) return;
+                for (Item entity : dropValue.event().getItems()) {
+                    var old=entity.getItemStack();
+                    if (old.getType() != from) continue;
+                    var replacement=new ItemStack(to);
+                    int count=Math.min(old.getAmount(),replacement.getMaxStackSize());
+                    replacement.setAmount(count);
+                    entity.setItemStack(replacement);
+                    for (int remaining=old.getAmount()-count;remaining>0 && dropValue.staged().size() < 8;
+                         remaining-=replacement.getMaxStackSize())
+                        writeDrop(to,remaining,false);
+                }
+            }
+            @Override public void writeDrop(Material material,int amount,boolean replace) {
+                if (dropValue == null) return;
+                var stack = new ItemStack(material);
+                stack.setAmount(Math.min(stack.getMaxStackSize(),amount));
+                if (replace) {
+                    dropValue.staged().clear();
+                    var items=dropValue.event().getItems();
+                    if (!items.isEmpty()) {
+                        items.getFirst().setItemStack(stack);
+                        items.subList(1,items.size()).clear();
+                        return;
+                    }
+                }
+                if (dropValue.staged().size() < 8) dropValue.staged().add(stack);
+            }
+            @Override public void pull(RulePositions.Point point,double speed) {
+                if (eventValue != null && eventValue.pearl()) {
+                    long now=nowMillis.getAsLong();
+                    pearlTeleports.values().removeIf(marker -> marker.expiresAt() <= now);
+                    pearlTeleports.put(player.getUniqueId(),new PearlTeleport(eventValue.location(),now+400L));
+                }
+                ItemScriptBlocksFeature.pull(player,point,speed);
+            }
             @Override public boolean teleport(Location location) {
                 boolean success = player.teleport(location, PlayerTeleportEvent.TeleportCause.PLUGIN);
                 teleported |= success;
@@ -620,8 +896,12 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
                 }
             }
             @Override public void extension(String action, Map<String,Object> args) {
+                var values=new LinkedHashMap<String,Object>(Map.of("player",player));
+                if (eventLocation() != null) values.put("location",eventLocation());
+                if (projectileItem() != null) values.put("tool",projectileItem().clone());
+                if (impactBlock() != null) values.put("block",impactBlock());
                 api.rules().scriptBlocks().execute(action,
-                    new ScriptEvent(ItemUseScriptEditor.context(id),trigger.id,Map.of("player",player)),args);
+                    new ScriptEvent(ItemUseScriptEditor.context(id),trigger.id,Map.copyOf(values)),args);
             }
             @Override public void effect(PotionEffectType effect, int durationTicks, int amplifier) {
                 player.addPotionEffect(new PotionEffect(effect, durationTicks, amplifier, true, false));

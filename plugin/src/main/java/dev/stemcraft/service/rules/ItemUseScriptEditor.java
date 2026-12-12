@@ -30,11 +30,23 @@ public final class ItemUseScriptEditor {
     private static final String ONCE = "run-once";
     private static final String THROTTLE = "run-after-cooldown";
     private static final List<String> PASSIVE = List.of(REPEAT, CARRIED);
-    private static final List<String> ANY = List.of(USE, REPEAT, CARRIED);
+    private static final String PROJECTILE_LAUNCH = "item-projectile-launch";
+    private static final String PROJECTILE_IMPACT = "item-projectile-impact";
+    private static final String BLOCK_DROPS = "item-block-drops";
+    private static final String DROPPED_SETTLED = "item-dropped-settled";
+    private static final List<String> ANY = List.of(USE, REPEAT, CARRIED, PROJECTILE_LAUNCH, PROJECTILE_IMPACT, BLOCK_DROPS, DROPPED_SETTLED);
     private static final List<ScriptHat> ITEM_HATS = List.of(
         event(USE, "When", "uses this item"),
         event(REPEAT, "While", "holds this item"),
-        event(CARRIED, "While", "carries this item")
+        event(CARRIED, "While", "carries this item"),
+        new ScriptHat(PROJECTILE_LAUNCH,"When","launches this item",PROJECTILE_LAUNCH,
+            Map.of("player","player","tool","projectile item","location","launch location"),Set.of(ScriptContext.ITEM)),
+        new ScriptHat(PROJECTILE_IMPACT,"When a projectile from this item hits","",PROJECTILE_IMPACT,
+            Map.of("player","shooter","tool","projectile item","location","impact location","block","hit block"),Set.of(ScriptContext.ITEM)),
+        new ScriptHat(BLOCK_DROPS,"When","breaks a block with this item",BLOCK_DROPS,
+            Map.of("player","player","tool","tool","location","broken location","block","broken block"),Set.of(ScriptContext.ITEM)),
+        new ScriptHat(DROPPED_SETTLED,"When this dropped item lands","",DROPPED_SETTLED,
+            Map.of("player","who dropped it","tool","dropped stack","location","landing location"),Set.of(ScriptContext.ITEM))
     );
     private static final Map<String, String> PLAYER = Map.of("player", "event.player");
 
@@ -81,6 +93,7 @@ public final class ItemUseScriptEditor {
         List<Map<String, Object>> catalogue = new ArrayList<>(extensions.eventCatalogue(context, CONTEXT, ITEM_HATS));
         catalogue.addAll(RuleMobActions.catalogue(ANY));
         catalogue.addAll(RuleSignals.catalogue(ANY));
+        catalogue.addAll(RuleWorldActions.catalogue(ANY));
         catalogue.add(RuleMobSpawns.customBlock(ANY));
         catalogue.addAll(List.of(
             block("if-expression", "if", "control", ANY, List.of(Map.of("id","test","kind","expression")), true),
@@ -107,6 +120,15 @@ public final class ItemUseScriptEditor {
             playerLevelSetter("set-player-air","set air of",300), playerLevelSetter("set-player-food","set food level of",20),
             listChange("add-player-to-list","add player","to list"),
             listChange("remove-player-from-list","remove player","from list"),
+            dropWrite("replace-drops","replace drops with"), dropWrite("add-to-drops","add to drops"),
+            block("clear-drops","clear drops","drops",List.of(BLOCK_DROPS),List.of(),false),
+            block("change-drop-material","change drops of","drops",List.of(BLOCK_DROPS),List.of(
+                Map.of("id","material","kind","text","label","","initial","minecraft:cobblestone"),
+                Map.of("id","new-material","kind","text","label","to","initial","minecraft:clay_ball")),false),
+            block("move-dropped-item","move this dropped item","items",List.of(DROPPED_SETTLED),
+                List.of(Map.of("id","position","kind","position")),false),
+            block("pull-player","pull the event player","target",ANY,List.of(
+                Map.of("id","position","kind","position"),Map.of("id","speed","kind","number-value","initial",1)),false),
             block("teleport", "teleport", "action", List.of(USE), List.of(eventPlayer(), Map.of("id","position","kind","position")), false),
             block("effect", "give", "target", ANY, List.of(eventPlayer(), choice("effect", "effect", EFFECTS.getFirst(), List.copyOf(effectOptions)),
                 number("duration-ticks", "for", 1, 1200, 30, "ticks"), number("amplifier", "amplifier", 0, 4, 0, "")), false)
@@ -114,7 +136,7 @@ public final class ItemUseScriptEditor {
         return RuleWorkspace.field(FIELD, visual, catalogue, Map.of("root-type", ROOT, "root-context", CONTEXT,
             "root-default", Map.of("type", ROOT), "max-blocks", 128, "max-depth", 16, "item-use-editor", "true",
             "workspace-context", context, "reporters", ConsumableScriptBlocks.reporters().stream()
-                .filter(row -> Set.of("entry-count","entry-item","player-health","player-max-health",RuleExpressions.STOPWATCH_SECONDS).contains(row.get("id")) || RulePlayerLevels.REPORTERS.contains(row.get("id"))).toList(), "instructions", "Add an event, then snap the actions underneath."));
+                .filter(row -> Set.of("entry-material","entry-count","entry-item","player-health","player-max-health",RuleExpressions.STOPWATCH_SECONDS).contains(row.get("id")) || RulePlayerLevels.REPORTERS.contains(row.get("id"))).toList(), "instructions", "Add an event, then snap the actions underneath."));
     }
 
     private static void collectEffects(Object node, Set<String> effects) {
@@ -235,6 +257,25 @@ public final class ItemUseScriptEditor {
                 if (row.containsKey("else")) visual.put("otherwise",visualBlocks(row.get("else"),depth+1));
                 return visual;
             }
+            if (row.containsKey("clear-drops")) return Map.<String,Object>of("type","clear-drops");
+            if (row.containsKey("change-drop-material")) {
+                var drop=map(row.get("change-drop-material"));
+                return Map.<String,Object>of("type","change-drop-material","material",string(drop.get("material")),
+                    "new-material",string(drop.get("new-material")));
+            }
+            for(String action : List.of("replace-drops","add-to-drops")) if (row.containsKey(action)) {
+                var drop = map(row.get(action));
+                return Map.<String,Object>of("type",action,"material",string(drop.get("material")),"amount",
+                    RuleExpressions.basicNumber(drop.get("amount")));
+            }
+            if (row.containsKey("move-dropped-item"))
+                return Map.<String,Object>of("type","move-dropped-item","position",
+                    RulePositions.normalizeItemLocation(map(row.get("move-dropped-item")).get("position")));
+            if (row.containsKey("pull-player")) {
+                var pull = map(row.get("pull-player"));
+                return Map.<String,Object>of("type","pull-player","position",RulePositions.normalizeItemLocation(pull.get("position")),
+                    "speed",RuleExpressions.basicNumber(pull.get("speed")));
+            }
             if (row.containsKey("teleport")) {
                 var teleport = map(row.get("teleport"));
                 checkPlayer(teleport);
@@ -280,6 +321,11 @@ public final class ItemUseScriptEditor {
             }
             for (String action : RuleMobActions.ACTIONS) if (row.containsKey(action)) {
                 var visual = new LinkedHashMap<>(RuleMobActions.validate(action,map(row.get(action)),true));
+                visual.put("type",action);
+                return Map.copyOf(visual);
+            }
+            for (String action : RuleWorldActions.ACTIONS) if (row.containsKey(action)) {
+                var visual = new LinkedHashMap<>(RuleWorldActions.validate(action,map(row.get(action)),true));
                 visual.put("type",action);
                 return Map.copyOf(visual);
             }
@@ -361,6 +407,18 @@ public final class ItemUseScriptEditor {
                     }
                     yield result;
                 }
+                case "clear-drops" -> Map.<String,Object>of(type,Map.of());
+                case "change-drop-material" -> Map.<String,Object>of(type,Map.of("material",string(node.get("material")),
+                    "new-material",string(node.get("new-material"))));
+                case "replace-drops", "add-to-drops" -> {
+                    if (!BLOCK_DROPS.equals(event)) throw invalid("Put this block under the custom tool’s block-drop event.");
+                    yield Map.<String,Object>of(type,Map.of("material",string(node.get("material")),
+                        "amount",RuleExpressions.basicNumber(node.get("amount"))));
+                }
+                case "move-dropped-item" -> Map.<String,Object>of(type,Map.of("position",
+                    RulePositions.normalizeItemLocation(node.get("position"))));
+                case "pull-player" -> Map.<String,Object>of(type,Map.of("position",RulePositions.normalizeItemLocation(node.get("position")),
+                    "speed",RuleExpressions.basicNumber(node.get("speed"))));
                 case "teleport" -> {
                     if (!"respawn-point".equals(map(node.get("position")).get("kind")))
                         throw invalid("Connect the player’s respawn point to Teleport.");
@@ -408,6 +466,7 @@ public final class ItemUseScriptEditor {
                 }
                 default -> {
                     if (RuleMobActions.ACTIONS.contains(type)) yield Map.<String,Object>of(type,RuleMobActions.validate(type,node,true));
+                    if (RuleWorldActions.ACTIONS.contains(type)) yield Map.<String,Object>of(type,RuleWorldActions.validate(type,node,true));
                     if (RuleSignals.ACTIONS.contains(type)) yield Map.<String,Object>of(type,RuleSignals.validate(type,node,true));
                     if (!type.matches("[a-z0-9_.-]+:[a-z0-9_./-]+")) throw invalid("Unknown item action: " + type + ".");
                     yield Map.<String,Object>of("extension", Map.of("id", type, "args", extensionArguments(node)));
@@ -454,6 +513,12 @@ public final class ItemUseScriptEditor {
         if ("owner".equals(player)) return "owner";
         if ("current".equals(player)) return "current";
         throw invalid("Connect the item event player or the current player in a loop.");
+    }
+
+    private static Map<String,Object> dropWrite(String id,String label) {
+        return block(id,label,"drops",List.of(BLOCK_DROPS),List.of(
+            Map.of("id","material","kind","text","label","item","initial","minecraft:emerald","min",1,"max",80),
+            Map.of("id","amount","kind","number-value","initial",1)),false);
     }
 
     private static Map<String,Object> playerLevelSetter(String id,String label,int initial) {

@@ -15,12 +15,19 @@ import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.Mob;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerInteractEntityEvent;
+import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.block.Action;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.block.Block;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.event.world.WorldUnloadEvent;
@@ -53,16 +60,24 @@ public final class ScopeScriptBlocks implements EditorWebModule {
     private static final String SUNSET = "world-sunset";
     private static final String CLOCK_TASK = "scriptblocks:world-clock";
     private static final Map<String,String> WALK_VALUES = Map.of("player","player","from","previous location","to","new location");
-    private static final Set<String> PLAYER_EVENTS = Set.of(JOIN,ENTER,LEAVE,WALK);
+    private static final String BLOCK_CLICK = "player-clicked-block";
+    private static final String BLOCK_PLACE = "player-placed-block";
+    private static final String MOB_INTERACT = "player-clicked-mob";
+    private static final Map<String,String> BLOCK_VALUES = Map.of("player","player","block","block","location","location");
+    private static final Set<String> PLAYER_EVENTS = Set.of(JOIN,ENTER,LEAVE,WALK,BLOCK_CLICK,BLOCK_PLACE,MOB_INTERACT);
     private static final int MAX_DEFINITIONS_PER_PACK = 24;
     private static final int MAX_BODY_BLOCKS = 24;
     private static final int MAX_RUNS_PER_EVENT = 32;
     private static final Gson JSON = new Gson();
-    private static final List<ScriptHat> HATS = List.of(
+    private static final List<ScriptHat> HATS = WorldInteractionScriptEvents.append(List.of(
         hat(JOIN,"when a player joins the server",Map.of("player","Player"),SERVER),
         hat(ENTER,"when a player enters a world",Map.of("player","Player"),SERVER,WORLD),
         hat(LEAVE,"when a player leaves a world",Map.of("player","Player"),SERVER,WORLD),
         hat(WALK,"when a player walks to another block",WALK_VALUES,SERVER,WORLD),
+        hat(BLOCK_CLICK,"when a player right-clicks a block",BLOCK_VALUES,SERVER,WORLD,PLAYER),
+        hat(BLOCK_PLACE,"when a player places a block",BLOCK_VALUES,SERVER,WORLD,PLAYER),
+        hat(MOB_INTERACT,"when a player right-clicks a mob",Map.of("player","player","mob","mob","location","location"),
+            SERVER,WORLD,PLAYER),
         hat(SUNRISE,"when the sun rises",Map.of("location","world spawn"),WORLD),
         hat(SUNSET,"when the sun sets",Map.of("location","world spawn"),WORLD),
         playerHat(JOIN,"joins the server"),
@@ -72,8 +87,9 @@ public final class ScopeScriptBlocks implements EditorWebModule {
         hat("mob-spawned","when a mob appears",Map.of("mob","Mob","location","Spawn location"),SERVER,WORLD),
         hat("mob-hurt","when a mob takes damage",Map.of("mob","Mob","damage","Damage","cause","Cause","damager","Attacker","location","Location"),SERVER,WORLD),
         hat("mob-attacked","when a mob attacks",Map.of("mob","Mob","target","Target","damage","Damage","location","Location"),SERVER,WORLD),
+        hat("mob-shot-projectile","when a mob shoots",Map.of("mob","Mob","location","Location","target","Projectile"),SERVER,WORLD),
         hat("mob-died","when a mob dies",Map.of("mob","Mob","location","Death location","items","Drops"),SERVER,WORLD)
-    );
+    ),BODY_CONTEXT);
 
     private final STEMCraft plugin;
     private final STEMCraftAPI api;
@@ -84,6 +100,7 @@ public final class ScopeScriptBlocks implements EditorWebModule {
     private final Set<String> logged = new LinkedHashSet<>();
     private final List<Listener> listeners = new ArrayList<>();
     private AutoCloseable mobSubscription;
+    private WorldInteractionScriptEvents interactionEvents;
     private ServerScriptEditor serverEditor;
     private PlayerScriptEditor playerEditor;
     private SharedPlayerScript sharedPlayerScript;
@@ -136,16 +153,48 @@ public final class ScopeScriptBlocks implements EditorWebModule {
             sharedPlayerScript.reset(player.getUniqueId());
         },EventPriority.MONITOR,false));
         listeners.add(api.events().register(PlayerMoveEvent.class,this::walk,EventPriority.MONITOR,true));
+        listeners.add(api.events().register(PlayerInteractEvent.class,event -> {
+            if (event.getAction() == Action.RIGHT_CLICK_BLOCK && event.getHand() == EquipmentSlot.HAND
+                && event.useInteractedBlock() != org.bukkit.event.Event.Result.DENY)
+                blockEvent(BLOCK_CLICK,event.getPlayer(),event.getClickedBlock());
+        },EventPriority.MONITOR,true));
+        listeners.add(api.events().register(BlockPlaceEvent.class,event -> {
+            // Real Bukkit placements can be single or multi-block. Ignore synthetic protection probes.
+            if (event.canBuild() && (event.getClass() == BlockPlaceEvent.class
+                || event.getClass() == org.bukkit.event.block.BlockMultiPlaceEvent.class))
+                blockEvent(BLOCK_PLACE,event.getPlayer(),event.getBlockPlaced());
+        },EventPriority.MONITOR,true));
+        listeners.add(api.events().register(PlayerInteractEntityEvent.class,event -> {
+            var player = event.getPlayer();
+            if (event.getHand() != EquipmentSlot.HAND || player.hasMetadata("NPC") ||
+                !(event.getRightClicked() instanceof Mob mob) || mob.hasMetadata("NPC")) return;
+            if (!hasPhysicalEvent(MOB_INTERACT)) return;
+            var location = mob.getLocation();
+            var name = mob.customName();
+            dispatch(MOB_INTERACT,mob.getWorld(),Map.of("player",player,"mob",mob,"location",location,
+                "mob-location",location,"mob-name",name == null ? mob.getName() :
+                    net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText().serialize(name),
+                "mob-type",mob.getType().getKey().asString()));
+        },EventPriority.MONITOR,true));
         listeners.add(api.events().register(WorldUnloadEvent.class,event -> clocks.remove(event.getWorld().getUID()),
             EventPriority.MONITOR,true));
+        var dataFolder = plugin.getDataFolder();
+        if (dataFolder != null && java.nio.file.Files.isDirectory(dataFolder.toPath().resolve("scriptblocks-floor")))
+            Bukkit.getWorlds().forEach(world -> dev.stemcraft.service.rules.WorkshopFloor.recover(plugin,world));
+        listeners.add(api.events().register(org.bukkit.event.world.ChunkLoadEvent.class,event ->
+            dev.stemcraft.service.rules.WorkshopFloor.recoverChunk(plugin,event.getWorld(),event.getChunk().getX(),event.getChunk().getZ()),
+            EventPriority.MONITOR,false));
         api.tasks().repeating(CLOCK_TASK,10L,10L,this::tickClocks);
         mobSubscription = MobScriptEvents.listen(this::mob);
+        interactionEvents = new WorldInteractionScriptEvents(api,this::hasPhysicalEvent,this::dispatch);
+        interactionEvents.enable(listeners);
     }
 
     void disable() {
         listeners.forEach(HandlerList::unregisterAll);
         listeners.clear();
         api.tasks().cancel(CLOCK_TASK);
+        if (interactionEvents != null) interactionEvents.disable();
         api.editorWeb().unregisterModule(this);
         if (serverEditor != null) api.editorWeb().unregisterModule(serverEditor);
         if (playerEditor != null) {
@@ -190,6 +239,20 @@ public final class ScopeScriptBlocks implements EditorWebModule {
         dispatch(WALK,to.getWorld(),Map.of("player",player,"from",from.clone(),"to",to.clone(),"location",to.clone()));
     }
 
+    private boolean hasPhysicalEvent(String name) {
+        return hasWorldOrServerEvent(name) || sharedPlayerScript != null && sharedPlayerScript.hasEvent(name);
+    }
+
+    private static boolean isPlayerEvent(String name) {
+        return PLAYER_EVENTS.contains(name) || WorldInteractionScriptEvents.NAMES.contains(name);
+    }
+
+    private void blockEvent(String event,Player player,Block block) {
+        if (block == null || player.hasMetadata("NPC") || !hasPhysicalEvent(event)) return;
+        var location = block.getLocation();
+        dispatch(event,block.getWorld(),Map.of("player",player,"block",block,"location",location,"block-location",location));
+    }
+
     private boolean hasWorldOrServerEvent(String name) {
         return definitions.values().stream().anyMatch(definition -> definition.events().containsKey(name));
     }
@@ -223,7 +286,7 @@ public final class ScopeScriptBlocks implements EditorWebModule {
             "mob-died".equals(signal.event()) ? signal.mob().getKiller() : null;
         if (player != null && player.isOnline()) values.put("player",player);
         if (signal.other() != null && "mob-hurt".equals(signal.event())) values.put("damager",signal.other());
-        if (signal.other() != null && "mob-attacked".equals(signal.event())) values.put("target",signal.other());
+        if (signal.other() != null && Set.of("mob-attacked","mob-shot-projectile").contains(signal.event())) values.put("target",signal.other());
         if (signal.damage() != null) values.put("damage",signal.damage());
         if ("mob-died".equals(signal.event())) values.put("items",signal.drops());
         dispatch(signal.event(),world,values);
@@ -241,7 +304,7 @@ public final class ScopeScriptBlocks implements EditorWebModule {
                     try {
                         var blocks = api.rules().scriptBlocks();
                         var invocation = new ScriptEvent(context(definition,event),event,data);
-                        if (WORLD.equals(definition.scope()) && PLAYER_EVENTS.contains(event) && data.get("player") instanceof Player player) {
+                        if (WORLD.equals(definition.scope()) && isPlayerEvent(event) && data.get("player") instanceof Player player) {
                             var instances = visits.computeIfAbsent(player.getUniqueId(),ignored -> new LinkedHashMap<>());
                             instances.computeIfAbsent(definition.key(),ignored -> blocks.openSharedSession()).run(program,invocation);
                         } else {
@@ -256,7 +319,7 @@ public final class ScopeScriptBlocks implements EditorWebModule {
                 }
             }
             // Shared player scripts use the same reentry guard as world/server scripts.
-            if (sharedPlayerScript != null && PLAYER_EVENTS.contains(event) && data.get("player") instanceof Player player)
+            if (sharedPlayerScript != null && isPlayerEvent(event) && data.get("player") instanceof Player player)
                 sharedPlayerScript.dispatch(event,player,data);
         } finally { running = false; }
     }
@@ -370,17 +433,24 @@ public final class ScopeScriptBlocks implements EditorWebModule {
         return switch (event) {
             case LEAVE -> Set.of("player");
             case WALK -> Set.of("player","location","from","to");
+            case WorldInteractionScriptEvents.OPEN -> Set.of("player","block","location","opened-container");
+            case WorldInteractionScriptEvents.STEP,
+                WorldInteractionScriptEvents.BELL, WorldInteractionScriptEvents.LAND, BLOCK_CLICK, BLOCK_PLACE ->
+                Set.of("player","block","location");
+            case MOB_INTERACT -> Set.of("player","mob","location");
             default -> Set.of("player","location");
         };
     }
 
     private static ScriptContext context(Definition definition,String event) {
-        Set<String> values = event == null ? Set.of("player","mob","location","from","to") :
-            PLAYER_EVENTS.contains(event) ? playerEventCapabilities(event) : switch (event) {
-                case SUNRISE, SUNSET -> Set.of();
+        Set<String> values = event == null ? Set.of("player","mob","block","location","from","to") :
+            isPlayerEvent(event) ? playerEventCapabilities(event) : switch (event) {
+                case SUNRISE, SUNSET -> Set.of("location");
+                case WorldInteractionScriptEvents.EXPLODE -> Set.of("location","blocks");
                 case "mob-hurt" -> Set.of("mob","location","damager","damage","cause");
                 case "mob-attacked" -> Set.of("mob","location","target","damage");
                 case "mob-died" -> Set.of("mob","location","items");
+                case "mob-shot-projectile" -> Set.of("mob","location","target");
                 default -> Set.of("mob","location");
             };
         return new ScriptContext(kind(definition.scope()),definition.key(),values);

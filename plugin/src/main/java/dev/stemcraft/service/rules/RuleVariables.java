@@ -96,6 +96,16 @@ public final class RuleVariables {
         else values.put(name, value);
     }
 
+    /** Stable scalar snapshot for attached mobs; world/object instances remain runtime only. */
+    Map<String,Value> scalarValues() {
+        var scalars = new java.util.TreeMap<String,Value>();
+        values.forEach((name,value) -> {
+            if (value != null && java.util.Set.of(Type.TEXT,Type.NUMBER,Type.BOOLEAN).contains(value.type()))
+                scalars.put(name,value);
+        });
+        return scalars;
+    }
+
     /** Freeze pending drop entries when their event ends; never keep its mutation callbacks. */
     void detachEventLists() {
         values.replaceAll((name, value) -> {

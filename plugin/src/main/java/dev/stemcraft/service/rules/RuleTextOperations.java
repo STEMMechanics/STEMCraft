@@ -11,7 +11,7 @@ import java.util.function.ToDoubleFunction;
 /** Text operations over code points (not UTF-16 indices), with bounded output. */
 final class RuleTextOperations {
     private static final int MAX = 512;
-    static final Set<String> TEXT = Set.of("uppercase","lowercase","title-case","substring","character-at","join","number-as-text");
+    static final Set<String> TEXT = Set.of("uppercase","lowercase","trim","title-case","substring","character-at","join","number-as-text");
     static final Set<String> NUMBER = Set.of("text-length","find-text");
 
     private RuleTextOperations() { }
@@ -38,6 +38,7 @@ final class RuleTextOperations {
         String input = bound(text.apply(node.get("text")));
         if (input == null) return null;
         return switch (id) {
+            case "trim" -> input.strip();
             case "uppercase" -> bound(input.toUpperCase(Locale.ROOT));
             case "lowercase" -> bound(input.toLowerCase(Locale.ROOT));
             case "title-case" -> title(input);

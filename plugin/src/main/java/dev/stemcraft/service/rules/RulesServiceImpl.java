@@ -28,10 +28,14 @@ public final class RulesServiceImpl extends BaseService implements RulesService 
         profiles.put(consumables.id(), consumables);
     }
 
-    @Override public void onEnable() { consumables.enable(); }
+    @Override public void onEnable() {
+        new ScriptGameActions(plugin).register(scriptBlocks);
+        consumables.enable();
+    }
 
     @Override public void onDisable() {
         consumables.disable();
+        ScriptGameActions.clearRounds();
         profiles.clear();
         scriptBlocks.clear();
     }

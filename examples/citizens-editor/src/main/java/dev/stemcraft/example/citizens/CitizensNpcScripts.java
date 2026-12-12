@@ -26,8 +26,18 @@ final class CitizensNpcScripts {
     static final String ROOT = "citizens:npc-events";
     static final String ROOT_CONTEXT = "NPC_SCRIPT";
     static final String BODY_CONTEXT = "NPC_CLICK";
-    private static final ScriptHat RIGHT_CLICK = new ScriptHat(CitizensScriptActions.CLICK, "when a player right-clicks",
-        "", BODY_CONTEXT, Map.of("player", "Player", "npc", "NPC"), Set.of(CitizensScriptActions.NPC_CONTEXT));
+    private static final ScriptHat RIGHT_CLICK = new ScriptHat(CitizensScriptActions.CLICK, "When {player} right-clicks {npc}",
+        "", BODY_CONTEXT, Map.of("player", "player", "npc", "npc"), Set.of(CitizensScriptActions.NPC_CONTEXT));
+    private static final ScriptHat ANSWER = replyHat(CitizensDialogue.ANSWER, "When {player} answers", "NPC_ANSWER");
+    private static final ScriptHat CHOICE = replyHat(CitizensDialogue.CHOICE, "When {player} chooses", "NPC_CHOICE");
+    private static final List<ScriptHat> HATS = List.of(RIGHT_CLICK, ANSWER, CHOICE);
+
+    private record Program(String event, List<?> body) { }
+
+    private static ScriptHat replyHat(String id, String label, String body) {
+        return new ScriptHat(id,label,"",body,Map.of("player","player","npc","npc","reply","reply"),
+            Set.of(CitizensScriptActions.NPC_CONTEXT));
+    }
     private static final int MAX_HATS = 4;
     private static final Gson GSON = new Gson();
     private static final List<?> EMPTY = List.of();
@@ -54,32 +64,42 @@ final class CitizensNpcScripts {
 
     static WebViewField field(ScriptBlocks blocks,NPC npc,Object saved) {
         var context = CitizensScriptActions.npcContext(npc);
-        var catalogue = new ArrayList<>(blocks.eventCatalogue(context, ROOT_CONTEXT, List.of(RIGHT_CLICK)));
-        catalogue.addAll(blocks.sharedCatalogue(BODY_CONTEXT));
+        var catalogue = new ArrayList<>(blocks.eventCatalogue(context, ROOT_CONTEXT, HATS));
+        catalogue.addAll(blocks.sharedCatalogue(BODY_CONTEXT).stream().map(block -> {
+            var common = new java.util.LinkedHashMap<>(block);
+            if (common.get("contexts") instanceof List<?> contexts && contexts.contains(BODY_CONTEXT))
+                common.put("contexts",HATS.stream().map(ScriptHat::bodyContext).toList());
+            return Map.copyOf(common);
+        }).toList());
         return blocks.workspace(FIELD,saved,catalogue,Map.of("root-type",ROOT,
             "root-context",ROOT_CONTEXT,"root-default",Map.of("type",ROOT),"max-blocks",24,"max-depth",6,
             "workspace-context",context,"reporters",blocks.sharedReporters(),"workspace-notes",true));
     }
 
     static List<List<?>> check(ScriptBlocks blocks,NPC npc,Object raw) {
+        return programs(blocks,npc,raw).stream().map(Program::body).toList();
+    }
+
+    private static List<Program> programs(ScriptBlocks blocks,NPC npc,Object raw) {
         if (!(raw instanceof List<?> roots) || roots.size() > 1) throw invalid();
         if (roots.isEmpty()) return List.of();
         if (!(roots.getFirst() instanceof Map<?,?> root) || !ROOT.equals(root.get("type")) ||
             !Set.of("type","children",ScriptWorkspaceNotes.KEY).containsAll(root.keySet()) ||
             !(root.get("children") instanceof List<?> hats) || hats.size() > MAX_HATS) throw invalid();
-        List<List<?>> programs = new ArrayList<>();
-        var context = CitizensScriptActions.npcContext(npc);
+        List<Program> programs = new ArrayList<>();
         for (Object candidate : hats) {
-            if (!(candidate instanceof Map<?,?> hat) || (!RIGHT_CLICK.id().equals(hat.get("type")) || !RIGHT_CLICK.supports(context)) ||
+            if (!(candidate instanceof Map<?,?> hat) ||
                 !Set.of("type","children").containsAll(hat.keySet())) throw invalid();
+            String event = HATS.stream().map(ScriptHat::id).filter(id -> id.equals(hat.get("type")))
+                .findFirst().orElseThrow(CitizensNpcScripts::invalid);
             Object children = hat.containsKey("children") ? hat.get("children") : EMPTY;
             if (!(children instanceof List<?> body)) throw invalid();
-            if (!body.isEmpty()) programs.add(List.copyOf(body));
+            if (!body.isEmpty()) programs.add(new Program(event,List.copyOf(body)));
         }
         int budget = 23 - hats.size();
-        for (List<?> body : programs) {
-            budget = countBlocks(body,budget,3);
-            blocks.validateShared(body,context,RIGHT_CLICK.id());
+        for (Program program : programs) {
+            budget = countBlocks(program.body(),budget,3);
+            blocks.validateShared(program.body(),CitizensScriptActions.npcContext(npc,program.event()),program.event());
         }
         return List.copyOf(programs);
     }
@@ -97,19 +117,25 @@ final class CitizensNpcScripts {
     }
 
     private static IllegalArgumentException invalid() {
-        return new IllegalArgumentException("Use up to four NPC right-click events and 24 blocks.");
+        return new IllegalArgumentException("Use up to four NPC events and 24 blocks.");
     }
 
     static void dispatch(ScriptBlocks blocks,NPCRightClickEvent click) {
-        NPC npc = click.getNPC();
-        if (!npc.isSpawned() || saved(npc).isBlank() || !click.getClicker().isOnline()) return;
-        Map<String,Object> values = new java.util.LinkedHashMap<>(Map.of("player",click.getClicker(),"npc",npc));
+        dispatch(blocks,click.getNPC(),click.getClicker(),CitizensScriptActions.CLICK,null);
+    }
+
+    static void dispatch(ScriptBlocks blocks,NPC npc,org.bukkit.entity.Player player,String eventId,String reply) {
+        String raw = saved(npc);
+        if (!npc.isSpawned() || raw.isBlank() || !player.isOnline()) return;
+        Map<String,Object> values = new java.util.LinkedHashMap<>(Map.of("player",player,"npc",npc));
+        if (reply != null) values.put("reply",reply);
         String name = npc.getName();
         if (name != null) values.put("npc-name",name);
         var entity = npc.getEntity();
         var location = entity == null ? npc.getStoredLocation() : entity.getLocation();
         if (location != null) values.put("npc-location",location);
-        var event = new ScriptEvent(CitizensScriptActions.npcContext(npc),RIGHT_CLICK.id(),values);
-        for (var program : check(blocks,npc,load(saved(npc)))) blocks.runShared(program,event);
+        var event = new ScriptEvent(CitizensScriptActions.npcContext(npc,eventId),eventId,values);
+        for (var program : programs(blocks,npc,load(raw)))
+            if (eventId.equals(program.event())) blocks.runShared(program.body(),event);
     }
 }

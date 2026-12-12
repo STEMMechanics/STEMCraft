@@ -42,6 +42,14 @@ public final class RulePositions {
                     throw new IllegalArgumentException("Connect a player, block, item, mob or NPC.");
                 yield Map.of("kind",kind,"object",object);
             }
+            case "in-front" -> {
+                Object player = pos.get("player"), steps = pos.get("steps");
+                if (!(player instanceof String name) || !Set.of("owner","player").contains(name)
+                    || !(steps instanceof Number distance) || distance.doubleValue() != distance.intValue()
+                    || distance.intValue() < -8 || distance.intValue() > 8)
+                    throw new IllegalArgumentException("Connect a player and choose up to 8 blocks ahead or behind.");
+                yield Map.of("kind",kind,"player",name,"steps",distance.intValue());
+            }
             case "location-variable" -> Map.of("kind",kind,"name",RuleVariables.name(pos.get("name")));
             case "coordinates" -> Map.of("kind",kind,"x",coord(pos.get("x"),30000000),
                 "y",coord(pos.get("y"),2048),"z",coord(pos.get("z"),30000000));
@@ -63,7 +71,7 @@ public final class RulePositions {
         if ("offset".equals(kind)) {
             requireItemSource((Map<?,?>) source.get("base"));
         } else if ("location-of".equals(kind)
-                && !Set.of("owner","player","spawned-mob","entry-mob").contains(source.get("object"))
+                && !Set.of("owner","player","spawned-mob","entry-mob","block","tool").contains(source.get("object"))
                 && !String.valueOf(source.get("object")).startsWith("variable:")
                 && !String.valueOf(source.get("object")).startsWith("spawn:")) {
             throw new IllegalArgumentException("This item event does not supply that object.");
@@ -92,16 +100,31 @@ public final class RulePositions {
     }
 
     public static Point locate(Map<?,?> pos, Function<String,Point> source) {
+        return locate(pos,source,(player,steps) -> null);
+    }
+
+    public static Point locate(Map<?,?> pos, Function<String,Point> source,
+                               java.util.function.BiFunction<String,Integer,Point> inFront) {
         return switch (String.valueOf(pos.get("kind"))) {
             case "coordinates" -> new Point(number(pos,"x"),number(pos,"y"),number(pos,"z"));
             case "location-variable" -> source.apply("variable:" + pos.get("name"));
             case "location-of" -> source.apply("object:" + pos.get("object"));
+            case "in-front" -> inFront.apply((String)pos.get("player"),((Number)pos.get("steps")).intValue());
             case "offset" -> {
-                Point base=locate((Map<?,?>)pos.get("base"),source);
+                Point base=locate((Map<?,?>)pos.get("base"),source,inFront);
                 yield base == null ? null : base.offset(number(pos,"x"),number(pos,"y"),number(pos,"z"));
             }
             default -> source.apply(String.valueOf(pos.get("kind")));
         };
+    }
+
+    public static Point inFront(org.bukkit.Location at,int steps) {
+        if (at == null || !Float.isFinite(at.getYaw()) || Math.abs(steps) > 8) return null;
+        int direction = Math.floorMod(Math.round(at.getYaw() / 90),4);
+        var point = Point.of(at);
+        int x = direction == 1 ? -steps : direction == 3 ? steps : 0;
+        int z = direction == 0 ? steps : direction == 2 ? -steps : 0;
+        return point.offset(x,0,z);
     }
 
     private static double number(Map<?,?> pos,String key) { return ((Number)pos.get(key)).doubleValue(); }

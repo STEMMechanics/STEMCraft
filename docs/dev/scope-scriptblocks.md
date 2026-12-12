@@ -105,3 +105,76 @@ the file unchanged but no longer run.
   counter to 0, loop over **Mobs within … blocks of …**, and increase the
   counter only when the loop's mob has the right custom ID. The nearby list is
   limited to the closest 24 mobs in loaded space, not a census of the world.
+
+## Player progress, teams and workshop rounds
+
+**Set my progress** and **Clear my progress** work on the player who triggered the
+event, even inside a loop. Use the same namespaced key (for example
+`museum:tour`) on the NPC and on the player or world scripts that continue the
+story. **Progress … of …** reads it for that same event player and returns empty text
+when it has not been set. These are short text values (up to 100 characters,
+64 keys per player), saved with the player and not reset on world changes.
+For progress that should reset on world exit, use a world script's visit
+variables instead. World, server and Player Script also have a mob right-click hat, with a mob
+chip for checking its custom name or custom mob ID. It doesn't duplicate the
+Citizens NPC click hat. **Team name of** reads the player’s team from the server’s
+main scoreboard. Players without a team return empty text; test this before
+matching teammates.
+
+A server administrator can set `entitlements.scriptblocks-badges` to a list of
+permission-free badge IDs. The **Award player badge** block can award only those
+IDs to the event player. It is idempotent and does not make permission-granting
+badges available to scripts.
+
+Use the **When a player places a block** hat with the block and location
+chips for zone scoring, or **When a player right-clicks a block** to attach
+a reset to a particular button location. Cancelled and simulated block
+placements do not award points.
+
+Give each simultaneous game a different namespaced round key, such as
+`lab:race_a` and `lab:race_b`. Use **Open a round with my location as start**,
+then **Join a round** in a participant’s script (one team ID per participant).
+Use **round team … of …** to look up a participant’s team before checking
+their wool colour and location; this does not overwrite the server’s
+main scoreboard teams.
+**Add a point to my score** uses the event player, not a player supplied by a
+name, and only counts if they joined the round. **Show scores** tells only
+participants still in the round’s world. The host must possess
+`stemcraft.scriptblocks.round.host` and still own the round to show scores,
+reset it or close it. **Reset scores and return players to start** leaves
+membership in place, clears both personal and team totals, and moves only
+online participants still in the same world to the known, clear starting
+location. It does not edit any blocks. The same round key in another world is
+a different round. Rounds are temporary, expire after four hours and do not
+survive a server restart.
+
+### Protected workshop fixtures
+
+**Place if empty** is limited to wool and simple flowers, and requires Creative
+Mode plus the server owner's explicit `stemcraft.scriptblocks.place` grant.
+It cannot overwrite blocks or load chunks, and standard placement protection
+can veto it. Use **Location … blocks ahead of [player]** plus **Offset** to build
+a short bridge in that player's facing direction.
+
+**Flash lamp at** is a one-second, client-only flash: it does not power redstone
+or mutate the underlying block and repeated calls do not stack. To make real
+stage lamps stay lit, the server owner can opt in exact redstone lamp locations
+in `config.yml` as entries of `scriptblocks.stage-lamps` (for example
+`"workshop;120;64;205"`). Nothing is opted in by default. Use **Switch stage
+lamp on** in that world's Sunset event and **Switch stage lamp off** at Sunrise.
+The block must still be a loaded redstone lamp in the triggering world. Normal
+redstone may change it later; leave script-controlled stage lamps disconnected
+from redstone if the script should drive them exclusively.
+
+### Mob firing and loaded updates
+
+**When a mob shoots** is also available in server and world workspaces. It
+supplies the mob, a projectile chip and the mob's firing location. It runs
+when the shot is launched, even if the projectile misses.
+
+For an attached **custom mob** use **When this mob shoots** and **Every second
+while this mob is loaded**. The periodic hat only runs in a loaded chunk;
+very large populations are processed in batches. Variables are separate for
+each mob and shared across its hats. Numbers, text and booleans are saved
+with that mob across chunk unloads and restarts. Lists and live object
+references are not saved with the mob; get those again after a load.

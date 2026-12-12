@@ -4,6 +4,8 @@ import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.entity.CreatureSpawnEvent;
 
@@ -15,7 +17,7 @@ import java.util.UUID;
 
 /** One passive mob spawn budget per player, shared across ScriptBlocks editors and hats. */
 public final class RuleMobSpawns {
-    public static final List<String> TYPES = List.of("chicken","pig","sheep","cow","rabbit","frog","zombie","skeleton","spider");
+    public static final List<String> TYPES = List.of("chicken","pig","sheep","cow","rabbit","frog","snow_golem","wolf","slime","zombie","skeleton","spider");
     public static final String CUSTOM = "spawn-custom-mob";
 
     /** Defines the allowed entity and applies the content-pack metadata after bounded spawning. */
@@ -59,6 +61,18 @@ public final class RuleMobSpawns {
 
     private static final Map<UUID,Budget> budgets = new HashMap<>();
     private static int lastPrune;
+    private static final String OWNER_PREFIX = "stemcraft_script_";
+
+    static boolean owns(org.bukkit.entity.Mob mob, Entity actor) {
+        var id = actor instanceof Player player ? player.getUniqueId() : mob.getWorld().getUID();
+        return mob.getScoreboardTags().contains(OWNER_PREFIX + id)
+            || actor == mob && mob.getScoreboardTags().stream().anyMatch(tag -> tag.startsWith(OWNER_PREFIX));
+    }
+    static void inheritOwnership(Entity parent, Entity child) {
+        parent.getScoreboardTags().stream().filter(tag -> tag.startsWith(OWNER_PREFIX)).findFirst()
+            .ifPresent(child::addScoreboardTag);
+    }
+
     private record Budget(int window, int count) { }
 
     private RuleMobSpawns() { }
@@ -69,17 +83,21 @@ public final class RuleMobSpawns {
     }
 
     static org.bukkit.entity.LivingEntity spawn(org.bukkit.entity.Entity anchor, Player player, String mob, RulePositions.Point point) {
+        return spawnFrom(anchor == null ? null : anchor.getLocation(),player,mob,point);
+    }
+
+    static LivingEntity spawnFrom(Location origin,Player player,String mob,RulePositions.Point point) {
         // A slash distinguishes a custom content-pack ID from the small vanilla allowlist.
         CustomMob custom = mob.contains("/") ? customMobs.apply(mob) : null;
         if (custom == null && !TYPES.contains(mob)) return null;
         var type = custom == null ? EntityType.valueOf(mob.toUpperCase(Locale.ROOT)) : custom.type();
-        if (anchor == null || player != null && (!player.isOnline() || player.isDead() || player.getGameMode() == GameMode.SPECTATOR)
+        if (origin == null || player != null && (!player.isOnline() || player.isDead() || player.getGameMode() == GameMode.SPECTATOR)
             || point == null) return null;
-        var world = anchor.getWorld();
+        var world = origin.getWorld();
         if (!point.belongsTo(world)) return null;
         var at = new Location(world,point.x(),point.y(),point.z());
         if (at.getBlockY() < world.getMinHeight() || at.getBlockY() >= world.getMaxHeight()-1
-            || at.distanceSquared(anchor.getLocation()) > 256 || !world.isChunkLoaded(at.getBlockX() >> 4,at.getBlockZ() >> 4)
+            || at.distanceSquared(origin) > 256 || !world.isChunkLoaded(at.getBlockX() >> 4,at.getBlockZ() >> 4)
             || !at.getBlock().isPassable()) return null;
         if (world.getDifficulty() == org.bukkit.Difficulty.PEACEFUL
             && type.getEntityClass() != null && org.bukkit.entity.Monster.class.isAssignableFrom(type.getEntityClass())) return null;
@@ -93,12 +111,15 @@ public final class RuleMobSpawns {
         int count=budget == null || tick-budget.window() >= 600 ? 0 : budget.count();
         if (count >= 12) return null;
         budgets.put(budgetKey,new Budget(count == 0 ? tick : budget.window(),count+1));
-        String tag="stemcraft_script_"+budgetKey;
-        if (world.getNearbyEntities(anchor.getLocation(),16,16,16,e -> e.getScoreboardTags().contains(tag)).size() >= 12)
+        String tag=OWNER_PREFIX+budgetKey;
+        if (world.getNearbyEntities(origin,16,16,16,e -> e.getScoreboardTags().contains(tag)).size() >= 12)
             return null;
-        var spawned = world.spawnEntity(at,type,CreatureSpawnEvent.SpawnReason.CUSTOM);
-        if (!(spawned instanceof org.bukkit.entity.LivingEntity living) || !RuleMobActions.exists(living)) return null;
-        living.addScoreboardTag(tag);
+        var entityClass = type.getEntityClass();
+        if (entityClass == null || !LivingEntity.class.isAssignableFrom(entityClass)) return null;
+        // Set ownership before Bukkit publishes the creature spawn event.
+        var living = world.spawn(at,entityClass.asSubclass(LivingEntity.class),CreatureSpawnEvent.SpawnReason.CUSTOM,
+            true,mobEntity -> mobEntity.addScoreboardTag(tag));
+        if (!RuleMobActions.exists(living)) return null;
         if (custom != null) custom.configure().accept(living,player);
         return living;
     }

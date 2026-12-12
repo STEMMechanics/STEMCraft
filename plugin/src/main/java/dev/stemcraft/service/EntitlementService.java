@@ -226,6 +226,16 @@ public final class EntitlementService extends BaseService {
         return true;
     }
 
+    /** Only the server administrator can make a permission-free badge awardable by scripts. */
+    public boolean grantScriptBadge(@NotNull UUID uuid,@NotNull String id) {
+        var badge = badges.get(normalize(id));
+        var config = api.config().load("config.yml",false);
+        if (badge == null || config == null || (badge.permission() != null && !badge.permission().isBlank())
+            || !config.getStringList("entitlements.scriptblocks-badges").contains(badge.id())) return false;
+        if (appliedBadges(uuid).stream().anyMatch(active -> active.id().equals(badge.id()))) return true;
+        return grantBadge(uuid,badge.id());
+    }
+
     public boolean grantBadge(@NotNull UUID uuid, @NotNull String id) {
         return grantBadge(uuid, id, -1L);
     }

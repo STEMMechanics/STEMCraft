@@ -26,6 +26,11 @@ final class CitizensScriptActions {
         return new ScriptContext(NPC_CONTEXT,npc.getUniqueId().toString(),Set.of("player","npc"));
     }
 
+    static ScriptContext npcContext(NPC npc,String eventId) {
+        return CLICK.equals(eventId) ? npcContext(npc)
+            : new ScriptContext(NPC_CONTEXT,npc.getUniqueId().toString(),Set.of("player","npc","reply"));
+    }
+
     static List<ScriptAction> examples() { return List.of(new Say(false),new Say(true)); }
 
     private record Say(boolean nearby) implements ScriptAction {
@@ -39,7 +44,7 @@ final class CitizensScriptActions {
         @Override public boolean supports(ScriptContext context, String eventId) {
             if (!context.capabilities().contains("player")) return false;
             return nearby ? ScriptContext.ITEM.equals(context.targetKind()) && "item-use".equals(eventId)
-                : NPC_CONTEXT.equals(context.targetKind()) && CLICK.equals(eventId) && context.capabilities().contains("npc");
+                : NPC_CONTEXT.equals(context.targetKind()) && context.capabilities().contains("npc");
         }
         @Override public void run(ScriptEvent event, Map<String,Object> args) {
             // Old saved action rows have only a literal message. Explicit selections never fall

@@ -38,6 +38,8 @@ public final class AttachedScripts {
     public enum Hat {
         SWORD_HIT("sword-hit", "When a player hits with this sword", "Target", true),
         SWORD_DAMAGED("sword-damaged", "When a player deals damage with this sword", "Target", true),
+        SHIELD_HIT("shield-hit", "When a player is hit while holding this shield", "Attacker", true),
+        SHIELD_BLOCK("shield-block", "When a player blocks a hit with this shield", "Attacker", true),
         ARMOUR_WALK("armour-walk", "When a player walks wearing this armour", null, false),
         ARMOUR_WORN("armour-worn", "Every second while a player wears this armour", null, false),
         ARMOUR_HURT("armour-hurt", "When a player takes damage wearing this armour", "Attacker", true),
@@ -45,6 +47,8 @@ public final class AttachedScripts {
         MOB_SPAWN("mob-spawn", "when this mob spawns", null, false),
         MOB_ATTACK("mob-attack", "when this mob hits something", "Target", true),
         MOB_HURT("mob-hurt", "when this mob takes damage", "Attacker", true),
+        MOB_SHOT("mob-shot-projectile", "When this mob shoots", null, false),
+        MOB_TICK("mob-tick", "Every second while this mob is loaded", null, false),
         MOB_DEATH("mob-death", "when this mob dies", null, false);
         final String id, label, entityLabel;
         final boolean damage;
@@ -56,12 +60,13 @@ public final class AttachedScripts {
     public enum Profile {
         SWORD("on-hit", List.of(Hat.SWORD_HIT, Hat.SWORD_DAMAGED)),
         ARMOUR("on-hurt", List.of(Hat.ARMOUR_HURT, Hat.ARMOUR_WORN, Hat.ARMOUR_FIRE, Hat.ARMOUR_WALK)),
-        MOB("", List.of(Hat.MOB_SPAWN, Hat.MOB_ATTACK, Hat.MOB_HURT, Hat.MOB_DEATH));
+        SHIELD("on-shield-block", List.of(Hat.SHIELD_HIT,Hat.SHIELD_BLOCK)),
+        MOB("", List.of(Hat.MOB_SPAWN, Hat.MOB_ATTACK, Hat.MOB_HURT, Hat.MOB_SHOT, Hat.MOB_TICK, Hat.MOB_DEATH));
         final String trigger;
         final List<Hat> hats;
         Profile(String trigger, List<Hat> hats) { this.trigger = trigger; this.hats = hats; }
         public static Profile forTrigger(String trigger) {
-            return "on-hit".equals(trigger) ? SWORD : "on-hurt".equals(trigger) ? ARMOUR : null;
+            return "on-hit".equals(trigger) ? SWORD : "on-hurt".equals(trigger) ? ARMOUR : "on-shield-block".equals(trigger) ? SHIELD : null;
         }
     }
 
@@ -73,6 +78,7 @@ public final class AttachedScripts {
         if (material == null) return null;
         String id = material.name();
         if (id.endsWith("_SWORD")) return Profile.SWORD;
+        if (material == Material.SHIELD) return Profile.SHIELD;
         if (id.matches(".*_(HELMET|CHESTPLATE|LEGGINGS|BOOTS)") || id.equals("TURTLE_HELMET")) return Profile.ARMOUR;
         return null;
     }
@@ -91,15 +97,21 @@ public final class AttachedScripts {
 
         public void run(Hat hat, LivingEntity owner, Entity other, Player observer, EntityDamageEvent incoming,
                         List<org.bukkit.inventory.ItemStack> drops) {
-            run(hat,owner,other,observer,incoming,drops,null,null);
+            run(hat,owner,other,observer,incoming,drops,null,null,new RuleVariables());
         }
 
         public void walk(Player player, org.bukkit.Location from, org.bukkit.Location to) {
-            run(Hat.ARMOUR_WALK,player,null,player,null,null,from,to);
+            run(Hat.ARMOUR_WALK,player,null,player,null,null,from,to,new RuleVariables());
+        }
+
+        public void runMob(Hat hat,LivingEntity owner,Entity other,Player observer,EntityDamageEvent incoming,
+                           List<org.bukkit.inventory.ItemStack> drops,RuleVariables state) {
+            run(hat,owner,other,observer,incoming,drops,null,null,state);
         }
 
         private void run(Hat hat, LivingEntity owner, Entity other, Player observer, EntityDamageEvent incoming,
-                         List<org.bukkit.inventory.ItemStack> drops, org.bukkit.Location from, org.bukkit.Location to) {
+                         List<org.bukkit.inventory.ItemStack> drops, org.bukkit.Location from, org.bukkit.Location to,
+                         RuleVariables variables) {
             List<RuleBlock> blocks = hats.get(hat);
             if (blocks == null || blocks.isEmpty() || running() || owner == null) return;
             RUNNING.set(true);
@@ -123,12 +135,17 @@ public final class AttachedScripts {
                     inputs.put("mob-location",mobLocation);
                     inputs.put("location",mobLocation);
                     inputs.put("mob",owner);
+                    inputs.put("mob-name",owner.getName());
+                    inputs.put("mob-type",owner.getType().getKey().asString());
                 }
                 Map<String,List<ConsumableScriptInterpreter.Entry<LivingEntity>>> lists = drops == null ? Map.of()
                     : Map.of("items",ConsumableScriptProfile.stackDrops(drops));
                 interpreter.runEvent(blocks, owner, target, new ConsumableScriptInterpreter.EventValues<>(
-                    lists, RulePositions.Point.of(from), RulePositions.Point.of(to), context, new RuleVariables(), Map.copyOf(inputs)));
-            } finally { RUNNING.remove(); }
+                    lists, RulePositions.Point.of(from), RulePositions.Point.of(to), context, variables, Map.copyOf(inputs)),variables);
+            } finally {
+                variables.detachEventLists();
+                RUNNING.remove();
+            }
         }
     }
 
@@ -137,9 +154,16 @@ public final class AttachedScripts {
     }
 
     private static double damageHearts(Hat hat, EntityDamageEvent event) {
-        if (hat == Hat.SWORD_DAMAGED && event.getEntity() instanceof LivingEntity target)
+        if ((hat == Hat.SWORD_DAMAGED || hat == Hat.SHIELD_HIT) && event.getEntity() instanceof LivingEntity target)
             return appliedDamageHearts(event.getFinalDamage(), target.getHealth());
+        if (hat == Hat.SHIELD_BLOCK) return shieldBlockedDamage(event) / 2.0;
         return Math.max(0, event.getFinalDamage()) / 2.0;
+    }
+
+    @SuppressWarnings("deprecation")
+    public static double shieldBlockedDamage(EntityDamageEvent event) {
+        var modifier=EntityDamageEvent.DamageModifier.BLOCKING;
+        return event.isApplicable(modifier) ? Math.max(0,-event.getDamage(modifier)) : 0;
     }
 
     private static final class Host implements ConsumableScriptInterpreter.Host<LivingEntity> {
@@ -278,7 +302,7 @@ public final class AttachedScripts {
 
     private static void validateBody(List<RuleBlock> blocks, Hat hat) {
         for (RuleBlock block : blocks) {
-            if (!(BODY.contains(block.type()) || RuleMobActions.ACTIONS.contains(block.type()) || RuleSignals.ACTIONS.contains(block.type()) || RuleMobSpawns.isSpawn(block.type())) || "cancel-hit".equals(block.type()) &&
+            if (!(BODY.contains(block.type()) || RuleMobActions.ACTIONS.contains(block.type()) || RuleSignals.ACTIONS.contains(block.type()) || RuleInventory.DROP.equals(block.type()) || RuleWorldActions.ACTIONS.contains(block.type()) || RuleMobSpawns.isSpawn(block.type())) || "cancel-hit".equals(block.type()) &&
                 !canCancel(hat) || "plant-flower".equals(block.type()) && hat != Hat.ARMOUR_WALK)
                 throw new IllegalArgumentException("That action does not run under “" + hat.label + "”.");
             validateBody(block.children(), hat);
@@ -290,6 +314,8 @@ public final class AttachedScripts {
         Map<String,String> fields = switch (hat) {
                 case ARMOUR_WALK -> Map.of("from","previous location","to","new location");
                 case SWORD_DAMAGED -> Map.of("applied-damage", "Damage dealt", "damager", hat.entityLabel);
+                case SHIELD_HIT -> Map.of("damage","Damage taken","damager",hat.entityLabel);
+                case SHIELD_BLOCK -> Map.of("damage","Damage blocked","damager",hat.entityLabel);
                 case ARMOUR_HURT, MOB_HURT -> Map.of("damage", "Damage", "damager", hat.entityLabel, "cause", "Damage cause");
                 default -> hat.damage ? Map.of("damage", "Damage", "damager", hat.entityLabel) : Map.of();
             };
@@ -298,6 +324,7 @@ public final class AttachedScripts {
             playerFields.put("mob","Mob");
             playerFields.put("location",hat == Hat.MOB_DEATH ? "Death location" : "Location");
             if (hat == Hat.MOB_ATTACK) playerFields.put("target","Target");
+            if (hat == Hat.MOB_SHOT) playerFields.put("target","Projectile");
             if (hat == Hat.MOB_DEATH) playerFields.put("items","Drops");
         }
         else playerFields.put("player","player");
@@ -314,6 +341,8 @@ public final class AttachedScripts {
             List<String> heading = switch (hat) {
                 case SWORD_HIT -> List.of("When", "{player}", "hits", "{damager}", "with this sword");
                 case SWORD_DAMAGED -> List.of("When", "{player}", "hurts", "{damager}", "with this sword");
+                case SHIELD_HIT -> List.of("When", "{player}", "is hit while holding this shield");
+                case SHIELD_BLOCK -> List.of("When", "{player}", "blocks a hit with this shield");
                 case ARMOUR_WALK -> List.of("When", "{player}", "walks in this armour");
                 case ARMOUR_WORN -> List.of("Every second while", "{player}", "wears this armour");
                 case ARMOUR_HURT -> List.of("When", "{player}", "is hurt in this armour");
@@ -325,13 +354,13 @@ public final class AttachedScripts {
                 "fields", List.of()), heading));
         }
         for (Map<String, Object> block : standard)
-            if ((!"plant-flower".equals(block.get("id")) || profile == Profile.ARMOUR) && (BODY.contains(block.get("id")) || RuleMobActions.ACTIONS.contains(block.get("id")) || RuleSignals.ACTIONS.contains(block.get("id")) || RuleMobSpawns.isSpawn(block.get("id"))) && (!"cancel-hit".equals(block.get("id")) || profile != Profile.SWORD))
+            if ((!"plant-flower".equals(block.get("id")) || profile == Profile.ARMOUR) && (BODY.contains(block.get("id")) || RuleMobActions.ACTIONS.contains(block.get("id")) || RuleSignals.ACTIONS.contains(block.get("id")) || (profile == Profile.MOB && RuleInventory.DROP.equals(block.get("id"))) || RuleWorldActions.ACTIONS.contains(block.get("id")) || RuleMobSpawns.isSpawn(block.get("id"))) && (!"cancel-hit".equals(block.get("id")) || profile == Profile.ARMOUR || profile == Profile.MOB))
                 catalogue.add(block);
         var options = new LinkedHashMap<String, Object>();
         options.put("root-type", ROOT);
         options.put("root-context", ATTACH);
         options.put("root-default", Map.of("type", ROOT));
-        String target = switch (profile) { case MOB -> "mob"; case ARMOUR -> "armour"; case SWORD -> "sword"; };
+        String target = switch (profile) { case MOB -> "mob"; case ARMOUR -> "armour"; case SWORD -> "sword"; case SHIELD -> "shield"; };
         options.put("workspace-context", Map.of("targetKind", target, "extensionsEnabled", false));
         options.put("reporters", source.get("$reporters"));
         options.put("max-blocks", 24);

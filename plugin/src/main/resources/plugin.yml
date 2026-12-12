@@ -15,6 +15,12 @@ softdepend:
   - Pl3xMap
   - PlotSquared
 permissions:
+  stemcraft.scriptblocks.floor:
+    description: Allow temporary removal of explicitly configured workshop wool tiles
+    default: false
+  stemcraft.scriptblocks.place:
+    description: Use protected ScriptBlocks placements while in Creative Mode.
+    default: false
   stemcraft.command.itemgrants:
     description: Manage configurable item grants
     default: op
@@ -35,4 +41,7 @@ permissions:
     default: op
   stemcraft.playerscripts.manage:
     description: Manage player profiles and the shared Player Script.
+    default: op
+  stemcraft.scriptblocks.round.host:
+    description: Open, show scores, reset or close your own ScriptBlocks workshop round.
     default: op

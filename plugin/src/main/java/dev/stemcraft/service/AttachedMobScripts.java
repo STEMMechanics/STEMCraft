@@ -7,6 +7,14 @@ import dev.stemcraft.api.service.editor.*;
 import dev.stemcraft.api.service.web.WebServiceRequest;
 import dev.stemcraft.api.service.rules.ScriptWorkspaceNotes;
 import dev.stemcraft.service.rules.AttachedScripts;
+import dev.stemcraft.service.rules.MobProgramVariables;
+import dev.stemcraft.service.rules.RuleVariables;
+import com.destroystokyo.paper.event.entity.EntityAddToWorldEvent;
+import com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent;
+import org.bukkit.Bukkit;
+import org.bukkit.event.HandlerList;
+import org.bukkit.event.Listener;
+import org.bukkit.event.entity.ProjectileLaunchEvent;
 import dev.stemcraft.service.rules.RuleMobSpawns;
 import net.kyori.adventure.text.Component;
 import org.bukkit.NamespacedKey;
@@ -24,9 +32,12 @@ import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 
 /** Workshop-editable custom mob definitions, separate from ordinary vanilla entities. */
 final class AttachedMobScripts implements EditorWebModule {
@@ -34,10 +45,16 @@ final class AttachedMobScripts implements EditorWebModule {
     private static final String FILE = "configs/custom-mobs.yml";
     private static final String FIELD = "mob-script";
     private static final String SECTION = "custom-mobs";
+    private static final String TICK_TASK = "scriptblocks:custom-mob-tick";
+    private static final int MAX_TICK_WORK = 256;
     private final STEMCraft plugin;
     private final STEMCraftAPI api;
     private final NamespacedKey mobKey;
     private final Map<String, Definition> definitions = new LinkedHashMap<>();
+    private final Map<UUID,MobInstance> mobs = new LinkedHashMap<>();
+    private final List<Listener> listeners = new ArrayList<>();
+    private final Set<String> reportedErrors = new LinkedHashSet<>();
+    private record MobInstance(LivingEntity entity,RuleVariables variables) { }
 
     private record Definition(String pack, String file, String id, String name, EntityType type, double hearts,
                               Object blocks, AttachedScripts.Program program) {
@@ -60,7 +77,14 @@ final class AttachedMobScripts implements EditorWebModule {
                 (spawned, actor) -> configure(definition,spawned,actor));
         }, entity -> entity.getPersistentDataContainer().get(mobKey,PersistentDataType.STRING));
         if (api.editorWeb() != null) api.editorWeb().registerModule(this);
-        api.events().register(EntityDeathEvent.class, this::died, EventPriority.MONITOR, false);
+        listeners.add(api.events().register(EntityDeathEvent.class, this::died, EventPriority.MONITOR, false));
+        listeners.add(api.events().register(ProjectileLaunchEvent.class,this::shot,EventPriority.MONITOR,true));
+        listeners.add(api.events().register(EntityAddToWorldEvent.class,event -> {
+            if (event.getEntity() instanceof LivingEntity mob) track(mob);
+        }));
+        listeners.add(api.events().register(EntityRemoveFromWorldEvent.class,event -> mobs.remove(event.getEntity().getUniqueId())));
+        api.tasks().nextTick(() -> Bukkit.getWorlds().forEach(world -> world.getLivingEntities().forEach(this::track)));
+        api.tasks().repeating(TICK_TASK,20,20,this::tickMobs);
         api.commands().create("workshopmob")
             .description("Spawn one of your custom STEMCraft mobs")
             .usage("/workshopmob <pack/mob>")
@@ -85,7 +109,12 @@ final class AttachedMobScripts implements EditorWebModule {
 
     void disable() {
         RuleMobSpawns.registerCustomMobs(ignored -> null,ignored -> null);
+        listeners.forEach(HandlerList::unregisterAll);
+        listeners.clear();
+        api.tasks().cancel(TICK_TASK);
+        mobs.clear();
         definitions.clear();
+        reportedErrors.clear();
     }
 
     private void configure(Definition mob, LivingEntity spawned, Player player) {
@@ -97,7 +126,8 @@ final class AttachedMobScripts implements EditorWebModule {
             health.setBaseValue(mob.hearts() * 2);
             spawned.setHealth(health.getValue());
         }
-        mob.program().run(AttachedScripts.Hat.MOB_SPAWN,spawned,null,player,null);
+        track(spawned);
+        run(mob,AttachedScripts.Hat.MOB_SPAWN,spawned,null,player,null,null);
     }
 
     private List<String> validate(String pack) {
@@ -119,7 +149,10 @@ final class AttachedMobScripts implements EditorWebModule {
         }
     }
 
-    private void unload(String pack) { definitions.values().removeIf(mob -> mob.pack().equals(pack)); }
+    private void unload(String pack) {
+        definitions.values().removeIf(mob -> mob.pack().equals(pack));
+        reportedErrors.removeIf(key -> key.startsWith(pack+"/"));
+    }
 
     private Map<String, Definition> load(String pack) {
         Map<String, Definition> result = new LinkedHashMap<>();
@@ -164,21 +197,64 @@ final class AttachedMobScripts implements EditorWebModule {
         return key == null ? null : definitions.get(key);
     }
 
+    private void track(LivingEntity entity) {
+        if (entity.getPersistentDataContainer().has(mobKey,PersistentDataType.STRING))
+            mobs.computeIfAbsent(entity.getUniqueId(),ignored -> new MobInstance(entity,MobProgramVariables.load(entity)));
+    }
+
+    private void run(Definition definition,AttachedScripts.Hat hat,LivingEntity mob,Entity other,Player observer,
+                     EntityDamageEvent damage,List<org.bukkit.inventory.ItemStack> drops) {
+        if (AttachedScripts.running() || !definition.program().has(hat)) return;
+        var state = mobs.computeIfAbsent(mob.getUniqueId(),ignored -> new MobInstance(mob,MobProgramVariables.load(mob))).variables();
+        try {
+            definition.program().runMob(hat,mob,other,observer,damage,drops,state);
+            MobProgramVariables.save(mob,state);
+        } catch (RuntimeException failure) {
+            // A broken mob program should not spam logs or stop other mobs in the tick batch.
+            String key = definition.key()+"/"+hat.name();
+            if (reportedErrors.size() >= 128 && !reportedErrors.contains(key))
+                reportedErrors.remove(reportedErrors.iterator().next());
+            if (reportedErrors.add(key)) plugin.getLogger().warning("[Mob ScriptBlocks " + key + "] " + failure.getMessage());
+        }
+    }
+
+    private void tickMobs() {
+        if (mobs.isEmpty() || definitions.values().stream().noneMatch(def -> def.program().has(AttachedScripts.Hat.MOB_TICK))) return;
+        // Rotate through loaded mobs without scanning every world on each tick.
+        var batch = mobs.keySet().stream().limit(MAX_TICK_WORK).toList();
+        for (UUID id : batch) {
+            var instance = mobs.remove(id);
+            if (instance == null || !instance.entity().isValid() || instance.entity().isDead()) continue;
+            mobs.put(id,instance);
+            var definition = byEntity(instance.entity());
+            if (definition != null) run(definition,AttachedScripts.Hat.MOB_TICK,instance.entity(),null,null,null,null);
+        }
+    }
+
+    private void shot(ProjectileLaunchEvent event) {
+        if (!(event.getEntity().getShooter() instanceof Mob mob)) return;
+        var definition = byEntity(mob);
+        if (definition != null) run(definition,AttachedScripts.Hat.MOB_SHOT,mob,event.getEntity(),null,null,null);
+    }
+
     void damage(EntityDamageEvent event, Entity attacker) {
         if (AttachedScripts.running()) return;
         Definition attacking = byEntity(attacker);
         Definition hurt = byEntity(event.getEntity());
         if (attacking != null && attacker instanceof LivingEntity actor)
-            attacking.program().run(AttachedScripts.Hat.MOB_ATTACK, actor, event.getEntity(),
-                event.getEntity() instanceof Player p ? p : null, event);
+            run(attacking,AttachedScripts.Hat.MOB_ATTACK,actor,event.getEntity(),
+                event.getEntity() instanceof Player p ? p : null,event,null);
         if (!event.isCancelled() && hurt != null && event.getEntity() instanceof LivingEntity victim)
-            hurt.program().run(AttachedScripts.Hat.MOB_HURT, victim, attacker, attacker instanceof Player p ? p : null, event);
+            run(hurt,AttachedScripts.Hat.MOB_HURT,victim,attacker,attacker instanceof Player p ? p : null,event,null);
     }
 
     private void died(EntityDeathEvent event) {
         Definition mob = byEntity(event.getEntity());
-        if (mob != null && !AttachedScripts.running())
-            mob.program().run(AttachedScripts.Hat.MOB_DEATH, event.getEntity(), null, event.getEntity().getKiller(), null, event.getDrops());
+        try {
+            if (mob != null) run(mob,AttachedScripts.Hat.MOB_DEATH,event.getEntity(),null,event.getEntity().getKiller(),null,event.getDrops());
+        } finally {
+            mobs.remove(event.getEntity().getUniqueId());
+        }
     }
 
     @Override public @NotNull String id() { return "mobs"; }

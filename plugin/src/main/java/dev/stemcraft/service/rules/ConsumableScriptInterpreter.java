@@ -32,8 +32,38 @@ final class ConsumableScriptInterpreter<P> {
     static final class DropList<P> extends java.util.AbstractList<Entry<P>> {
         private final List<Entry<P>> entries = new java.util.ArrayList<>();
         private final Runnable clearDrops;
+        private final java.util.function.Consumer<org.bukkit.inventory.ItemStack> appendDrops;
+        private final java.util.function.Predicate<org.bukkit.inventory.ItemStack> removeDrops;
 
-        DropList(Runnable clearDrops) { this.clearDrops = clearDrops; }
+        DropList(Runnable clearDrops) { this(clearDrops,null,null); }
+        DropList(Runnable clearDrops,java.util.function.Consumer<org.bukkit.inventory.ItemStack> appendDrops,
+                java.util.function.Predicate<org.bukkit.inventory.ItemStack> removeDrops) {
+            this.clearDrops = clearDrops;
+            this.appendDrops = appendDrops;
+            this.removeDrops = removeDrops;
+        }
+        void addDrops(org.bukkit.Material material,int count) {
+            if (appendDrops == null || count < 1 || count > 64) return;
+            var stack = new org.bukkit.inventory.ItemStack(material);
+            int stackLimit = stack.getMaxStackSize();
+            if (stackLimit < 1 || size() + (count+stackLimit-1)/stackLimit > 24) return;
+            while (count > 0) {
+                var drop = stack.clone();
+                drop.setAmount(Math.min(stackLimit,count));
+                appendDrops.accept(drop);
+                add(pendingStack(drop,removeDrops));
+                count -= drop.getAmount();
+            }
+        }
+        private static <P> Entry<P> pendingStack(org.bukkit.inventory.ItemStack stack,
+                java.util.function.Predicate<org.bukkit.inventory.ItemStack> removable) {
+            return new Entry<>(null,stack.getType().getKey().asString(),stack::getAmount,
+                factor -> stack.setAmount(Math.min(stack.getMaxStackSize(),stack.getAmount()*factor)),null,null,
+                amount -> {
+                    if (amount == 0) removable.test(stack);
+                    else stack.setAmount(Math.min(stack.getMaxStackSize(),amount));
+                });
+        }
 
         @Override public Entry<P> get(int index) { return entries.get(index); }
         @Override public int size() { return entries.size(); }
@@ -207,7 +237,9 @@ final class ConsumableScriptInterpreter<P> {
     }
 
     void runEvent(List<RuleBlock> blocks, P owner, P target, EventValues<P> event, RuleVariables scope) {
-        executeRoot(blocks,owner,target,"","",ignored -> {},event.newRun(scope));
+        String material = event.inputs().get("block") instanceof org.bukkit.block.Block block
+            ? block.getType().name() : "";
+        executeRoot(blocks,owner,target,material,"",ignored -> {},event.newRun(scope));
     }
 
     private RulePositions.Point position(Map<?,?> value,P owner,P player,EventValues<P> event) {
@@ -215,7 +247,7 @@ final class ConsumableScriptInterpreter<P> {
     }
 
     private RulePositions.Point position(Map<?,?> value,P owner,P player,EventValues<P> event,Entry<P> entry) {
-        return RulePositions.locate(value,key -> switch (key) {
+        var located = RulePositions.locate(value,key -> switch (key) {
             case "from" -> event.from();
             case "to" -> event.to();
             case "owner", "object:owner" -> host.position(owner);
@@ -249,7 +281,11 @@ final class ConsumableScriptInterpreter<P> {
                 }
                 yield key.startsWith("variable:") ? event.variables().location(key.substring(9)) : null;
             }
-        });
+        },(selected,steps) -> entity(selected,owner,player,event,entry) instanceof org.bukkit.entity.Player target
+            ? RulePositions.inFront(target.getLocation(),steps) : null);
+        if (located != null && located.world() == null && event.inputs().get("location") instanceof org.bukkit.Location origin)
+            return new RulePositions.Point(located.x(),located.y(),located.z(),origin.getWorld().getUID());
+        return located;
     }
 
     private org.bukkit.entity.Entity entity(String reference,P owner,P target,EventValues<P> event,Entry<P> entry) {
@@ -305,6 +341,8 @@ final class ConsumableScriptInterpreter<P> {
                 yield left == null || right == null || !left.sameWorld(right) ? Double.NaN
                     : Math.hypot(Math.hypot(left.x()-right.x(),left.y()-right.y()),left.z()-right.z());
             }
+            case "slime-size" -> entity(String.valueOf(value.get("subject")),owner,target,event,entry)
+                instanceof org.bukkit.entity.Slime slime ? slime.getSize() : Double.NaN;
             case "player-health" -> host.health(selected);
             case "player-max-health" -> host.maxHealth(selected);
             case "player-air", "player-max-air", "player-food", "player-max-food" ->
@@ -350,12 +388,22 @@ final class ConsumableScriptInterpreter<P> {
     }
 
     private String objectText(String property,String object,P owner,P target,String brokenBlock,String heldTool,EventValues<P> values,Entry<P> entry) {
+        if ("mob-tag".equals(property)) return RuleMobActions.tagOf(entity(object,owner,target,values,entry));
         if ("custom-mob-id".equals(property)) return RuleMobSpawns.customIdOf(entity(object,owner,target,values,entry));
         if ("mob-exists".equals(property)) return String.valueOf(RuleMobActions.exists(entity(object,owner,target,values,entry)));
         if ("material-of".equals(property)) return materialOf(object,owner,target,brokenBlock,heldTool,values,entry);
         if (RuleVariables.GET.equals(property)) return values.variables().textValue(object);
         if (RuleVariables.TYPE.equals(property)) return values.variables().type(object);
         if ("variable-boolean".equals(property)) return String.valueOf(values.variables().truth(object));
+        if (RulePlayerData.TEAM.equals(property) || property.startsWith(RulePlayerData.PROGRESS)
+            || property.startsWith(RulePlayerData.ROUND_TEAM)) {
+            if (!(selectPlayer(object,owner,target,values) instanceof org.bukkit.entity.Player selected)) return "";
+            if (RulePlayerData.TEAM.equals(property)) return RulePlayerData.team(selected);
+            if (property.startsWith(RulePlayerData.ROUND_TEAM))
+                return ScriptGameActions.roundTeam(selected,property.substring(RulePlayerData.ROUND_TEAM.length()));
+            return owner instanceof org.bukkit.entity.Player actor && actor.getUniqueId().equals(selected.getUniqueId())
+                ? RulePlayerData.progress(selected,property.substring(RulePlayerData.PROGRESS.length())) : "";
+        }
         if ("held-item".equals(property)) return host.heldItem(target,object);
         if ("held-item-of-event-player".equals(property)) return host.heldItem(owner,object);
         if ("player-online".equals(property)) {
@@ -373,6 +421,8 @@ final class ConsumableScriptInterpreter<P> {
         }
         if ("world".equals(property)) return host.worldText(target,object);
         if ("world-of-event-player".equals(property)) return host.worldText(owner,object);
+        if ("event".equals(property) && "reply".equals(object))
+            return values.inputs().get("reply") instanceof String reply ? reply : null;
         if ("event".equals(property) && "cause".equals(object))
             return values.damage() == null ? null : values.damage().cause();
         boolean type = "type".equals(property);
@@ -384,6 +434,7 @@ final class ConsumableScriptInterpreter<P> {
             case "block" -> brokenBlock == null || brokenBlock.isBlank() ? null
                 : type ? "block" : brokenBlock.toLowerCase(java.util.Locale.ROOT);
             case "npc" -> type ? "npc" : values.inputs().get("npc-name") instanceof String name ? name : null;
+            case "mob" -> type ? "mob" : values.inputs().get("mob-name") instanceof String name ? name : null;
             case "tool" -> heldTool == null || heldTool.isBlank() ? null
                 : type ? "item" : heldTool.toLowerCase(java.util.Locale.ROOT);
             case "player" -> target == null ? null : type ? "player" : host.playerName(target);
@@ -756,13 +807,41 @@ final class ConsumableScriptInterpreter<P> {
                     var point=position((Map<?,?>)block.args().get("position"),owner,target,values,entry);
                     var anchor = owner instanceof org.bukkit.entity.Entity actor ? actor : entity("mob",owner,target,values,entry);
                     values.spawn().last = point == null ? null : owner != null ? host.spawnMobResult(owner,mob,point)
-                        : RuleMobSpawns.spawn(anchor,null,mob,point);
+                        : anchor != null ? RuleMobSpawns.spawn(anchor,null,mob,point)
+                        : RuleMobSpawns.spawnFrom(values.inputs().get("location") instanceof org.bukkit.Location origin ? origin : null,
+                            null,mob,point);
                     if (block.args().containsKey("result")) values.spawn().byBlock.put(block.text("result"),values.spawn().last);
                 }
-                case "teleport-entity", "equip-mob", "clear-mob-slot", "mount-entity", "dismount-entity" -> {
+                case "teleport-entity", "equip-mob", "clear-mob-slot", "mount-entity", "dismount-entity",
+                    "navigate-mob", "glow-mob", "stop-glowing-mob", "baby-mob", "adult-mob", "colour-sheep", "size-slime", "remove-script-mob",
+                    "burn-in-sunlight", "no-sunlight-burning", "calm-mob", "wake-mob", "tag-mob", "scale-mob" -> {
                     var point = block.args().get("position") instanceof Map<?,?> pos ? position(pos,owner,target,values,entry) : null;
                     RuleMobActions.run(block.type(),block.args(),key -> entity(key,owner,target,values,entry),point,
-                        key -> itemStack(key,owner,target,values));
+                        key -> itemStack(key,owner,target,values),entity("owner",owner,target,values,entry));
+                }
+                case RuleInventory.DROP -> {
+                    double amount = RuleExpressions.numberValue(block.args().get("amount"),
+                        n -> number(n,owner,target,values,entry),
+                        (property,object) -> objectText(property,object,owner,target,brokenBlock,heldTool,values,entry));
+                    if (values.lists().get("items") instanceof DropList<?> drops && Double.isFinite(amount) && amount == Math.rint(amount)
+                        && amount >= 1 && amount <= 64)
+                        drops.addDrops(RuleInventory.material(block.args().get("material")),(int)amount);
+                }
+                case RuleInventory.GIVE, RuleInventory.EXCHANGE, RuleInventory.TAKE -> {
+                    var player = target instanceof org.bukkit.entity.Player selected ? selected : null;
+                    boolean success = RuleInventory.run(block.type(),block.args(),player,
+                        values.inputs().get("opened-container"),v -> RuleExpressions.numberValue(v,
+                            n -> number(n,owner,target,values,entry),
+                            (property,object) -> objectText(property,object,owner,target,brokenBlock,heldTool,values,entry)));
+                    values.variables().set(block.text("result"),RuleVariables.bool(success));
+                }
+                case "place-workshop-block", "flash-lamp", "bounce-player", WorkshopFloor.ACTION, "switch-stage-lamp-on", "switch-stage-lamp-off", RuleWorldActions.PLANT_PLOT -> {
+                    var at = block.args().get("position") instanceof Map<?,?> position
+                        ? position(position,owner,target,values,entry) : null;
+                    var actor = entity("current".equals(block.args().get("who")) ? "player" : "owner",owner,target,values,entry);
+                    var origin = eventPoint(values,"location");
+                    RuleWorldActions.run(block.type(),block.args(),actor,at,
+                        origin != null ? origin.world() : actor == null ? null : actor.getWorld().getUID());
                 }
                 case "play-sound", "show-particles" -> RuleSignals.run(block.type(), block.args(),
                     entity("owner",owner,target,values,entry),
