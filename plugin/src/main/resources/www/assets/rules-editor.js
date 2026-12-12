@@ -1598,7 +1598,14 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             }
             if (variablesEnabled) {
                 make('get-variable',function() {
-                    this.appendDummyInput().appendField('get').appendField(variableField(),'VARIABLE');
+                    // Keep the saved VARIABLE field so existing scripts and drafts reopen unchanged.
+                    const label = new B.FieldLabelSerializable(sortedVariables()[0] ?? '');
+                    label.setValidator(value => {
+                        if (!validVariable(value)) return null;
+                        variableNames.add(value);
+                        return value;
+                    });
+                    this.appendDummyInput().appendField(label,'VARIABLE');
                     addVariableMenu(this);
                     this.setOutput(true,['StemcraftText','StemcraftNumber','Boolean','StemcraftList','StemcraftPosition','StemcraftEntity']);
                     if (rootType === 'active-for') this.setTooltip('This variable is shared by this item’s hats for one use. Each use starts fresh.');
@@ -1637,12 +1644,17 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 return {kind:'block',type:name(id),...(fields ? {fields} : {}),
                     ...(Object.keys(sockets).length ? {inputs:sockets} : {})};
             };
-            const variablePalette = () => [
-                {kind:'button',text:'Make a variable',callbackkey:'stem-variable-make'},
-                ...sortedVariables().flatMap(VARIABLE => ['get-variable','set-variable','type-of-variable',
-                    ...(byId.has('unset-variable') ? ['variable-is-unset','unset-variable'] : [])]
-                    .map(id => toolBlock(id,{VARIABLE})))
-            ];
+            const variablePalette = () => {
+                const names = sortedVariables();
+                const makeVariable = {kind:'button',text:'Make a variable',callbackkey:'stem-variable-make'};
+                if (!names.length) return [makeVariable];
+                const shared = ['set-variable', ...(byId.has('unset-variable') ? ['unset-variable'] : []),
+                    'type-of-variable', ...(byId.has('unset-variable') ? ['variable-is-unset'] : [])];
+                return [makeVariable,
+                    ...names.map(VARIABLE => toolBlock('get-variable',{VARIABLE})),
+                    {kind:'sep',gap:12},
+                    ...shared.map(id => toolBlock(id,{VARIABLE:names[0]}))];
+            };
             const shadowLiteral = (text,kind='literal') => ({shadow:{type:name(kind),fields:{TEXT:text}}});
             const numberShadow = number => ({shadow:{type:name('number'),fields:{NUMBER:number}}});
             const categoryOf = spec => ({

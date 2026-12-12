@@ -120,6 +120,7 @@ const path = require('node:path');
       const program=JSON.parse(input.value);
       const location={kind:'coordinates',x:12,y:64,z:-8};
       const script=program[0].children[0];
+      program[0]['editor-layout'].variables=['cloud_spot','next-cloud'];
       script.children=[
         {type:'unset-variable','variable-name':'next-cloud'},
         {type:'if-expression',test:{op:'variable-is-unset',name:'next-cloud'},children:[
@@ -143,6 +144,22 @@ const path = require('node:path');
     assert.deepEqual(newBlockRoundTrip.raw[1].test,{op:'variable-is-unset',name:'next-cloud'});
     assert.equal(newBlockRoundTrip.raw[1].children[0].message.value['direct-location'],true);
     await showVariables();
+    const palette = await page.evaluate(() => {
+      const flyout=Blockly.getMainWorkspace().getToolbox().getFlyout();
+      return flyout.getContents().map(entry=>entry.getElement()).filter(block=>block.getField?.('VARIABLE')).map(block=>{
+        const field=block.getField('VARIABLE');
+        return {type:block.type.match(/(get|set|unset|type_of)_variable$|variable_is_unset$/)?.[0],
+          name:field.getValue(),text:block.toString(),dropdown:field instanceof Blockly.FieldDropdown,
+          choices:field instanceof Blockly.FieldDropdown ? field.getOptions(false).map(([,value])=>value) : []};
+      });
+    });
+    assert.deepEqual(palette.map(block=>block.type),[
+      'get_variable','get_variable','set_variable','unset_variable','type_of_variable','variable_is_unset'
+    ]);
+    assert.deepEqual(palette.slice(0,2).map(({text,dropdown})=>[text,dropdown]),
+      [['cloud_spot',false],['next-cloud',false]]);
+    assert.ok(palette.slice(2).every(block=>block.dropdown &&
+      JSON.stringify(block.choices)===JSON.stringify(['cloud_spot','next-cloud'])));
     const toolboxSearch=page.locator('[data-rule-search] input');
     await toolboxSearch.fill('next-cloud');
     assert.deepEqual([...new Set(await namesInDrawer())],['next-cloud']);
