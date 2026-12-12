@@ -36,11 +36,11 @@ public final class AttachedScripts {
     private static final ThreadLocal<Boolean> RUNNING = ThreadLocal.withInitial(() -> false);
 
     public enum Hat {
-        SWORD_HIT("sword-hit", "when you hit with this sword", "Target", true),
-        SWORD_DAMAGED("sword-damaged", "when this sword deals damage", "Target", true),
-        ARMOUR_WORN("armour-worn", "every second while wearing this armour", null, false),
-        ARMOUR_HURT("armour-hurt", "when you take damage wearing this armour", "Attacker", true),
-        ARMOUR_FIRE("armour-fire", "when this armour’s wearer takes fire damage", "Attacker", true),
+        SWORD_HIT("sword-hit", "When a player hits with this sword", "Target", true),
+        SWORD_DAMAGED("sword-damaged", "When a player deals damage with this sword", "Target", true),
+        ARMOUR_WORN("armour-worn", "Every second while a player wears this armour", null, false),
+        ARMOUR_HURT("armour-hurt", "When a player takes damage wearing this armour", "Attacker", true),
+        ARMOUR_FIRE("armour-fire", "When a player takes fire damage wearing this armour", "Attacker", true),
         MOB_SPAWN("mob-spawn", "when this mob spawns", null, false),
         MOB_ATTACK("mob-attack", "when this mob hits something", "Target", true),
         MOB_HURT("mob-hurt", "when this mob takes damage", "Attacker", true),
@@ -264,7 +264,7 @@ public final class AttachedScripts {
             if (hat == Hat.MOB_ATTACK) playerFields.put("target","Target");
             if (hat == Hat.MOB_DEATH) playerFields.put("items","Drops");
         }
-        else playerFields.put("player","Player using this equipment");
+        else playerFields.put("player","player");
         return Map.copyOf(playerFields);
     }
 
@@ -275,8 +275,17 @@ public final class AttachedScripts {
             new TypeToken<List<Map<String, Object>>>() {}.getType());
         List<Map<String, Object>> catalogue = new ArrayList<>();
         for (Hat hat : profile.hats) {
-            catalogue.add(Map.of("id", hat.id, "label", hat.label, "category", "event", "contexts", List.of(ATTACH),
-                "children", hat.damage ? "DAMAGE" : "TIMER", "event-values", eventValues(hat), "fields", List.of()));
+            List<String> heading = switch (hat) {
+                case SWORD_HIT -> List.of("When", "{player}", "hits", "{damager}", "with this sword", "{damage}");
+                case SWORD_DAMAGED -> List.of("When", "{player}", "deals", "{applied-damage}", "damage to", "{damager}", "with this sword");
+                case ARMOUR_WORN -> List.of("Every second while", "{player}", "wears this armour");
+                case ARMOUR_HURT -> List.of("When", "{player}", "takes", "{damage}", "damage wearing this armour", "{damager}", "{cause}");
+                case ARMOUR_FIRE -> List.of("When", "{player}", "takes fire damage wearing this armour", "{damage}", "{damager}");
+                default -> List.of();
+            };
+            catalogue.add(ConsumableScriptBlocks.eventHeading(Map.of("id", hat.id, "label", hat.label, "category", "event",
+                "contexts", List.of(ATTACH), "children", hat.damage ? "DAMAGE" : "TIMER", "event-values", eventValues(hat),
+                "fields", List.of()), heading));
         }
         for (Map<String, Object> block : standard)
             if ((BODY.contains(block.get("id")) || RuleMobActions.ACTIONS.contains(block.get("id")) || "spawn-mob".equals(block.get("id"))) && (!"cancel-hit".equals(block.get("id")) || profile != Profile.SWORD))

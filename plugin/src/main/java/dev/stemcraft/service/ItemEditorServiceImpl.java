@@ -584,7 +584,7 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
         String[] consumables = Arrays.stream(Material.values()).filter(ItemEditorServiceImpl::supportsConsumeScript)
             .map(Material::name).toArray(String[]::new);
         String consumeLabel = defaultFood == null || baseMaterial == Material.HONEY_BOTTLE
-            ? "when you drink this item" : "when you eat this item";
+            ? "drinks this item" : "eats this item";
         CustomItemDefinition definition = api.items().customItemDefinitions().stream()
             .filter(item -> normalizeItemId(item.id()).equals(normalized)).findFirst().orElse(null);
         String registeredId = definition != null ? definition.id() : located.configKey().contains(":")
@@ -594,10 +594,7 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
             List.of(appearance.get(0),
                 WebViewField.readOnlyText("item-id", "STEMCraft Item ID", ItemServiceImpl.formatCustomItemCompletionId(registeredId))
                     .withHelp("Use this ID in commands and ScriptBlocks. The base Minecraft item has a separate ID."),
-                appearance.get(1), appearance.get(2),
-                WebViewField.number("rule-duration", "Timed events after use (seconds)", consumableScripts().duration(values.get("abilities")),
-                    "", true, "1", "60", "1").withHelp("How long this item can react to events after it’s eaten or drunk, such as breaking blocks. Actions that run immediately aren’t delayed.")
-                    .visibleWhen("material", consumables), extra.getFirst()), 2))));
+                appearance.get(1), appearance.get(2), extra.getFirst()), 2))));
         var advanced = new WebViewFields(
             List.of(appearance.get(3), appearance.get(4), stats, enchantments, extra.get(1)), 2);
         Map<String, String> backQuery = packFilter == null || packFilter.isBlank() ? Map.of() : Map.of("pack", packFilter);
@@ -648,8 +645,12 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
                     "0", false, "0", "20", "0.5")
                     .withHelp("Instant healing in addition to filling hunger. Leave blank for no extra healing.")
                     .visibleWhen("material", foodMaterials)), 2))));
+        WebViewField activeDuration = WebViewField.number("rule-duration", "Keep scripts active for (seconds)",
+            consumableScripts().duration(values.get("abilities")), "", true, "1", "60", "1")
+            .withHelp("After a player eats or drinks this item, it can react to what they do next, like walking or breaking a block, for this long. The eat or drink event runs straight away.")
+            .visibleWhen("material", consumables);
         panels.add(new WebViewPanel("ScriptBlocks", "Snap blocks together to give this item a behaviour.", 1,
-            List.of(new WebViewFields(List.of(consumableScripts().editor(values.get("abilities"),consumeLabel)
+            List.of(new WebViewFields(List.of(activeDuration, consumableScripts().editor(values.get("abilities"),consumeLabel)
                 .visibleWhen("material", consumables),
                 AttachedScripts.editor("sword-script", AttachedScripts.gearBlocks(values.get("abilities"), AttachedScripts.Profile.SWORD),
                     AttachedScripts.Profile.SWORD).visibleWhen("material", AttachedScripts.materials(AttachedScripts.Profile.SWORD)),

@@ -33,3 +33,6 @@ permissions:
   stemcraft.scopescripts.publish:
     description: Create, change and remove pack-backed world and server ScriptBlocks programs.
     default: op
+  stemcraft.playerscripts.manage:
+    description: Manage private ScriptBlocks attached to individual players.
+    default: op

@@ -28,6 +28,19 @@ class ScopeScriptBlocksTest {
     }
 
     @Test
+    void personalScriptsAcceptPlayerEventsButNotGlobalMobOrItemEvents() {
+        var body = List.of(Map.of("type","say","message","Hello"));
+        assertEquals(List.of(body),ScopeScriptBlocks.readProgram("player",workspace("player-joined-server",body))
+            .get("player-joined-server"));
+        assertEquals(List.of(body),ScopeScriptBlocks.readProgram("player",workspace("player-entered-world",body))
+            .get("player-entered-world"));
+        assertThrows(IllegalArgumentException.class,
+            () -> ScopeScriptBlocks.readProgram("player",workspace("mob-spawned",body)));
+        assertThrows(IllegalArgumentException.class,
+            () -> ScopeScriptBlocks.readProgram("player",workspace("item-use",body)));
+    }
+
+    @Test
     void scriptBudgetAppliesAcrossEventBranches() {
         var say = Map.of("type","say","message","Hello");
         var branch = Map.of("type","if-expression","children",Collections.nCopies(12,say),

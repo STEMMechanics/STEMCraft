@@ -329,6 +329,7 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
     public @NotNull String createSession(@NotNull CommandSender sender) {
         cleanupSessions();
         List<String> visible = modules.values().stream()
+            .filter(module -> !PlayerScriptEditor.ID.equals(module.id()) || sender instanceof Player)
             .filter(module -> hasPermission(sender, module.readPermission()))
             .map(module -> normalizeModuleId(module.id()))
             .sorted()
@@ -468,6 +469,16 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
         EditorWebContext context = new EditorWebContext(isNoAuthRequest(request) ? "local-no-auth" : session == OPEN_PREVIEW ? "local-preview" : token,
             session.writable().contains(moduleId), session.writable());
         try {
+            if (PlayerScriptEditor.ID.equals(moduleId)) {
+                return onServerThread(() -> {
+                    if (!canManagePlayerScriptsOnServerThread(session))
+                        return response(new EditorWebResponse(403, "text/plain; charset=utf-8",
+                            "Sign in with a private player link and stay online to manage player scripts."));
+                    if ("/view".equals(relativePath) && "GET".equalsIgnoreCase(request.method()))
+                        return response(jsonResponse(200, module.view(context, request).toMap()));
+                    return response(module.handle(context, relativePath, request));
+                });
+            }
             if ("/view".equals(relativePath) && "GET".equalsIgnoreCase(request.method())) {
                 WebView view = onServerThread(() -> module.view(context, request));
                 return response(jsonResponse(200, view.toMap()));
@@ -555,7 +566,8 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
 
     private Session requestSession(WebServiceRequest request) {
         if (isNoAuthRequest(request)) {
-            Set<String> allModules = Set.copyOf(modules.keySet());
+            Set<String> allModules = modules.keySet().stream()
+                .filter(id -> !PlayerScriptEditor.ID.equals(id)).collect(Collectors.toUnmodifiableSet());
             return new Session(Long.MAX_VALUE, null, allModules, allModules, true);
         }
         Session session = validSession(cookieToken(request));
@@ -678,9 +690,21 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
         for (EditorEventClient client : configEventClients) client.offer("{}");
     }
 
+    private static boolean canManagePlayerScriptsOnServerThread(Session session) {
+        if (session.local() || session.playerId() == null || !session.writable().contains(PlayerScriptEditor.ID)) return false;
+        return PlayerScriptEditor.allows(false,session.playerId(),Bukkit.getPlayer(session.playerId()));
+    }
+
+    private boolean hasPlayerScriptAccess(Session session) {
+        if (session.local() || session.playerId() == null || !session.writable().contains(PlayerScriptEditor.ID)) return false;
+        try { return onServerThread(() -> canManagePlayerScriptsOnServerThread(session)); }
+        catch (Exception unavailable) { return false; }
+    }
+
     private List<Map<String, Object>> visibleModules(Session session) {
         List<Map<String, Object>> result = new ArrayList<>();
         for (String id : session.modules()) {
+            if (PlayerScriptEditor.ID.equals(id) && !hasPlayerScriptAccess(session)) continue;
             EditorWebModule module = modules.get(id);
             if (module == null) continue;
             Map<String, Object> value = new LinkedHashMap<>();

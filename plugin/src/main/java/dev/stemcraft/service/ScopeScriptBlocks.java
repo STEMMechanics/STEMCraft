@@ -33,6 +33,7 @@ public final class ScopeScriptBlocks implements EditorWebModule {
     static final String ID = "scope-scripts";
     static final String WORLD = "world";
     static final String SERVER = "server";
+    static final String PLAYER = "player";
     private static final String FILE = "configs/scope-scripts.yml";
     private static final String FIELD = "blocks";
     private static final String ROOT = "scope-events";
@@ -47,6 +48,8 @@ public final class ScopeScriptBlocks implements EditorWebModule {
     private static final List<ScriptHat> HATS = List.of(
         hat(JOIN,"when a player joins the server",Map.of("player","Player"),SERVER),
         hat(ENTER,"when a player enters a world",Map.of("player","Player"),SERVER,WORLD),
+        playerHat(JOIN,"joins the server"),
+        playerHat(ENTER,"enters a world"),
         hat("mob-spawned","when a mob appears",Map.of("mob","Mob","location","Spawn location"),SERVER,WORLD),
         hat("mob-hurt","when a mob takes damage",Map.of("mob","Mob","damage","Damage","cause","Cause","damager","Attacker","location","Location"),SERVER,WORLD),
         hat("mob-attacked","when a mob attacks",Map.of("mob","Mob","target","Target","damage","Damage","location","Location"),SERVER,WORLD),
@@ -60,6 +63,7 @@ public final class ScopeScriptBlocks implements EditorWebModule {
     private final List<Listener> listeners = new ArrayList<>();
     private AutoCloseable mobSubscription;
     private ServerScriptEditor serverEditor;
+    private PlayerScriptEditor playerEditor;
     private boolean running;
 
     ScopeScriptBlocks(STEMCraft plugin,STEMCraftAPI api) { this.plugin = plugin; this.api = api; }
@@ -75,6 +79,10 @@ public final class ScopeScriptBlocks implements EditorWebModule {
             java.util.Arrays.stream(scopes).map(ScopeScriptBlocks::kind).collect(java.util.stream.Collectors.toUnmodifiableSet()));
     }
 
+    private static ScriptHat playerHat(String id,String suffix) {
+        return new ScriptHat(id,"When",suffix,BODY_CONTEXT,Map.of("player","player"),Set.of(kind(PLAYER)));
+    }
+
     private static String kind(String scope) { return "minecraft:" + scope; }
 
     void enable() {
@@ -83,6 +91,8 @@ public final class ScopeScriptBlocks implements EditorWebModule {
         api.editorWeb().registerModule(this);
         serverEditor = new ServerScriptEditor(this);
         api.editorWeb().registerModule(serverEditor);
+        playerEditor = new PlayerScriptEditor(plugin,api);
+        api.editorWeb().registerModule(playerEditor);
         listeners.add(api.events().register(PlayerJoinEvent.class,event -> {
             Player player = event.getPlayer();
             if (player.hasMetadata("NPC")) return;
@@ -98,6 +108,11 @@ public final class ScopeScriptBlocks implements EditorWebModule {
         listeners.clear();
         api.editorWeb().unregisterModule(this);
         if (serverEditor != null) api.editorWeb().unregisterModule(serverEditor);
+        if (playerEditor != null) {
+            api.editorWeb().unregisterModule(playerEditor);
+            playerEditor.close();
+            playerEditor = null;
+        }
         if (mobSubscription != null) {
             try { mobSubscription.close(); }
             catch (Exception failure) { plugin.getLogger().warning("Could not detach world mob scripts: " + failure.getMessage()); }
@@ -138,10 +153,10 @@ public final class ScopeScriptBlocks implements EditorWebModule {
         running = true;
         try {
             int limit = MAX_RUNS_PER_EVENT;
-            for (Definition definition : List.copyOf(definitions.values())) {
+            scoped: for (Definition definition : List.copyOf(definitions.values())) {
                 if (!matchesWorld(definition.world(),world.getName(),world.getKey().asString())) continue;
                 for (List<?> program : definition.events().getOrDefault(event,List.of())) {
-                    if (--limit < 0) return;
+                    if (--limit < 0) break scoped;
                     try {
                         api.rules().scriptBlocks().runShared(program,
                             new ScriptEvent(context(definition,event),event,data));
@@ -153,6 +168,9 @@ public final class ScopeScriptBlocks implements EditorWebModule {
                     }
                 }
             }
+            // World/server programs and the matching personal program share the reentry guard.
+            if (playerEditor != null && (JOIN.equals(event) || ENTER.equals(event)) && data.get("player") instanceof Player player)
+                playerEditor.dispatch(event,player,data);
         } finally { running = false; }
     }
 
@@ -271,11 +289,15 @@ public final class ScopeScriptBlocks implements EditorWebModule {
     }
 
     private WebViewField workspace(Definition definition) {
+        return workspace(api,definition.scope(),context(definition,null),definition.blocks());
+    }
+
+    static WebViewField workspace(STEMCraftAPI api,String scope,ScriptContext scopedContext,List<?> blocks) {
         var shared = api.rules().scriptBlocks();
-        var scopedContext = context(definition,null);
-        var catalogue = new ArrayList<>(shared.eventCatalogue(scopedContext,ROOT_CONTEXT,HATS));
+        var catalogue = new ArrayList<>(shared.eventCatalogue(scopedContext,ROOT_CONTEXT,HATS.stream()
+            .filter(hat -> hat.allowedKinds().contains(kind(scope))).toList()));
         catalogue.addAll(shared.sharedCatalogue(BODY_CONTEXT));
-        return shared.workspace(FIELD,definition.blocks(),catalogue,Map.of("root-type",ROOT,"root-context",ROOT_CONTEXT,
+        return shared.workspace(FIELD,blocks,catalogue,Map.of("root-type",ROOT,"root-context",ROOT_CONTEXT,
             "root-default",Map.of("type",ROOT),"workspace-context",scopedContext,
             "reporters",shared.sharedReporters(),"max-blocks",MAX_BODY_BLOCKS,"max-depth",6));
     }

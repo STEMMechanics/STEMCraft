@@ -330,7 +330,7 @@
     const MENU_GROUPS = [
         ['Create', ['items', 'mobs', 'loot', 'quests']],
         ['World & play', ['worlds', 'agriculture', 'minigames']],
-        ['Manage', ['server', 'packs', 'settings']]
+        ['Manage', ['players', 'server', 'packs', 'settings']]
     ];
 
     const menuModules = () => modules.filter(module => !module.hiddenFromNavigation);

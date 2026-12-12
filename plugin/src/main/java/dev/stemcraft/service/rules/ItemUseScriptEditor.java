@@ -32,9 +32,9 @@ public final class ItemUseScriptEditor {
     private static final List<String> PASSIVE = List.of(REPEAT, CARRIED);
     private static final List<String> ANY = List.of(USE, REPEAT, CARRIED);
     private static final List<ScriptHat> ITEM_HATS = List.of(
-        event(USE, "when", "uses this item"),
-        event(REPEAT, "while", "holds this item"),
-        event(CARRIED, "while", "carries this item")
+        event(USE, "When", "uses this item"),
+        event(REPEAT, "While", "holds this item"),
+        event(CARRIED, "While", "carries this item")
     );
     private static final Map<String, String> PLAYER = Map.of("player", "event.player");
 

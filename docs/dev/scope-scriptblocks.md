@@ -51,3 +51,24 @@ For example: spawn a zombie and a chicken at a location, check both chips with
 put the chicken on the zombie. Hostile mob spawns respect Peaceful. Scripted
 gear is not dropped as loot. Spawn attempts stay close to the event and cannot
 load new chunks.
+
+## Individual player scripts
+
+From a private Minecraft editor link, open **Manage → Players**, choose an online
+or previously seen player, and open **Scripts**. The link owner must stay online
+with `stemcraft.playerscripts.manage` (operators have it by default). Anonymous
+workshop sessions, facilitator code sessions and console links cannot read or
+edit individual player scripts. Reissue an older editor link with `/editor` if
+it doesn’t include the new permission.
+
+Use **When (player) joins the server** or **When (player) enters a world**. Drag
+the event’s **player** chip to use that player in the shared blocks. Entering
+the first world on join counts; teleporting within the same world does not.
+Personal scripts run after the world/server scripts from the same event and
+only for the UUID on the selected profile. A change of username does not affect
+the link. No player, inventory or game-mode changes are needed to attach it.
+
+All hats for that player share one workspace. Its saved blocks (including sticky
+notes) live in the server-local `plugins/STEMCraft/player-scripts.yml`, outside
+content packs so workshop editors cannot edit individual attachments through
+pack files. Saves reject stale document revisions.

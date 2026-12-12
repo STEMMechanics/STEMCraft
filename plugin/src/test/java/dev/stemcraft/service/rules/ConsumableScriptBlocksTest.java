@@ -12,6 +12,27 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ConsumableScriptBlocksTest {
     @Test
+    void itemEventHeadingsUseOnlyChipsSuppliedByTheirEvents() {
+        var catalogue = ConsumableScriptBlocks.catalogue("eats this item");
+        var eventIds = List.of("when-started", "when-ended", "while-active", "on-walk", "on-damage",
+            "on-explosion", "on-item-drops");
+        for (String id : eventIds) {
+            var event = catalogue.stream().filter(b -> id.equals(b.get("id"))).findFirst().orElseThrow();
+            var chips = assertInstanceOf(Map.class, event.get("event-values"));
+            var heading = assertInstanceOf(List.class, event.get("event-heading"));
+            assertEquals("player", chips.get("player"));
+            assertTrue(heading.contains("{player}"));
+            for (Object part : heading) {
+                String text = String.valueOf(part);
+                if (text.startsWith("{"))
+                    assertTrue(chips.containsKey(text.substring(1, text.length() - 1)), id + ": " + text);
+            }
+        }
+        assertEquals(List.of("When", "{player}", "eats this item"),
+            catalogue.stream().filter(b -> "when-started".equals(b.get("id"))).findFirst().orElseThrow().get("event-heading"));
+    }
+
+    @Test
     void serverPlayerListsCanBeEditedAndToldOncePerRecipient() {
         var messages = new ArrayList<String>();
         var warnings = new ArrayList<String>();

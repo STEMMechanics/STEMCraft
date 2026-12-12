@@ -805,8 +805,22 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             registered.forEach(spec => make(spec.id,function() {
                 this.setStyle(styleName(spec.category));
 
-                const header = this.appendDummyInput('HEADER').appendField(spec.label);
-                for (const [key,label] of getEventLists(spec)) header.appendField(new EventChip(key,label));
+                const header = this.appendDummyInput('HEADER');
+                const eventValues = new Map(getEventLists(spec));
+                const heading = spec['event-heading'];
+                if (Array.isArray(heading) && heading.length) {
+                    for (const part of heading) {
+                        const key = /^\{([\w-]+)\}$/.exec(part)?.[1];
+                        if (!key) header.appendField(part);
+                        else if (eventValues.has(key)) {
+                            header.appendField(new EventChip(key, eventValues.get(key)));
+                            eventValues.delete(key);
+                        }
+                    }
+                } else {
+                    header.appendField(spec.label);
+                }
+                for (const [key,label] of eventValues) header.appendField(new EventChip(key,label));
                 if (spec['event-suffix']) header.appendField(spec['event-suffix']);
                 let line = header;
                 if (spec.fields.some(f => f.kind === 'event-player')) {
@@ -815,9 +829,9 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         line = this.appendDummyInput('DETAILS');
                 }
                 if (spec.id === 'when-ended') this.setTooltip(
-                    'Runs once when the script duration finishes. This does not run if you leave, die or change worlds.');
+                    'Runs when the player’s timer ends, but not if they leave, die or change worlds.');
                 if (spec.id === 'on-item-drops') this.setTooltip(
-                    'Runs when you successfully break a block. Items is empty if nothing drops. Drag a chip to copy it.');
+                    'Runs when the player breaks a block. Drops is empty if nothing drops. Drag a chip to copy it.');
                 for (const f of spec.fields) {
                     const actionTypes = {'action-npc':'StemcraftNpc','action-player':['StemcraftPlayer','StemcraftItemEventPlayer'],
                         'action-message':'StemcraftText'};

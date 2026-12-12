@@ -42,16 +42,16 @@ final class ConsumableScriptBlocks {
     private static final List<Block> BLOCKS = List.of(
         new Block(ACTIVE, "Script stays active for", "event", Set.of(Context.CONSUME), Context.ACTIVE,
             List.of(num("seconds", "seconds", 1, 60, 30))),
-        new Block("when-started", "when you consume this item", "event", Set.of(Context.ACTIVE), Context.TIMER, List.of()),
-        new Block("when-ended", "when this script ends", "event", Set.of(Context.ACTIVE), Context.TIMER, List.of()),
-        new Block("while-active", "While this item is active for", "event", Set.of(Context.ACTIVE), Context.TIMER,
+        new Block("when-started", "consumes this item", "event", Set.of(Context.ACTIVE), Context.TIMER, List.of()),
+        new Block("when-ended", "When scripts stop", "event", Set.of(Context.ACTIVE), Context.TIMER, List.of()),
+        new Block("while-active", "While scripts are active", "event", Set.of(Context.ACTIVE), Context.TIMER,
             List.of(num("every", "Every (seconds)", 1, 60, 1))),
-        new Block("when-block-break", "when you break a block", "event", Set.of(Context.ACTIVE), Context.MINING,
+        new Block("when-block-break", "When a player breaks a block", "event", Set.of(Context.ACTIVE), Context.MINING,
             List.of()),
-        new Block("on-walk", "when you walk", "event", Set.of(Context.ACTIVE), Context.WALK, List.of()),
-        new Block("on-damage", "when you take damage", "event", Set.of(Context.ACTIVE), Context.DAMAGE, List.of()),
-        new Block("on-explosion", "when a nearby explosion breaks blocks", "event", Set.of(Context.ACTIVE), Context.EXPLOSION, List.of()),
-        new Block("on-item-drops", "when you break a block", "event", Set.of(Context.ACTIVE), Context.ITEM_DROPS, List.of()),
+        new Block("on-walk", "When a player walks", "event", Set.of(Context.ACTIVE), Context.WALK, List.of()),
+        new Block("on-damage", "When a player takes damage", "event", Set.of(Context.ACTIVE), Context.DAMAGE, List.of()),
+        new Block("on-explosion", "When a nearby explosion breaks blocks", "event", Set.of(Context.ACTIVE), Context.EXPLOSION, List.of()),
+        new Block("on-item-drops", "When a player breaks a block", "event", Set.of(Context.ACTIVE), Context.ITEM_DROPS, List.of()),
         new Block("if-expression", "if", "control", PEOPLE, Context.TARGET,
             List.of(new Field("test", "Condition", 0, 0, Map.of("op","is","source","block","value","gravel")))),
         new Block("if-block-matches", "If the broken block matches", "condition", Set.of(Context.MINING), Context.MINING,
@@ -112,7 +112,7 @@ final class ConsumableScriptBlocks {
 
     private static final Map<String,Map<String,String>> EVENT_VALUES = Map.of(
         "on-explosion",Map.of("blocks","Blocks"),"on-item-drops",Map.of("block","Block","tool","Tool","items","Drops"),
-        "on-walk",Map.of("from","Previous position","to","New position"),
+        "on-walk",Map.of("from","previous location","to","new location"),
         "on-damage",Map.of("damager","Damager","damage","Damage"));
     private static Map<String,String> consumableEventValues(String block) {
         if (!Set.of("when-started","when-ended","while-active","when-block-break","on-walk","on-damage",
@@ -122,18 +122,18 @@ final class ConsumableScriptBlocks {
         return Map.copyOf(fields);
     }
 
-    private static final String MINING_VALUE_WARNING = "This value needs ‘when you break a block’.";
+    private static final String MINING_VALUE_WARNING = "This value needs ‘When a player breaks a block’.";
     private static final String NEARBY = "for-each-nearby-player";
     private static boolean playerLoop(String kind) { return NEARBY.equals(kind) || "for-each-player".equals(kind); }
     private static final String NEARBY_NESTING = "Put player loops side by side, not inside one another.";
 
     private static String contextWarning(Block block) {
-        if (block.contexts().equals(Set.of(Context.DAMAGE))) return "This block needs ‘when you take damage’.";
-        if (block.contexts().equals(Set.of(Context.WALK))) return "Use this under ‘when you walk’.";
+        if (block.contexts().equals(Set.of(Context.DAMAGE))) return "This block needs ‘When a player takes damage’.";
+        if (block.contexts().equals(Set.of(Context.WALK))) return "Use this under ‘When a player walks’.";
         if ("multiply-drops".equals(block.id()))
-            return "There are no block drops here. Move this under ‘when you break a block’.";
+            return "There are no block drops here. Move this under ‘When a player breaks a block’.";
         if (block.contexts().equals(Set.of(Context.MINING)))
-            return "This needs the broken block or tool. Move it under ‘when you break a block’.";
+            return "This needs the broken block or tool. Move it under ‘When a player breaks a block’.";
         return "“" + block.label() + "” does not work under this event.";
     }
 
@@ -145,7 +145,7 @@ final class ConsumableScriptBlocks {
     static boolean legacy(String id) { return AURA.equals(id) || ORE.equals(id); }
 
     static WebViewField editor(Object rawAbilities) {
-        return editor(rawAbilities,"when you drink this item");
+        return editor(rawAbilities,"drinks this item");
     }
 
     static List<Map<String,Object>> catalogue(String consumeLabel) {
@@ -170,23 +170,33 @@ final class ConsumableScriptBlocks {
             .map(ConsumableScriptBlocks::withEventHeading)).toList();
     }
 
-    // Blockly puts draggable event values between the label and event suffix.
-    private static Map<String, Object> withEventHeading(Map<String, Object> block) {
-        String suffix = switch ((String) block.get("id")) {
-            case "when-started" -> switch ((String) block.get("label")) {
-                case "when you eat this item" -> "eats this item";
-                case "when you drink this item" -> "drinks this item";
-                case "when you consume this item" -> "consumes this item";
-                default -> "";
-            };
-            case "while-active" -> ", every";
-            default -> "";
+    // References in braces display the same draggable chips as event-values.
+    static Map<String, Object> withEventHeading(Map<String, Object> block) {
+        List<String> parts = switch ((String) block.get("id")) {
+            case "when-started" -> List.of("When", "{player}", consumeVerb((String) block.get("label")));
+            case "when-ended" -> List.of("When scripts stop for", "{player}");
+            case "while-active" -> List.of("While scripts are active for", "{player}", ", every");
+            case "on-walk" -> List.of("When", "{player}", "walks from", "{from}", "to", "{to}");
+            case "on-damage" -> List.of("When", "{player}", "takes", "{damage}", "damage from", "{damager}");
+            case "on-explosion" -> List.of("When an explosion near", "{player}", "breaks", "{blocks}");
+            case "on-item-drops" -> List.of("When", "{player}", "breaks", "{block}", "with", "{tool}", "and drops", "{items}");
+            default -> List.of();
         };
-        if (suffix.isEmpty()) return block;
+        return eventHeading(block, parts);
+    }
 
+    private static String consumeVerb(String label) {
+        return switch (label) {
+            case "eats this item", "when you eat this item" -> "eats this item";
+            case "drinks this item", "when you drink this item" -> "drinks this item";
+            default -> "consumes this item";
+        };
+    }
+
+    static Map<String, Object> eventHeading(Map<String, Object> block, List<String> parts) {
+        if (parts.isEmpty()) return block;
         var heading = new LinkedHashMap<>(block);
-        if ("when-started".equals(block.get("id"))) heading.put("label", "When");
-        heading.put("event-suffix", suffix);
+        heading.put("event-heading", parts);
         return Map.copyOf(heading);
     }
 
@@ -205,7 +215,7 @@ final class ConsumableScriptBlocks {
     }
 
     static List<Map<String,Object>> sharedCatalogue(String branchContext) {
-        return catalogue("when you consume this item").stream()
+        return catalogue("consumes this item").stream()
             .filter(block -> !"event".equals(block.get("category")) && !"repeat".equals(block.get("id"))
                 && !"on-mine".equals(block.get("id")))
             .map(block -> {
