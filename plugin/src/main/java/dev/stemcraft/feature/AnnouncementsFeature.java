@@ -19,7 +19,6 @@ import dev.stemcraft.api.service.debug.DebugRegistration;
 import dev.stemcraft.api.service.workshop.Workshop;
 import dev.stemcraft.api.service.workshop.WorkshopService;
 import dev.stemcraft.api.service.workshop.WorkshopSource;
-import dev.stemcraft.api.util.PlaceholderUtil;
 import dev.stemcraft.api.util.TimeUtil;
 import dev.stemcraft.api.util.TextUtil;
 import dev.stemcraft.service.PlayerLoginMessageServiceImpl;
@@ -549,7 +548,7 @@ public class AnnouncementsFeature extends BaseFeature {
     private @NotNull String render(@NotNull String template, @Nullable Player player, @Nullable Workshop workshop, int online) {
         Map<String, String> values = new LinkedHashMap<>();
         Map<String, ZonedDateTime> dateValues = WorkshopDateFormatter.dateValues(workshop, defaultTimezone);
-        values.put("player", player == null ? "" : escapeLiteral(player.getName()));
+        values.put("player", player == null ? "" : player.getName());
         values.put("online_players", Integer.toString(online));
         values.put("next_workshop_title", "");
         values.put("next_workshop_date", "");
@@ -571,17 +570,17 @@ public class AnnouncementsFeature extends BaseFeature {
         if (workshop != null) {
             ZonedDateTime local = workshop.startAt().withZoneSameInstant(defaultTimezone);
             long countdown = Math.max(0L, (workshop.startAt().toInstant().toEpochMilli() - System.currentTimeMillis()) / 1000L);
-            String title = escapeLiteral(workshop.title());
-            String date = escapeLiteral(WORKSHOP_DATE_FORMAT.format(local));
-            String time = escapeLiteral(WORKSHOP_TIME_FORMAT.format(local));
-            String url = escapeLiteral(workshop.bookingUrl());
-            String location = escapeLiteral(workshop.location());
+            String title = workshop.title();
+            String date = WORKSHOP_DATE_FORMAT.format(local);
+            String time = WORKSHOP_TIME_FORMAT.format(local);
+            String url = workshop.bookingUrl();
+            String location = workshop.location();
             values.put("next_workshop_title", title);
             values.put("next_workshop_date", date);
             values.put("next_workshop_time", time);
             values.put("next_workshop_url", url);
             values.put("next_workshop_location", location);
-            values.put("next_workshop_countdown", escapeLiteral(countdown == 0L ? "now" : TimeUtil.formatLongDuration(countdown)));
+            values.put("next_workshop_countdown", countdown == 0L ? "now" : TimeUtil.formatLongDuration(countdown));
             values.put("active_workshop_title", title);
             values.put("active_workshop_date", date);
             values.put("active_workshop_time", time);
@@ -589,10 +588,10 @@ public class AnnouncementsFeature extends BaseFeature {
             values.put("active_workshop_location", location);
             if (workshop.endAt() != null) {
                 ZonedDateTime end = workshop.endAt().withZoneSameInstant(defaultTimezone);
-                String endDate = escapeLiteral(WORKSHOP_DATE_FORMAT.format(end));
-                String endTime = escapeLiteral(WORKSHOP_TIME_FORMAT.format(end));
+                String endDate = WORKSHOP_DATE_FORMAT.format(end);
+                String endTime = WORKSHOP_TIME_FORMAT.format(end);
                 long remaining = Math.max(0L, (workshop.endAt().toInstant().toEpochMilli() - System.currentTimeMillis()) / 1000L);
-                String remainingText = escapeLiteral(TimeUtil.formatLongDuration(remaining));
+                String remainingText = TimeUtil.formatLongDuration(remaining);
                 values.put("next_workshop_end_date", endDate);
                 values.put("next_workshop_end_time", endTime);
                 values.put("next_workshop_remaining", remainingText);
@@ -601,7 +600,7 @@ public class AnnouncementsFeature extends BaseFeature {
                 values.put("active_workshop_remaining", remainingText);
             }
         }
-        String rendered = PlaceholderUtil.apply(WorkshopDateFormatter.apply(template, dateValues), values);
+        String rendered = renderTemplate(WorkshopDateFormatter.apply(template, dateValues), values);
         String withPlaceholders = api.placeholders().apply(player, rendered);
         return withPlaceholders == null ? "" : withPlaceholders;
     }
@@ -1066,7 +1065,7 @@ public class AnnouncementsFeature extends BaseFeature {
     }
 
     static @NotNull String renderTemplate(@NotNull String template, @NotNull Map<String, String> values) {
-        return PlaceholderUtil.apply(template, values);
+        return WorkshopMessageTemplate.render(template, values);
     }
 
     static @NotNull List<String> orderedDueIds(@NotNull Map<String, Instant> due, @NotNull Instant now) {
@@ -1076,12 +1075,7 @@ public class AnnouncementsFeature extends BaseFeature {
     }
 
     static @NotNull String escapeLiteral(@Nullable String value) {
-        if (value == null) return "";
-        return value.replace("\\", "\\\\")
-                .replace("<", "\\<")
-                .replace(">", "\\>")
-                .replace("'", "\\'")
-                .replace("\"", "\\\"");
+        return WorkshopMessageTemplate.escapeText(value);
     }
 
     private static long parseDuration(String value, long fallback, long min, long max) {

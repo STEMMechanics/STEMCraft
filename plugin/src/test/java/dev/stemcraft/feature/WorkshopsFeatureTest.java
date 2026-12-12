@@ -96,7 +96,10 @@ class WorkshopsFeatureTest {
         var values = WorkshopsFeature.displayPlaceholders(workshop, 2, 4, 3, ZoneId.of("Australia/Brisbane"));
 
         assertEquals("2", values.get("index"));
-        assertEquals("Robotics \\<Challenge\\>", values.get("title"));
+        assertEquals("Robotics <Challenge>", values.get("title"));
+        assertEquals("Robotics <Challenge>", net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
+                .plainText().serialize(net.kyori.adventure.text.minimessage.MiniMessage.miniMessage()
+                .deserialize(AnnouncementsFeature.renderTemplate("<yellow>{title}</yellow>", values))));
         assertEquals("Saturday 14 November 2026", values.get("date"));
         assertEquals("10:00 AM", values.get("time"));
         assertEquals("Saturday 14 November 2026 at 12:00 PM", values.get("end"));

@@ -2,6 +2,9 @@ package dev.stemcraft.feature;
 
 import dev.stemcraft.api.service.workshop.Workshop;
 import dev.stemcraft.api.service.workshop.WorkshopSource;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
@@ -37,9 +40,23 @@ class AnnouncementsFeatureTest {
     }
 
     @Test
-    void feedValuesAreEscapedBeforeTemplateInsertion() {
-        assertEquals("Example \\<red\\>", AnnouncementsFeature.escapeLiteral("Example <red>"));
-        assertEquals("https://example.test/a\\'b", AnnouncementsFeature.escapeLiteral("https://example.test/a'b"));
+    void workshopTitleDisplaysApostrophesAndLiteralMarkup() {
+        String title = "Santa's Village \"Build\" <red> \\ {next_workshop_url}";
+        String rendered = AnnouncementsFeature.renderTemplate("<white>{next_workshop_title}</white>",
+                Map.of("next_workshop_title", title, "next_workshop_url", "https://example.test"));
+        assertEquals(title, PlainTextComponentSerializer.plainText()
+                .serialize(MiniMessage.miniMessage().deserialize(rendered)));
+    }
+
+    @Test
+    void workshopLinksPreserveApostrophesInsideEitherDelimiter() {
+        String url = "https://example.test/a'b";
+        for (String argument : List.of("'{next_workshop_url}'", "\"{next_workshop_url}\"", "{next_workshop_url}")) {
+            String rendered = AnnouncementsFeature.renderTemplate(
+                    "<click:open_url:" + argument + ">Book</click>", Map.of("next_workshop_url", url));
+            var message = MiniMessage.miniMessage().deserialize(rendered);
+            assertEquals(ClickEvent.openUrl(url), message.clickEvent());
+        }
     }
 
     @Test
