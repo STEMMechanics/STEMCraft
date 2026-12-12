@@ -71,7 +71,6 @@ class PlayerScriptEditorTest {
         when(actor.isOnline()).thenReturn(true);
         when(actor.hasPermission(PlayerScriptEditor.PERMISSION)).thenReturn(true);
         assertTrue(PlayerScriptEditor.allows(false,id,actor));
-        assertFalse(PlayerScriptEditor.allows(true,id,actor));
         assertFalse(PlayerScriptEditor.allows(false,null,actor));
         assertFalse(PlayerScriptEditor.allows(false,id,null));
         assertFalse(PlayerScriptEditor.allows(false,UUID.randomUUID(),actor));
@@ -80,6 +79,12 @@ class PlayerScriptEditorTest {
         when(actor.hasPermission(PlayerScriptEditor.PERMISSION)).thenReturn(true);
         when(actor.isOnline()).thenReturn(false);
         assertFalse(PlayerScriptEditor.allows(false,id,actor));
+    }
+
+    @Test
+    void validatedWorkshopSessionDoesNotNeedAMinecraftPlayer() {
+        assertTrue(PlayerScriptEditor.allows(true,null,null));
+        assertFalse(PlayerScriptEditor.allows(false,null,null));
     }
 
     @Test
@@ -92,7 +97,7 @@ class PlayerScriptEditorTest {
             Map.of("type","player-joined-server","children",action))));
         var revision = config.revision();
         var request = saveRequest(owner.getUniqueId(),revision,blocks);
-        var allowed = new EditorWebContext("private-test",true,Set.of(PlayerScriptEditor.ID));
+        var allowed = new EditorWebContext("local-no-auth",true,Set.of(PlayerScriptEditor.ID));
         assertEquals(403,editor.handle(new EditorWebContext("preview",false),"/scripts/save",request).status());
         assertEquals(200,editor.handle(allowed,"/scripts/save",request).status());
         assertEquals(409,editor.handle(allowed,"/scripts/save",request).status());

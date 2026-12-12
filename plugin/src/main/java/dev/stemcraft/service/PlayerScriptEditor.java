@@ -24,7 +24,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
-/** One private workspace per player UUID, separate from workshop-editable content packs. */
+/** One server-local workspace per player UUID, stored separately from content packs. */
 final class PlayerScriptEditor implements EditorWebModule {
     static final String ID = "players";
     static final String PERMISSION = "stemcraft.playerscripts.manage";
@@ -57,10 +57,10 @@ final class PlayerScriptEditor implements EditorWebModule {
 
     void close() { changes.close(); }
 
-    /** The HTTP gateway calls this for both the sidebar and every endpoint. */
-    static boolean allows(boolean local,UUID sessionOwner,Player actor) {
-        return !local && sessionOwner != null && actor != null && sessionOwner.equals(actor.getUniqueId()) &&
-            actor.isOnline() && !actor.hasMetadata("NPC") && actor.hasPermission(PERMISSION);
+    /** A validated workshop session needs no player identity; linked sessions do. */
+    static boolean allows(boolean workshopSession,UUID sessionOwner,Player actor) {
+        return workshopSession || (sessionOwner != null && actor != null && sessionOwner.equals(actor.getUniqueId()) &&
+            actor.isOnline() && !actor.hasMetadata("NPC") && actor.hasPermission(PERMISSION));
     }
 
     private void reload() {
@@ -135,7 +135,7 @@ final class PlayerScriptEditor implements EditorWebModule {
     @Override public @NotNull String readPermission() { return PERMISSION; }
 
     @Override public @NotNull WebView view(@NotNull EditorWebContext context,@NotNull WebServiceRequest request) {
-        if (!context.canWriteModule(ID)) return notFound("Open a private editor link as a player with permission.");
+        if (!context.canWriteModule(ID)) return notFound("Your editor session does not have access to player scripts.");
         UUID selected = uuid(request.queryParam("player"));
         if (selected == null) return playerList();
 
@@ -234,7 +234,7 @@ final class PlayerScriptEditor implements EditorWebModule {
 
     @Override public @NotNull EditorWebResponse handle(@NotNull EditorWebContext context,@NotNull String path,
                                                         @NotNull WebServiceRequest request) {
-        if (!context.canWriteModule(ID)) return reply(403,"This editor requires a private player link with permission.");
+        if (!context.canWriteModule(ID)) return reply(403,"Your editor session does not have access to player scripts.");
         if (!"POST".equalsIgnoreCase(request.method())) return reply(405,"Method not allowed.");
         if (!Set.of("/scripts/save","/scripts/delete").contains(path)) return reply(404,"Not found.");
         if (request.body().length > MAX_REQUEST_BYTES) return reply(413,"This script is too large.");

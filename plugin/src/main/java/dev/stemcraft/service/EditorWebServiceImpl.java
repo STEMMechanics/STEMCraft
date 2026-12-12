@@ -88,7 +88,7 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
     private static final long SESSION_COOKIE_MAX_AGE_SECONDS = TimeUnit.DAYS.toSeconds(30);
     private static final String LOCAL_LOGIN_PATH = EDITOR_PATH + "/local-login";
     private static final long LOCAL_SESSION_SECONDS = TimeUnit.HOURS.toSeconds(1);
-    private static final Set<String> LOCAL_MODULES = Set.of("quests", "items", "loot", "packs", "components", "worlds", "server", "scope-scripts", MinigameSettingsEditor.ID, ServerSettingsEditor.ID);
+    private static final Set<String> LOCAL_MODULES = Set.of("quests", "items", "loot", "packs", "components", "worlds", "server", "scope-scripts", MinigameSettingsEditor.ID, ServerSettingsEditor.ID, PlayerScriptEditor.ID);
     private static final Session OPEN_PREVIEW = new Session(Long.MAX_VALUE, null,
         Set.of("quests", "items", "loot", "components"), Set.of());
     private static final String LOCAL_LOGIN_PAGE = """
@@ -566,8 +566,7 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
 
     private Session requestSession(WebServiceRequest request) {
         if (isNoAuthRequest(request)) {
-            Set<String> allModules = modules.keySet().stream()
-                .filter(id -> !PlayerScriptEditor.ID.equals(id)).collect(Collectors.toUnmodifiableSet());
+            Set<String> allModules = Set.copyOf(modules.keySet());
             return new Session(Long.MAX_VALUE, null, allModules, allModules, true);
         }
         Session session = validSession(cookieToken(request));
@@ -691,12 +690,15 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
     }
 
     private static boolean canManagePlayerScriptsOnServerThread(Session session) {
-        if (session.local() || session.playerId() == null || !session.writable().contains(PlayerScriptEditor.ID)) return false;
-        return PlayerScriptEditor.allows(false,session.playerId(),Bukkit.getPlayer(session.playerId()));
+        if (!session.writable().contains(PlayerScriptEditor.ID)) return false;
+        // requestSession already checked the explicit no-login or local-code policy.
+        UUID playerId = session.playerId();
+        return PlayerScriptEditor.allows(session.local(), playerId, playerId == null ? null : Bukkit.getPlayer(playerId));
     }
 
     private boolean hasPlayerScriptAccess(Session session) {
-        if (session.local() || session.playerId() == null || !session.writable().contains(PlayerScriptEditor.ID)) return false;
+        if (!session.writable().contains(PlayerScriptEditor.ID)) return false;
+        if (session.local()) return true;
         try { return onServerThread(() -> canManagePlayerScriptsOnServerThread(session)); }
         catch (Exception unavailable) { return false; }
     }

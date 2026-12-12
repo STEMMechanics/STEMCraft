@@ -54,12 +54,13 @@ load new chunks.
 
 ## Individual player scripts
 
-From a private Minecraft editor link, open **Manage → Players**, choose an online
-or previously seen player, and open **Scripts**. The link owner must stay online
-with `stemcraft.playerscripts.manage` (operators have it by default). Anonymous
-workshop sessions, facilitator code sessions and console links cannot read or
-edit individual player scripts. Reissue an older editor link with `/editor` if
-it doesn’t include the new permission.
+Open **Manage → Players**, choose an online or previously seen player, and open
+**Scripts**. With `auth-type: none`, Players is available without sign-in, like the
+other editor pages. With `code`, a valid local facilitator session can edit it.
+Use `link` on public servers: the player who opens the link must be online and
+have `stemcraft.playerscripts.manage` (operators have it by default). Reissue an
+older link with `/editor` if it doesn’t include the permission. Read-only preview
+and links issued from the console do not grant Players access.
 
 Use **When (player) joins the server** or **When (player) enters a world**. Drag
 the event’s **player** chip to use that player in the shared blocks. Entering
@@ -70,5 +71,5 @@ the link. No player, inventory or game-mode changes are needed to attach it.
 
 All hats for that player share one workspace. Its saved blocks (including sticky
 notes) live in the server-local `plugins/STEMCraft/player-scripts.yml`, outside
-content packs so workshop editors cannot edit individual attachments through
-pack files. Saves reject stale document revisions.
+content packs. Exporting a pack does not export player attachments. Saves
+reject stale document revisions.

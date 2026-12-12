@@ -39,6 +39,11 @@ class EditorWebLocalAccessTest {
         assertTrue(noAuth("GET", "/editor", Map.of()));
         assertTrue(noAuth("GET", "/editor/api/items/view", sameOrigin));
         assertTrue(noAuth("GET", "/editor/api/settings/view", sameOrigin));
+        assertTrue(noAuth("GET", "/editor/api/players/view", sameOrigin));
+        assertTrue(noAuth("POST", "/editor/api/players/scripts/save", sameOrigin));
+        assertFalse(noAuth("GET", "/editor/api/players/view", Map.of()));
+        assertFalse(noAuth("POST", "/editor/api/players/scripts/save", Map.of(
+            "Sec-Fetch-Site", List.of("cross-site"), "X-STEMCraft-Editor-Version", List.of("test-version"))));
         assertTrue(noAuth("GET", "/editor/api/revision", sameOrigin));
         assertFalse(noAuth("GET", "/editor/api/revision", Map.of()));
         assertFalse(noAuth("GET", "/editor/api/events", sameOrigin));
