@@ -1,5 +1,7 @@
 package dev.stemcraft.service.rules;
 
+import dev.stemcraft.service.PlayerGroundContact;
+
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
@@ -134,7 +136,7 @@ public final class RuleWorldActions {
     public static void run(String action, Map<String,Object> args, Entity anchor, RulePositions.Point point, UUID eventWorld,
                            java.util.function.ToDoubleFunction<Object> numbers, java.util.function.Function<Object,String> texts) {
         if ("bounce-player".equals(action)) {
-            if (anchor instanceof Player player && eligible(player) && player.isOnGround() && !player.isInsideVehicle()
+            if (anchor instanceof Player player && eligible(player) && PlayerGroundContact.reportedGrounded(player) && !player.isInsideVehicle()
                 && !player.isFlying() && !player.isGliding() && !player.isSwimming()) {
                 var velocity = player.getVelocity();
                 player.setVelocity(velocity.setY(.26 + .12 * ((Number)args.get("height")).intValue()));

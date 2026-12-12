@@ -10,6 +10,8 @@
 
 package dev.stemcraft.service.rules;
 
+import dev.stemcraft.service.PlayerGroundContact;
+
 import dev.stemcraft.api.service.rules.RuleBlock;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.service.editor.WebViewField;
@@ -403,7 +405,7 @@ final class ConsumableScriptProfile implements ConsumableScripts {
     private void onWalk(PlayerMoveEvent event) {
         Player player=event.getPlayer();
         if (event instanceof PlayerTeleportEvent || !eventRules.containsKey(player.getUniqueId())
-            || !event.hasChangedBlock() || !player.isOnGround() || player.isInsideVehicle() || player.isFlying()
+            || !event.hasChangedBlock() || !PlayerGroundContact.reportedGrounded(player) || player.isInsideVehicle() || player.isFlying()
             || (event.getFrom().getBlockX()==event.getTo().getBlockX() && event.getFrom().getBlockZ()==event.getTo().getBlockZ())) return;
         int tick=Bukkit.getCurrentTick();
         if (tick-nextWalk.getOrDefault(player.getUniqueId(),tick) < 0) return;

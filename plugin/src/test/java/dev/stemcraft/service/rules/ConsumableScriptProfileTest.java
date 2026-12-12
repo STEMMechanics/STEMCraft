@@ -23,6 +23,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class ConsumableScriptProfileTest {
+    @SuppressWarnings("deprecation") // Exercise the case where the client reports stale ground contact.
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {true,false})
     void consumingAnItemWithRandomMovementApproachesAnObstructionButDoesNotStepThroughIt(boolean reportedGrounded) {

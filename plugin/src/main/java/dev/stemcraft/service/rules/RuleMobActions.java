@@ -132,7 +132,9 @@ public final class RuleMobActions {
 
     @SafeVarargs
     private static Map<String,Object> spec(String id,String label,List<String> contexts,Map<String,Object>... fields) {
-        return Map.of("id",id,"label",label,"category","mobs","contexts",contexts,"fields",List.of(fields),"children","");
+        var fieldList = new java.util.ArrayList<Map<String,Object>>(fields.length);
+        for (var field : fields) fieldList.add(field);
+        return Map.of("id",id,"label",label,"category","mobs","contexts",contexts,"fields",List.copyOf(fieldList),"children","");
     }
 
     private static Map<String,Object> field(String id,String label,String kind) {

@@ -1,12 +1,14 @@
 package dev.stemcraft.service.rules;
 
 import org.bukkit.Bukkit;
+import org.bukkit.GameRules;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.event.entity.EntityCombustByEntityEvent;
 import org.bukkit.event.entity.EntityCombustEvent;
 import org.bukkit.plugin.PluginManager;
 import org.junit.jupiter.api.Test;
+import org.mockbukkit.mockbukkit.MockBukkit;
 
 import java.util.List;
 import java.util.Map;
@@ -37,29 +39,36 @@ class RulePlayerFireTest {
     }
 
     @Test void attributedFireChecksWorldPvpAndCapsTheApprovedDuration() {
-        Player source = mock(Player.class), target = mock(Player.class);
-        World world = mock(World.class);
-        when(source.getWorld()).thenReturn(world);
-        when(target.getWorld()).thenReturn(world);
-        when(target.isOnline()).thenReturn(true);
-        var manager = mock(PluginManager.class);
-        try (var bukkit = mockStatic(Bukkit.class)) {
-            bukkit.when(Bukkit::getPluginManager).thenReturn(manager);
-            RulePlayerFire.ignite(source,target,10);
-            verifyNoInteractions(manager);
-            when(world.getPVP()).thenReturn(true);
-            doAnswer(invocation -> {
-                var event = (EntityCombustByEntityEvent)invocation.getArgument(0);
-                assertSame(source,event.getCombuster());
-                event.setDuration(60.0f);
-                return null;
-            }).when(manager).callEvent(isA(EntityCombustByEntityEvent.class));
-            RulePlayerFire.ignite(source,target,10);
-            verify(target).setFireTicks(600);
-            when(target.getFireTicks()).thenReturn(700);
-            RulePlayerFire.ignite(source,target,Double.POSITIVE_INFINITY);
-            RulePlayerFire.ignite(source,target,30);
-            verify(target,times(1)).setFireTicks(anyInt());
+        MockBukkit.mock();
+        try {
+            Player source = mock(Player.class), target = mock(Player.class);
+            World world = mock(World.class);
+            when(source.getWorld()).thenReturn(world);
+            when(target.getWorld()).thenReturn(world);
+            when(target.isOnline()).thenReturn(true);
+            var pvpRule = GameRules.PVP;
+            when(world.getGameRuleValue(pvpRule)).thenReturn(false);
+            var manager = mock(PluginManager.class);
+            try (var bukkit = mockStatic(Bukkit.class)) {
+                bukkit.when(Bukkit::getPluginManager).thenReturn(manager);
+                RulePlayerFire.ignite(source,target,10);
+                verifyNoInteractions(manager);
+                when(world.getGameRuleValue(pvpRule)).thenReturn(true);
+                doAnswer(invocation -> {
+                    var event = (EntityCombustByEntityEvent)invocation.getArgument(0);
+                    assertSame(source,event.getCombuster());
+                    event.setDuration(60.0f);
+                    return null;
+                }).when(manager).callEvent(isA(EntityCombustByEntityEvent.class));
+                RulePlayerFire.ignite(source,target,10);
+                verify(target).setFireTicks(600);
+                when(target.getFireTicks()).thenReturn(700);
+                RulePlayerFire.ignite(source,target,Double.POSITIVE_INFINITY);
+                RulePlayerFire.ignite(source,target,30);
+                verify(target,times(1)).setFireTicks(anyInt());
+            }
+        } finally {
+            MockBukkit.unmock();
         }
     }
 }

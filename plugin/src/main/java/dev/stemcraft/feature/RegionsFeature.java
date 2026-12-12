@@ -1406,7 +1406,7 @@ public final class RegionsFeature extends BaseFeature {
             .reduce((left, right) -> left + ", " + right).orElse("none");
     }
 
-    private Component link(String label, ClickEvent click, String hover) {
+    private Component link(String label, ClickEvent<?> click, String hover) {
         return Component.text(label, NamedTextColor.GOLD).clickEvent(click)
             .hoverEvent(HoverEvent.showText(Component.text(hover)));
     }

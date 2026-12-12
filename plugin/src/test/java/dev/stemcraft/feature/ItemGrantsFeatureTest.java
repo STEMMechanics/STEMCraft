@@ -382,7 +382,7 @@ class ItemGrantsFeatureTest {
         assertTrue(player.getInventory().contains(Material.APPLE));
         assertNull(player.getPersistentDataContainer().get(grant.key(), PersistentDataType.STRING));
 
-        modeChanged.getValue().handle(new PlayerGameModeChangeEvent(player, GameMode.SURVIVAL));
+        modeChanged.getValue().handle(new PlayerGameModeChangeEvent(player, GameMode.SURVIVAL, PlayerGameModeChangeEvent.Cause.PLUGIN, null));
         var afterSwitch = ArgumentCaptor.forClass(Runnable.class);
         verify(tasks).nextTick(afterSwitch.capture());
         assertFalse(player.getInventory().contains(Material.BREAD));
@@ -393,7 +393,7 @@ class ItemGrantsFeatureTest {
         assertEquals(1, count());
         assertTrue(player.getInventory().contains(Material.BREAD));
         assertEquals("once", player.getPersistentDataContainer().get(grant.key(), PersistentDataType.STRING));
-        modeChanged.getValue().handle(new PlayerGameModeChangeEvent(player, GameMode.CREATIVE));
+        modeChanged.getValue().handle(new PlayerGameModeChangeEvent(player, GameMode.CREATIVE, PlayerGameModeChangeEvent.Cause.PLUGIN, null));
         verify(tasks, times(1)).nextTick(any());
 
         // A reload invalidates a retry callback which was already queued for this visit.
@@ -403,7 +403,7 @@ class ItemGrantsFeatureTest {
         worldEntry.getValue().handle(new PlayerChangedWorldEvent(player, player.getWorld()));
         verify(tasks, times(2)).runOnceDelay(eq(key), eq(40L), delayed.capture());
         delayed.getValue().run();
-        modeChanged.getValue().handle(new PlayerGameModeChangeEvent(player, GameMode.SURVIVAL));
+        modeChanged.getValue().handle(new PlayerGameModeChangeEvent(player, GameMode.SURVIVAL, PlayerGameModeChangeEvent.Cause.PLUGIN, null));
         verify(tasks, times(2)).nextTick(afterSwitch.capture());
         feature.readGrants();
         player.setGameMode(GameMode.SURVIVAL);

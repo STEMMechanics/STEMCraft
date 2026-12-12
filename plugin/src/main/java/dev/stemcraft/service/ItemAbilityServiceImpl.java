@@ -497,7 +497,7 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
         Location previous = event.getFrom().clone();
         Location to = event.getTo();
         boolean walking = !(event instanceof PlayerTeleportEvent) && previous.getWorld() == to.getWorld()
-            && !player.isInsideVehicle() && !player.isFlying() && player.isOnGround()
+            && !player.isInsideVehicle() && !player.isFlying() && PlayerGroundContact.reportedGrounded(player)
             && (previous.getBlockX() != to.getBlockX() || previous.getBlockZ() != to.getBlockZ());
         for (Equipped equipped : equipped(player)) {
             if (walking && wornArmour(equipped)) runAttachment(player,equipped.item(),equipped.slot(),"on-hurt",
@@ -619,11 +619,13 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
         }
     }
 
+    @Deprecated
     @Override
     public int blockDropMultiplier(@NotNull Player player, @NotNull Material block) {
         return blockDropMultiplier(player, block, player.getInventory().getItemInMainHand().getType());
     }
 
+    @Deprecated
     @Override
     public int blockDropMultiplier(@NotNull Player player, @NotNull Material block, @NotNull Material tool) {
         return api.rules().consumables().map(rules -> rules.blockDropMultiplier(player, block, tool)).orElse(1);

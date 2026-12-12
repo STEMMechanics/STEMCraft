@@ -1,6 +1,7 @@
 package dev.stemcraft.service.rules;
 
 import org.bukkit.GameMode;
+import org.bukkit.GameRules;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
@@ -24,7 +25,7 @@ public final class RulePlayerFire {
             || target instanceof Player player && (!player.isOnline() || player.getGameMode() == GameMode.SPECTATOR)) return;
         boolean attributed = source != null && !source.equals(target);
         if (attributed && (!source.getWorld().equals(target.getWorld())
-            || source instanceof Player && target instanceof Player && !target.getWorld().getPVP())) return;
+            || source instanceof Player && target instanceof Player && !Boolean.TRUE.equals(target.getWorld().getGameRuleValue(GameRules.PVP)))) return;
         float duration = (float) Math.min(MAX_SECONDS,seconds);
         if (target.getFireTicks() >= ticks(duration)) return;
         EntityCombustEvent event = attributed

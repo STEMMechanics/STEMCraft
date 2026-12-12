@@ -116,7 +116,7 @@ final class WorldInteractionScriptEvents {
                 continue;
             }
             boolean supportedMode = !player.isFlying() && !player.isGliding() && !player.isInsideVehicle() && !player.isSwimming();
-            Block surface = supportedMode && player.isOnGround() ? surface(player.getLocation()) : null;
+            Block surface = supportedMode && PlayerGroundContact.reportedGrounded(player) ? surface(player.getLocation()) : null;
             Contact current = new Contact(player.getWorld().getUID(),supportedMode,surface != null,
                 surface == null ? null : surface.getLocation());
             Contact previous = contacts.put(key,current); // cache before running scripts so a script can teleport safely

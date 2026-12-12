@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -33,19 +34,22 @@ class ConfigServiceImplTest {
         Path removed = Files.writeString(folder.resolve("legacy.yml"), "before: true");
         var changes = new java.util.ArrayList<dev.stemcraft.api.service.config.ConfigDirectoryChange>();
         service.onEnable();
-        try (var subscription = service.watchDirectory(folder.toFile(), changes::add)) {
-            service.reconcileWatchedFiles();
-            assertTrue(changes.isEmpty());
-            Files.writeString(existing, "after: false\nadded: true");
-            Files.delete(removed);
-            Path added = Files.writeString(folder.resolve("new.yaml"), "enabled: false");
-            Files.writeString(folder.resolve("runtime.db"), "ignored");
-            service.reconcileWatchedFiles();
-            assertEquals(1, changes.size());
-            assertEquals(java.util.Set.of(added), changes.getFirst().added());
-            assertEquals(java.util.Set.of(existing), changes.getFirst().modified());
-            assertEquals(java.util.Set.of(removed), changes.getFirst().removed());
-            subscription.close();
+        try {
+            Path added;
+            try (var subscription = service.watchDirectory(folder.toFile(), changes::add)) {
+                service.reconcileWatchedFiles();
+                assertTrue(changes.isEmpty());
+                Files.writeString(existing, "after: false\nadded: true");
+                Files.delete(removed);
+                added = Files.writeString(folder.resolve("new.yaml"), "enabled: false");
+                Files.writeString(folder.resolve("runtime.db"), "ignored");
+                service.reconcileWatchedFiles();
+                assertEquals(1, changes.size());
+                assertEquals(java.util.Set.of(added), changes.getFirst().added());
+                assertEquals(java.util.Set.of(existing), changes.getFirst().modified());
+                assertEquals(java.util.Set.of(removed), changes.getFirst().removed());
+                assertFalse(subscription.isClosed());
+            }
             Files.delete(added);
             service.reconcileWatchedFiles();
             assertEquals(1, changes.size());
@@ -124,6 +128,7 @@ class ConfigServiceImplTest {
             try (var subscription = service.onChange(file.toFile(), event -> {
                 if (event.origin() == ConfigChangeOrigin.EXTERNAL) changed.countDown();
             })) {
+                assertFalse(subscription.isClosed());
                 // Publish the complete edit in one step. A truncate-and-write can
                 // notify the watcher while the YAML file is still empty.
                 Path replacement = Files.writeString(tempDir.resolve("watched.tmp"), "value: after\n");
