@@ -23,6 +23,69 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class ConsumableScriptProfileTest {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true,false})
+    void consumingAnItemWithRandomMovementApproachesAnObstructionButDoesNotStepThroughIt(boolean reportedGrounded) {
+        var profile = new ConsumableScriptProfile(mock(STEMCraftAPI.class, RETURNS_DEEP_STUBS));
+        var owner = owner();
+        var world = owner.getWorld();
+        var position = new java.util.concurrent.atomic.AtomicReference<>(new org.bukkit.Location(world,.5,64,.5));
+        when(owner.getLocation()).thenAnswer(invocation -> position.get().clone());
+        when(owner.getVelocity()).thenReturn(new org.bukkit.util.Vector());
+        when(owner.getWidth()).thenReturn(.6);
+        when(owner.getHeight()).thenReturn(1.8);
+        // Consumption can happen before the client sends its next grounded movement packet.
+        when(owner.isOnGround()).thenReturn(reportedGrounded);
+        var border = mock(org.bukkit.WorldBorder.class);
+        when(world.getWorldBorder()).thenReturn(border);
+        when(border.isInside(any())).thenReturn(true);
+        when(world.getMaxHeight()).thenReturn(320);
+        when(world.isChunkLoaded(0,0)).thenReturn(true);
+        var air = mock(org.bukkit.block.Block.class);
+        when(air.isPassable()).thenReturn(true);
+        var wall = mock(org.bukkit.block.Block.class);
+        when(world.getBlockAt(anyInt(),anyInt(),anyInt())).thenAnswer(invocation -> {
+            int x=invocation.getArgument(0), y=invocation.getArgument(1), z=invocation.getArgument(2);
+            if (y >= 64) return x >= 2 ? wall : air;
+            var floor = mock(org.bukkit.block.Block.class);
+            when(floor.getType()).thenReturn(Material.STONE);
+            when(floor.getBoundingBox()).thenReturn(new org.bukkit.util.BoundingBox(x,y,z,x+1,y+1,z+1));
+            return floor;
+        });
+        var plugin = mock(org.bukkit.plugin.Plugin.class);
+        when(plugin.isEnabled()).thenReturn(true);
+        var manager = mock(org.bukkit.plugin.PluginManager.class);
+        when(manager.getPlugin("STEMCraft")).thenReturn(plugin);
+        var scheduler = mock(org.bukkit.scheduler.BukkitScheduler.class);
+        var task = mock(org.bukkit.scheduler.BukkitTask.class);
+        var tick = new java.util.concurrent.atomic.AtomicReference<java.util.function.Consumer<org.bukkit.scheduler.BukkitTask>>();
+        doAnswer(invocation -> { tick.set(invocation.getArgument(1)); return null; })
+            .when(scheduler).runTaskTimer(eq(plugin),org.mockito.ArgumentMatchers.<java.util.function.Consumer<org.bukkit.scheduler.BukkitTask>>any(),eq(1L),eq(1L));
+        // The same structure as the drawer's random whole-number offset, with fixed range endpoints for a reproducible eastward test.
+        var offset = Map.of("kind","offset","base",Map.of("kind","location-of","object","owner"),
+            "x",Map.of("reporter","random-integer","left",4,"right",4),"y",0,
+            "z",Map.of("reporter","random-integer","left",0,"right",0));
+        var move = Map.of("type",RulePlayerMovement.ACTION,"player","owner","position",offset);
+        try (var bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(() -> Bukkit.getWorld(world.getUID())).thenReturn(world);
+            bukkit.when(Bukkit::getPluginManager).thenReturn(manager);
+            bukkit.when(Bukkit::getScheduler).thenReturn(scheduler);
+            profile.compile(variableSource("movement-pie",List.of(Map.of("type","when-started","children",List.of(move))))).run(owner);
+            org.junit.jupiter.api.Assertions.assertNotNull(tick.get(),"consumption should start motion");
+            try {
+                tick.get().accept(task);
+                verify(owner).setVelocity(new org.bukkit.util.Vector(.26,0,0));
+                position.set(new org.bukkit.Location(world,1.6,64,.5));
+                tick.get().accept(task);
+                verify(owner,times(1)).setVelocity(any());
+                verify(task).cancel();
+            } finally {
+                when(owner.isSneaking()).thenReturn(true);
+                tick.get().accept(task);
+            }
+        }
+    }
+
     @Test
     void countsCustomAndVanillaStacksSeparatelyAcrossStorageAndOffhand() {
         var api = mock(STEMCraftAPI.class, RETURNS_DEEP_STUBS);

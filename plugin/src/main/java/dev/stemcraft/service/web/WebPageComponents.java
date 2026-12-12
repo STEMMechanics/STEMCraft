@@ -190,9 +190,8 @@ public final class WebPageComponents {
                 .child(node("div").attr("class", "topbar-leading")
                     .child(node("div").attr("id", "topbarBack").attr("hidden", "hidden")))
                 .child(node("div").attr("class", "topbar-content")
-                    .child(node("h1").attr("id", "pageTitle").text("STEMCraft Editor")))
-                .child(node("div").attr("id", "topbarActions").attr("class", "topbar-actions")))
-            .child(node("div").attr("id", "notice").attr("class", "notice").attr("role", "status"));
+                    .child(node("h1").attr("id", "pageTitle").attr("tabindex", "-1").text("STEMCraft Editor")))
+                .child(node("div").attr("id", "topbarActions").attr("class", "topbar-actions")));
         if (preview) main.child(node("p").attr("class", "notice show").text("Local preview. Changes cannot be saved."));
         main.child(workspace);
         Node app = node("div").attr("class", "app editor-shell")
@@ -208,6 +207,12 @@ public final class WebPageComponents {
             .child(node("body").attr("class", "editor-page").attr("data-editor-version", EDITOR_VERSION)
                 .attr("data-editor-preview", preview ? "true" : null)
                 .child(app)
+                .child(node("div").attr("id", "editorToasts").attr("class", "editor-toasts")
+                    .attr("role", "region").attr("aria-label", "Notifications"))
+                .child(node("div").attr("id", "editorToastStatus").attr("class", "editor-toast-live")
+                    .attr("role", "status").attr("aria-live", "polite").attr("aria-atomic", "true"))
+                .child(node("div").attr("id", "editorToastAlert").attr("class", "editor-toast-live")
+                    .attr("role", "alert").attr("aria-atomic", "true"))
                 .child(node("dialog").attr("id", "editor-dialog").attr("class", "editor-dialog")
                     .attr("aria-labelledby", "editor-dialog-title"))
                 .child(node("script").attr("src", editorAsset("vendor/blockly/blockly_compressed.js")).attr("defer", "defer"))

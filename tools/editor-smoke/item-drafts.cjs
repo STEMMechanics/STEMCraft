@@ -8,7 +8,8 @@ const shell = `<!doctype html><body data-editor-version="fixture">
   <aside id="editorSidebar"><nav id="moduleNav"><div id="moduleNavGroups"></div></nav></aside>
   <button id="sidebarToggle"></button><button id="sidebarClose"></button><button id="sidebarRailToggle"><svg><path/></svg></button>
   <div id="sidebarBackdrop"></div><div id="topbarActions"></div><div id="topbarBack"></div>
-  <h1 id="pageTitle"></h1><div id="notice"></div><main id="workspace" style="width:1000px"></main>
+  <h1 id="pageTitle"></h1><main id="workspace" style="width:1000px"></main>
+  <div id="editorToasts"></div><div id="editorToastStatus"></div><div id="editorToastAlert"></div>
   <dialog id="editor-dialog" aria-labelledby="editor-dialog-title"></dialog>
   <link rel="stylesheet" href="/assets/rules-editor.css">
   <script defer src="/assets/vendor/blockly/blockly_compressed.js"></script>
@@ -98,7 +99,7 @@ try{
   assert.ok(Math.abs(reopened.viewport.x-edited.viewport.x)<.01 && Math.abs(reopened.viewport.y-edited.viewport.y)<.01);
   await page.evaluate(()=>{window.beforeSave=Blockly.getMainWorkspace();window.formBeforeSave=document.querySelector('#item-form');});
   await save.click();
-  await page.waitForFunction(()=>document.querySelector('#notice')?.textContent.includes('Saved.'));
+  await page.waitForFunction(()=>document.querySelector('#editorToasts')?.textContent.includes('Saved.'));
   assert.equal(saveRequests.length,1);
   assert.equal(saveRequests[0].revision,'1');
   assert.equal(saveRequests[0].fields.rule[0]['editor-layout'].drafts.length,2); // Detached say and its now-empty hat.
@@ -106,13 +107,15 @@ try{
   assert.ok(await page.evaluate(()=>window.beforeSave===Blockly.getMainWorkspace()&&window.formBeforeSave===document.querySelector('#item-form')));
   assert.equal(await page.evaluate(()=>sessionStorage.length),0);
   await name.fill('Second save');
+  const secondSave=page.waitForResponse(r=>r.url().endsWith('/save') && r.ok());
   await save.click();
-  await page.waitForFunction(()=>document.querySelector('#notice')?.textContent.includes('Saved.'));
+  await secondSave;
+  await page.waitForFunction(()=>sessionStorage.length===0);
   assert.equal(saveRequests[1].revision,'2');
   rejectNext=true;
   await name.fill('Keep my edits');
   await save.click();
-  await page.waitForFunction(()=>document.querySelector('#notice')?.textContent.includes('unsaved edits'));
+  await page.waitForFunction(()=>document.querySelector('#editorToasts')?.textContent.includes('unsaved edits'));
   assert.equal(await name.inputValue(),'Keep my edits');
   revision++; storedName='Someone else’s version';
   await page.reload();

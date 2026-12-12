@@ -48,7 +48,8 @@ public final class RulePlayerMovement {
                         boolean stalled = motion.lastPush != null && horizontalSquared(now,motion.previous) < .0004;
                         motion.stalled = stalled ? motion.stalled+1 : 0;
                         if (next != null && now.distanceSquared(origin) <= RANGE*RANGE && motion.stalled < 3
-                            && supported(now,next,player.getWidth(),player.getHeight()) && supported(goal,new Vector(),player.getWidth(),player.getHeight())) {
+                            && supported(now,new Vector(),player.getWidth(),player.getHeight())
+                            && supported(now,next,player.getWidth(),player.getHeight())) {
                             motion.previous = now;
                             motion.lastPush = next;
                             next.setY(player.getVelocity().getY());
@@ -80,7 +81,7 @@ public final class RulePlayerMovement {
 
     private static boolean eligible(Player player) {
         return player.isOnline() && !player.isDead() && player.getGameMode() != GameMode.SPECTATOR
-            && !player.isSneaking() && player.isOnGround() && !player.isFlying() && !player.isGliding()
+            && !player.isSneaking() && !player.isFlying() && !player.isGliding()
             && !player.isSwimming() && !player.isInsideVehicle();
     }
 
@@ -101,7 +102,8 @@ public final class RulePlayerMovement {
         return x*x+z*z;
     }
 
-    // Be deliberately conservative: don't nudge into a wall, off a ledge, or into an unloaded chunk.
+    // Check footing and clearance at this step, not at the goal: the player can approach an obstruction.
+    // Use actual terrain rather than the player's reported on-ground flag, which can lag the event.
     private static boolean supported(Location at, Vector forward, double width, double height) {
         var world = at.getWorld();
         Location next = at.clone().add(forward);
@@ -116,7 +118,12 @@ public final class RulePlayerMovement {
                     if (!world.getBlockAt(x,y,z).isPassable()) return false;
             }
         }
-        return world.getBlockAt(next.getBlockX(),bottom-1,next.getBlockZ()).getType().isSolid();
+        var floor = world.getBlockAt(next.getBlockX(),bottom-1,next.getBlockZ());
+        if (!floor.getType().isSolid()) return false;
+        var bounds = floor.getBoundingBox();
+        return next.getY()-bounds.getMaxY() <= .06 && next.getY()-bounds.getMaxY() >= -.02
+            && next.getX() >= bounds.getMinX() && next.getX() <= bounds.getMaxX()
+            && next.getZ() >= bounds.getMinZ() && next.getZ() <= bounds.getMaxZ();
     }
 
     private static final class Motion {

@@ -2280,6 +2280,12 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     .map(key => [key,draftState(slot[key],restore)]));
                 if (data.inputs) out.inputs = Object.fromEntries(Object.entries(data.inputs)
                     .map(([key,slot]) => [key,connection(slot)]));
+                if (restore && id === 'repeat-times' && Number.isFinite(out.fields?.times)) {
+                    const {times,...otherFields} = out.fields;
+                    out.inputs ??= {};
+                    out.inputs.NUMBER ??= numberShadow(times);
+                    out.fields = otherFields;
+                }
                 if (restore && effectAction(id) && out.fields) {
                     const fields={...out.fields};
                     for (const key of effectNumbers) if (Number.isFinite(fields[key])) {

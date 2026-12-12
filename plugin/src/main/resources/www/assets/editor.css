@@ -232,9 +232,60 @@
             background: #3b321e;
         }
         .notice.show { display: block; }
-        .notice-content { display: flex; align-items: center; justify-content: space-between; gap: .8rem; }
-        .notice-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
-        .notice-actions .button { white-space: nowrap; }
+        .editor-toasts {
+            position: fixed;
+            z-index: 100;
+            inset-inline-end: max(.85rem, env(safe-area-inset-right));
+            inset-block-end: max(.85rem, env(safe-area-inset-bottom));
+            width: min(25rem, calc(100% - 1.7rem));
+            max-height: 60dvh;
+            display: flex;
+            flex-direction: column;
+            gap: .55rem;
+            padding: .2rem;
+            overflow: auto;
+            overscroll-behavior: contain;
+            pointer-events: none;
+        }
+        .editor-toast {
+            flex: none;
+            pointer-events: auto;
+            padding: .55rem .65rem .55rem .8rem;
+            border: 1px solid var(--line-strong);
+            border-inline-start: 4px solid var(--accent-strong);
+            border-radius: .6rem;
+            background: var(--surface);
+            color: var(--text);
+            box-shadow: 0 .2rem .85rem rgb(15 23 42 / 19%);
+        }
+        .editor-toast.bad { border-inline-start-color: var(--danger); }
+        .editor-toast-row { display: flex; align-items: flex-start; gap: .45rem; }
+        .editor-toast-message { flex: 1; margin: .35rem 0; overflow-wrap: anywhere; }
+        .editor-toast-actions { display: flex; flex-wrap: wrap; gap: .45rem; margin-block: .3rem; }
+        .editor-toast-dismiss {
+            display: grid;
+            place-items: center;
+            flex: none;
+            width: 2rem;
+            min-height: 2rem;
+            padding: 0;
+            border: 1px solid transparent;
+            border-radius: .35rem;
+            background: transparent;
+            color: inherit;
+            font-size: 1.25rem;
+            cursor: pointer;
+        }
+        .editor-toast-dismiss:hover { background: var(--surface-soft, var(--panel)); border-color: var(--line); }
+        .editor-toast-live {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            overflow: hidden;
+            clip-path: inset(50%);
+            white-space: nowrap;
+        }
         .page-head {
             display: flex;
             align-items: flex-start;

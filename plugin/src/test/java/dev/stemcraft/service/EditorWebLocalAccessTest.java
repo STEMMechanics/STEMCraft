@@ -64,6 +64,16 @@ class EditorWebLocalAccessTest {
     }
 
     @Test
+    void editorNoticesUseAnAccessibleToastRegionOutsideTheWorkspace() {
+        var page = dev.stemcraft.service.web.WebPageComponents.editorPage(false, true);
+        assertFalse(page.contains("id=\"notice\""));
+        assertTrue(page.contains("id=\"editorToasts\" class=\"editor-toasts\" role=\"region\""));
+        assertTrue(page.contains("id=\"editorToastStatus\" class=\"editor-toast-live\" role=\"status\""));
+        assertTrue(page.contains("id=\"editorToastAlert\" class=\"editor-toast-live\" role=\"alert\""));
+        assertTrue(page.indexOf("</main>") < page.indexOf("id=\"editorToasts\""));
+    }
+
+    @Test
     void mismatchedBrowserCodeCannotReadOrWriteEditorData() {
         var path = "/editor/api/items/view";
         var version = dev.stemcraft.service.web.WebPageComponents.editorVersion();

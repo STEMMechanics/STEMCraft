@@ -129,23 +129,101 @@
         return value;
     }
 
-    function notice(message, bad = false) {
-        const element = q('#notice');
-        element.setAttribute('role', bad ? 'alert' : 'status');
-        element.className = 'notice ' + (message ? 'show ' : '') + (bad ? 'bad' : '');
-        element.innerHTML = message ? '<div class="notice-content"><span><strong>' +
-            (bad ? 'Something needs attention' : 'Update') + '</strong><br>' + esc(message) +
-            '</span><button type="button" class="button small" data-dismiss-notice aria-label="Dismiss message">×</button></div>' : '';
-        element.querySelector('[data-dismiss-notice]')?.addEventListener('click', () => notice(''));
+    const toastStack = q('#editorToasts');
+    const toastRecords = new Map();
+    const toastDuration = 6500;
+    const ordinaryToastLimit = 4;
+
+    function dismissToast(record) {
+        clearTimeout(record.timer);
+        toastRecords.delete(record.key);
+        const hadFocus = record.element.contains(document.activeElement);
+        record.element.remove();
+        if (hadFocus) {
+            const target = record.returnFocus?.isConnected && record.returnFocus.getClientRects().length
+                ? record.returnFocus : q('#pageTitle');
+            target.focus({preventScroll:true});
+        }
+    }
+
+    function notice(message, bad = false, {key = message, scope = 'editor', actions = []} = {}) {
+        const existing = toastRecords.get(key);
+        if (existing?.message === message) {
+            existing.restart();
+            return;
+        }
+        if (existing) dismissToast(existing);
+        // Keep the stack small without ever hiding a decision that still needs a reply.
+        if (!actions.length) {
+            const ordinary = [...toastRecords.values()].filter(record => !record.actionable);
+            if (ordinary.length >= ordinaryToastLimit) dismissToast(ordinary[0]);
+        }
+
+        const element = document.createElement('div');
+        element.className = 'editor-toast' + (bad ? ' bad' : '');
+        const row = document.createElement('div');
+        row.className = 'editor-toast-row';
+        const content = document.createElement('p');
+        content.className = 'editor-toast-message';
+        content.textContent = message;
+        const dismiss = document.createElement('button');
+        dismiss.type = 'button';
+        dismiss.className = 'editor-toast-dismiss';
+        dismiss.setAttribute('aria-label', 'Dismiss notification');
+        dismiss.textContent = '×';
+        row.append(content, dismiss);
+        element.append(row);
+        const previousFocus = document.activeElement;
+        const record = {key, scope, element, message, actionable:actions.length > 0,
+            returnFocus:toastStack.contains(previousFocus) ? q('#pageTitle') : previousFocus, timer:null,
+            restart() {
+                clearTimeout(record.timer);
+                if (!bad && !actions.length && !element.matches(':hover, :focus-within'))
+                    record.timer = setTimeout(() => dismissToast(record), toastDuration);
+            }};
+        dismiss.onclick = () => dismissToast(record);
+        if (actions.length) {
+            const buttons = document.createElement('div');
+            buttons.className = 'editor-toast-actions';
+            for (const action of actions) {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'button small' + (action.primary ? ' primary' : '');
+                button.textContent = action.label;
+                button.onclick = () => {
+                    if (action.run() !== false) dismissToast(record);
+                };
+                buttons.append(button);
+            }
+            element.append(buttons);
+        }
+        element.addEventListener('mouseenter', () => clearTimeout(record.timer));
+        element.addEventListener('mouseleave', record.restart);
+        element.addEventListener('focusin', () => clearTimeout(record.timer));
+        element.addEventListener('focusout', () => queueMicrotask(() => {
+            if (element.isConnected) record.restart();
+        }));
+        element.addEventListener('keydown', event => {
+            if (event.key === 'Escape') { event.stopPropagation(); dismissToast(record); }
+        });
+        toastRecords.set(key, record);
+        toastStack.append(element);
+        // Separate, pre-existing live regions announce the text without stealing focus.
+        q(bad ? '#editorToastAlert' : '#editorToastStatus').replaceChildren(
+            document.createTextNode(message));
+        record.restart();
+    }
+
+    function clearViewToasts() {
+        for (const record of toastRecords.values()) {
+            if (record.scope === 'view') dismissToast(record);
+        }
     }
 
     function showEditorUpdate() {
-        const banner = q('#notice');
-        banner.setAttribute('role', 'alert');
-        banner.className = 'notice show bad';
-        banner.innerHTML = '<div class="notice-content"><span>' + esc(updateMessage) + '</span>' +
-            '<button class="button primary" type="button">Reload editor</button></div>';
-        banner.querySelector('button').onclick = () => location.reload();
+        notice(updateMessage, true, {key:updateMessage, actions:[
+            {label:'Reload editor', primary:true, run:() => location.reload()}
+        ]});
     }
 
     function setStatus() { }
@@ -155,16 +233,14 @@
     }
 
     function draftConflictNotice(message) {
-        const element = q('#notice');
-        element.className = 'notice show bad';
-        element.innerHTML = '<div class="notice-content"><span>' + esc(message) + '</span>' +
-            '<span class="notice-actions"><button id="draft-reload" class="button small primary" type="button">Reload</button>' +
-            '<button id="draft-dismiss" class="button small" type="button">Keep draft</button></span></div>';
-        q('#draft-reload').onclick = () => {
-            notice('Reloading the latest configuration…');
-            if (activeId) openModule(activeId, activeQuery, 'none');
-        };
-        q('#draft-dismiss').onclick = () => notice('');
+        notice(message, true, {key:'draft-conflict', scope:'view', actions:[
+            {label:'Reload', primary:true, run:() => {
+                notice('Reloading the latest configuration…');
+                if (activeId) openModule(activeId, activeQuery, 'none');
+                return false; // Opening the view clears only its own notifications.
+            }},
+            {label:'Keep draft', run:() => {}}
+        ]});
     }
 
     function moduleInfo() { return modules.find(module => module.id === activeId); }
@@ -287,19 +363,17 @@
     function showStaleItemDraft(draft) {
         itemDraftConflict = {draft,hidden:true};
         renderItemLeaseBanner();
-        notice('This item was saved elsewhere. Your local draft is still in this tab.',true);
-        const actions = document.createElement('span');
-        actions.className='notice-actions';
-        const view = document.createElement('button');
-        view.type='button'; view.className='button small'; view.textContent='View draft';
-        view.onclick=() => {
-            if (!activeData?.writable) return notice('Wait for the other editor to finish before opening your draft.',true);
-            itemDraftConflict.hidden = false;
-            restoreItemDraft(draft);
-            notice('This draft is for an older version. Copy the changes you want to keep before discarding it.',true);
-        };
-        actions.append(view);
-        q('#notice .notice-content').append(actions);
+        notice('This item was saved elsewhere. Your local draft is still in this tab.', true, {
+            key:'stale-item-draft', scope:'view', actions:[{label:'View draft', primary:true, run:() => {
+                if (!activeData?.writable) {
+                    notice('Wait for the other editor to finish before opening your draft.', true);
+                    return false;
+                }
+                itemDraftConflict.hidden = false;
+                restoreItemDraft(draft);
+                notice('This draft is for an older version. Copy the changes you want to keep before discarding it.', true);
+            }}]
+        });
     }
 
     function restoreItemDraft(draft) {
@@ -608,7 +682,7 @@
         const info = moduleInfo();
         q('#pageTitle').textContent = info?.title || 'STEMCraft Editor';
         q('#workspace').innerHTML = loading('Opening editor…');
-        notice('');
+        clearViewToasts();
         try {
             const data = await loadModuleData(id, query);
             if (requestSequence !== viewLoadSequence) return;
@@ -620,6 +694,7 @@
         } catch (error) {
             if (requestSequence !== viewLoadSequence) return;
             q('#workspace').innerHTML = '<div class="empty">' + esc(error.message) + '</div>';
+            notice(error.message, true);
             setStatus('Could not open', true);
         }
     }
@@ -1479,7 +1554,7 @@
             }
             if (/conflict|changed elsewhere|revision/i.test(error.message || ''))
                 draftConflictNotice(error.message + ' Your unsaved edits are still preserved.');
-            else if (form) showFormFeedback(form, error.message);
+            else if (form && [400, 422].includes(error.status)) showFormFeedback(form, error.message);
             else notice(error.message, true);
             setStatus('Needs attention', true);
         } finally { pendingViewWrites--; }
@@ -1490,6 +1565,7 @@
         viewDraftDirty = false;
         lastWarnedView = null;
         itemDraftConflict = null;
+        clearViewToasts();
         activeData.state.itemDraft.revision = result.revision;
         itemLeaseState().status = 'available';
         // The server releases the lease on save. Keep the next request's
@@ -2215,6 +2291,7 @@
             }
         } catch (error) {
             q('#workspace').innerHTML = '<div class="empty">' + esc(error.message) + '</div>';
+            notice(error.message, true);
             setStatus('Could not start', true);
         }
     }
