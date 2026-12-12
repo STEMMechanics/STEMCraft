@@ -125,6 +125,9 @@ const path = require('node:path');
         {type:'unset-variable','variable-name':'next-cloud'},
         {type:'if-expression',test:{op:'variable-is-unset',name:'next-cloud'},children:[
           {type:'say',message:{kind:'text',value:{property:'material-of',kind:'block-at',position:location,'direct-location':true}}}
+        ]},
+        {type:'if-expression',test:{op:'location-is-solid',position:location},children:[
+          {type:'say',message:'Solid'}
         ]}
       ];
       Blockly.getMainWorkspace().dispose();
@@ -143,6 +146,9 @@ const path = require('node:path');
     assert.equal(newBlockRoundTrip.raw[0].type,'unset-variable');
     assert.deepEqual(newBlockRoundTrip.raw[1].test,{op:'variable-is-unset',name:'next-cloud'});
     assert.equal(newBlockRoundTrip.raw[1].children[0].message.value['direct-location'],true);
+    assert.deepEqual(newBlockRoundTrip.raw[2].test,{
+      op:'location-is-solid',position:{kind:'coordinates',x:12,y:64,z:-8}
+    });
     await showVariables();
     const palette = await page.evaluate(() => {
       const flyout=Blockly.getMainWorkspace().getToolbox().getFlyout();

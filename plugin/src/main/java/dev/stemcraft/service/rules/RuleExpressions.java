@@ -4,12 +4,17 @@ import java.util.Map;
 
 /** Bounded, composable boolean operators shared by rule domains. */
 public final class RuleExpressions {
+    public static final String LOCATION_SOLID = "location-is-solid";
     private static final int MAX_DEPTH = 7;
     private RuleExpressions() { }
 
     @FunctionalInterface interface ValueNormalizer {
         Object normalize(String op, String reporter, Object input);
     }
+    public static boolean isSolid(org.bukkit.block.Block block) {
+        return block != null && block.getType().isSolid();
+    }
+
     @FunctionalInterface public interface NumberLookup {
         double value(Map<?,?> reporter);
     }
@@ -17,12 +22,15 @@ public final class RuleExpressions {
         String value(String property, String object);
 
         default String blockAt(String property, Map<?,?> position) { return null; }
+        default boolean solidAt(Map<?,?> position) { return false; }
     }
 
     public static ObjectTextLookup withBlockAt(ObjectTextLookup existing,
             java.util.function.Function<Map<?,?>,org.bukkit.block.Block> blocks) {
         return new ObjectTextLookup() {
             @Override public String value(String property, String object) { return existing.value(property,object); }
+
+            @Override public boolean solidAt(Map<?,?> position) { return isSolid(blocks.apply(position)); }
 
             @Override public String blockAt(String property, Map<?,?> position) {
                 var block = blocks.apply(position);
@@ -64,7 +72,7 @@ public final class RuleExpressions {
         if ("random-chance".equals(op)) return Map.of("op",op,"percent",numberOperand(expr.get("percent"),values,depth+1));
         if ("boolean".equals(op) && expr.get("value") instanceof Boolean literal) return Map.of("op",op,"value",literal);
         if ("not".equals(op)) return Map.of("op",op,"left",normalize(expr.get("left"),values,depth + 1));
-        if ("drop-location-clear".equals(op)) return Map.of("op",op,"position",RulePositions.normalize(expr.get("position")));
+        if ("drop-location-clear".equals(op) || LOCATION_SOLID.equals(op)) return Map.of("op",op,"position",RulePositions.normalize(expr.get("position")));
         if ("position-compare".equals(op))
             return Map.of("op",op,"relation",equality(expr.get("relation")),
                 "left",RulePositions.normalize(expr.get("left")),"right",RulePositions.normalize(expr.get("right")));
@@ -469,6 +477,7 @@ public final class RuleExpressions {
                 };
             }
 
+            @Override public boolean solidAt(Map<?,?> position) { return extra.solidAt(position); }
             @Override public String blockAt(String property,Map<?,?> position) { return extra.blockAt(property,position); }
         };
     }
@@ -535,6 +544,7 @@ public final class RuleExpressions {
             case RuleVariables.IS_UNSET -> "true".equals(objects.value(RuleVariables.IS_UNSET,String.valueOf(expr.get("name"))));
             case "variable-truth" -> "true".equals(objects.value("variable-boolean",String.valueOf(expr.get("name"))));
             case "not" -> !test((Map<?, ?>) expr.get("left"),comparison,numbers,objects,positions);
+            case LOCATION_SOLID -> objects.solidAt((Map<?,?>)expr.get("position"));
             case "drop-location-clear" -> RuleWorldActions.isClearForDrop(null,positions.apply((Map<?,?>)expr.get("position")));
             case "position-compare" -> {
                 var left = positions.apply((Map<?,?>)expr.get("left"));

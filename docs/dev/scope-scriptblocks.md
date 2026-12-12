@@ -168,11 +168,12 @@ survive a server restart.
 
 ### Protected workshop fixtures
 
-**Place if empty** is limited to wool and simple flowers, and requires Creative
-Mode plus the server owner's explicit `stemcraft.scriptblocks.place` grant.
-It cannot overwrite blocks or load chunks, and standard placement protection
-can veto it. Use **Location … blocks ahead of [player]** plus **Offset** to build
-a short bridge in that player's facing direction.
+**Place [block] at [location]** places or replaces a normal Minecraft block within
+eight blocks of an online player. It does not require Creative mode or a special
+ScriptBlocks permission. It does not load chunks or drop the replaced block, and
+cannot replace containers, other blocks with stored data, or unbreakable blocks.
+Spawn and region protections still apply. Use **Location … blocks ahead of [player]**
+plus **Offset** to build a short bridge in that player's facing direction.
 
 **Flash lamp at** is a one-second, client-only flash: it does not power redstone
 or mutate the underlying block and repeated calls do not stack. To make real

@@ -930,6 +930,8 @@ public final class RegionsFeature extends BaseFeature {
             Player player = event.getPlayer();
             Location target = event.getBlockPlaced().getLocation();
             if (crossesEditBoundary(player, target) || denied(target, player, "block-place", "build")
+                || (dev.stemcraft.service.rules.RuleWorldActions.isReplacementCheck(event)
+                    && denied(target, player, "block-break", "build"))
                 || (event instanceof BlockMultiPlaceEvent multi && multi.getReplacedBlockStates().stream()
                     .map(org.bukkit.block.BlockState::getLocation)
                     .anyMatch(location -> crossesEditBoundary(player, location)))) {

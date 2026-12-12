@@ -229,6 +229,8 @@ final class ItemScriptProgram {
             case "condition" -> {
                 var condition = (Map<?,?>)input;
                 yield RuleVariables.bool(switch (String.valueOf(condition.get("op"))) {
+                    case RuleExpressions.LOCATION_SOLID -> RuleExpressions.isSolid(RuleWorldActions.blockAt(
+                        ctx.player(),location((Map<?,?>)condition.get("position"),ctx,frame)));
                     case "position-compare" -> RulePositions.compare(condition,valueMap -> location(valueMap,ctx,frame));
                     case "boolean" -> Boolean.TRUE.equals(condition.get("value"));
                     case RuleVariables.IS_UNSET -> frame.variables().isUnset((String)condition.get("name"));
@@ -386,6 +388,10 @@ final class ItemScriptProgram {
                 keys(condition,at + ".if",Set.of("mob-exists"));
                 String subject = RuleMobActions.reference(condition.get("mob-exists"));
                 test = (ctx,frame) -> RuleMobActions.exists(entity(subject,ctx,frame));
+            } else if (condition.containsKey(RuleExpressions.LOCATION_SOLID)) {
+                keys(condition,at + ".if",Set.of(RuleExpressions.LOCATION_SOLID));
+                var point = RulePositions.normalizeItemLocation(condition.get(RuleExpressions.LOCATION_SOLID));
+                test = (ctx,frame) -> RuleExpressions.isSolid(RuleWorldActions.blockAt(ctx.player(),location(point,ctx,frame)));
             } else if (condition.containsKey("drop-location-clear")) {
                 keys(condition,at + ".if",Set.of("drop-location-clear"));
                 var point = RulePositions.normalizeItemLocation(condition.get("drop-location-clear"));

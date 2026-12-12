@@ -119,7 +119,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
         'block-at-location':'Gets the block at a location, including air. It does not load new chunks.',
         'location-of':'Gets the X, Y and Z location of a player, placed block, mob, NPC or item in the world. A plain item ID has no location.',
         'offset-position':'Makes a new location by moving X, Y and Z blocks from the starting location.',
-        'place-workshop-block':'Places wool, a poppy or a dandelion in air, up to 8 blocks away. Requires Creative mode, ScriptBlocks placement permission and permission to build there.',
+        'place-workshop-block':'Places a Minecraft block up to 8 blocks away, replacing the block already there. Protected areas, containers and unbreakable blocks are left alone.',
         'flash-lamp':'Makes an unlit redstone lamp look lit for a second to nearby players. It does not change the block or power redstone.',
         'hide-floor-tile':'Temporarily removes a wool block and then restores it. Only works at locations set up by the server admin.',
         'switch-stage-lamp-on':'Lights a redstone lamp. Only works at lamp locations set up by the server admin.',
@@ -127,6 +127,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
         'plant-flower':'Plants a small flower named by the text input. The spot must support the flower and allow building.',
         'plant-workshop-plot':'Lets a scripted mob plant a flower on grass. Only works at locations set up by the server admin.',
         'reporter-entry-block':'Gets the current block from a loop over a list of blocks. It does not look up a location.',
+        'location-is-solid':'Checks whether this loaded location contains a solid Minecraft block, such as stone. False for air and unloaded locations.',
         'drop-location-clear':'Checks whether the location is air in a loaded chunk and inside the world border.',
         'drop-item-at':'Drops the requested number of items at this location. The location must be air in a loaded chunk inside the world border.',
         'colour-sheep':'Changes the wool colour of a sheep spawned by a script. Connect a name like white or light blue.',
@@ -1232,6 +1233,14 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 this.setOutput(true,'Boolean');
                 this.setStyle(styleName('condition'));
             });
+            make('location-is-solid',function() {
+                this.appendValueInput('LOCATION').setCheck('StemcraftPosition');
+                this.appendDummyInput().appendField('is solid');
+                this.setInputsInline(true);
+                this.setOutput(true,'Boolean');
+                this.setStyle(styleName('condition'));
+                this.setTooltip(blockHelp['location-is-solid']);
+            });
             make('drop-location-clear',function() {
                 this.appendValueInput('LOCATION').setCheck('StemcraftPosition').appendField('can drop an item at');
                 this.setOutput(true,'Boolean');
@@ -1705,7 +1714,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         toolBlock('sqrt',null,{NUMBER:numberShadow(9)}),
                         toolBlock('random-integer',null,{LEFT:numberShadow(1),RIGHT:numberShadow(4)}),
                         toolBlock('random-chance',null,{PERCENT:numberShadow(25)}));
-                    if (kind === 'condition') contents.push(toolBlock('drop-location-clear'),
+                    if (kind === 'condition') contents.push(toolBlock('drop-location-clear'),toolBlock('location-is-solid'),
                         ...equality.map(([,op])=>toolBlock('compare-'+op)),
                         ...relations.filter(([,op])=>!['eq','ne'].includes(op))
                             .map(([,op])=>toolBlock('number-compare-'+op,null,{LEFT:numberShadow(1),RIGHT:numberShadow(4)})));
@@ -2011,7 +2020,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (expr?.op === 'has-item') return {type:name(expr.op),fields:{ITEM:expr.material},inputs:{PLAYER:fromPlayer(expr.player)}};
                 if (expr?.op === 'text-equals') return {type:name('compare-'+(expr.relation || 'eq')),
                     inputs:{LEFT:fromText(expr.left),RIGHT:fromText(expr.right)}};
-                if (expr?.op === 'drop-location-clear') return {type:name(expr.op),inputs:{LOCATION:{block:fromPosition(expr.position)}}};
+                if (['drop-location-clear','location-is-solid'].includes(expr?.op)) return {type:name(expr.op),inputs:{LOCATION:{block:fromPosition(expr.position)}}};
                 if (expr?.op === 'position-compare') return {type:name(equalityBlock(expr,
                     value=>value?.kind!=='location-variable' && !isProcedureValue(value))),
                     inputs:{LEFT:{block:fromPosition(expr.left)},RIGHT:{block:fromPosition(expr.right)}}};
@@ -2406,7 +2415,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (op === 'and' || op === 'or') return {op,
                     left:toExpr(linked(block,'LEFT'),depth+1),right:toExpr(linked(block,'RIGHT'),depth+1)};
                 if (op === 'not') return {op,left:toExpr(linked(block,'LEFT'),depth+1)};
-                if (op === 'drop-location-clear') return {op,position:toPosition(linked(block,'LOCATION'))};
+                if (['drop-location-clear','location-is-solid'].includes(op)) return {op,position:toPosition(linked(block,'LOCATION'))};
                 if (op.startsWith('position-compare-')) return {op:'position-compare',relation:op.slice(17),
                     left:toPosition(linked(block,'LEFT')),right:toPosition(linked(block,'RIGHT'))};
                 if (op.startsWith('compare-')) {

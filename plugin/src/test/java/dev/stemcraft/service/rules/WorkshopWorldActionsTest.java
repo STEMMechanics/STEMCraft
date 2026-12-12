@@ -1,17 +1,93 @@
 package dev.stemcraft.service.rules;
 
 import com.google.gson.Gson;
+import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
 import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.World;
+import org.bukkit.WorldBorder;
+import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
+import org.bukkit.block.BlockState;
+import org.bukkit.block.data.BlockData;
+import org.bukkit.entity.Player;
+import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.plugin.PluginManager;
+import org.bukkit.util.BoundingBox;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockbukkit.mockbukkit.MockBukkit;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
 
 class WorkshopWorldActionsTest {
     private static final Map<String,Object> AHEAD = Map.of("kind","in-front","player","owner","steps",5);
+
+    @BeforeEach
+    void startServer() {
+        MockBukkit.mock();
+    }
+
+    @AfterEach
+    void stopServer() {
+        MockBukkit.unmock();
+    }
+
+    @Test
+    void survivalPlacementReplacesOrdinaryBlocksUnlessProtectionVetoes() {
+        var player = mock(Player.class);
+        when(player.isOnline()).thenReturn(true);
+        when(player.getGameMode()).thenReturn(GameMode.SURVIVAL);
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+        var world = mock(World.class);
+        var target = mock(Block.class);
+        var border = mock(WorldBorder.class);
+        var before = mock(BlockState.class);
+        var originalData = mock(BlockData.class);
+        var newData = mock(BlockData.class);
+        var plugins = mock(PluginManager.class);
+        when(world.getWorldBorder()).thenReturn(border);
+        when(world.getNearbyEntities(any(BoundingBox.class),any())).thenReturn(List.of());
+        when(target.getLocation()).thenReturn(new Location(world,6,65,10));
+        when(target.getY()).thenReturn(65);
+        when(target.getWorld()).thenReturn(world);
+        when(target.getState()).thenReturn(before);
+        when(target.getRelative(BlockFace.DOWN)).thenReturn(mock(Block.class));
+        when(target.getBlockData()).thenReturn(originalData);
+        when(target.canPlace(newData)).thenReturn(true);
+        when(before.getType()).thenReturn(Material.DIRT);
+        when(before.getBlockData()).thenReturn(originalData);
+        when(border.isInside(any(Location.class))).thenReturn(true);
+        try (var bukkit = mockStatic(Bukkit.class,CALLS_REAL_METHODS)) {
+            bukkit.when(Bukkit::getPluginManager).thenReturn(plugins);
+            bukkit.when(Bukkit::getWorlds).thenReturn(List.of());
+            bukkit.when(Bukkit::getCurrentTick).thenReturn(100);
+            bukkit.when(() -> Bukkit.createBlockData(Material.STONE)).thenReturn(newData);
+            var veto = new java.util.concurrent.atomic.AtomicBoolean(true);
+            doAnswer(call -> {
+                BlockPlaceEvent event = call.getArgument(0);
+                assertTrue(RuleWorldActions.isReplacementCheck(event));
+                event.setCancelled(veto.get());
+                return null;
+            }).when(plugins).callEvent(any(BlockPlaceEvent.class));
+
+            RuleWorldActions.place(player,target,Material.STONE);
+            verify(target,never()).setType(Material.STONE,true);
+            veto.set(false);
+            RuleWorldActions.place(player,target,Material.STONE);
+            verify(target).setType(Material.STONE,true);
+        }
+    }
 
     @Test
     void safeWorldActionsAndForwardLocationsRoundTripThroughTheItemEditor() {
@@ -85,6 +161,8 @@ class WorkshopWorldActionsTest {
         assertEquals("bell",RuleSignals.id("minecraft:block.note_block.bell",true));
         assertEquals("happy",RuleSignals.id("minecraft:happy_villager",false));
         assertEquals("blue_wool",RuleWorldActions.placementMaterial("minecraft:blue_wool"));
+        assertEquals("stone_bricks",RuleWorldActions.placementMaterial("minecraft:stone_bricks"));
+        org.junit.jupiter.api.Assertions.assertNull(RuleWorldActions.placementMaterial("apple"));
         org.junit.jupiter.api.Assertions.assertNull(RuleWorldActions.placementMaterial("tnt"));
         org.junit.jupiter.api.Assertions.assertNull(RuleSignals.id("minecraft:entity.ender_dragon.death",true));
         org.junit.jupiter.api.Assertions.assertNull(RuleSignals.id("dust",false));

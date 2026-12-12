@@ -255,6 +255,8 @@ public final class ItemUseScriptEditor {
                         RuleExpressions.basicNumber(condition.get("random-chance")))
                     : condition.containsKey("number-compare") ? RuleExpressions.basicNumberCompare(condition.get("number-compare"))
                     : condition.get("boolean") instanceof Boolean flag ? Map.of("op","boolean","value",flag)
+                    : condition.containsKey(RuleExpressions.LOCATION_SOLID) ? Map.of("op",RuleExpressions.LOCATION_SOLID,
+                        "position",RulePositions.normalizeItemLocation(condition.get(RuleExpressions.LOCATION_SOLID)))
                     : condition.containsKey("drop-location-clear") ? Map.<String,Object>of("op","drop-location-clear",
                         "position",RulePositions.normalizeItemLocation(condition.get("drop-location-clear")))
                     : condition.get("position-compare") instanceof Map<?,?> positions ? RulePositions.normalizeItemComparison(positions)
@@ -405,6 +407,8 @@ public final class ItemUseScriptEditor {
                     result.put("if",switch (String.valueOf(condition.get("op"))) {
                         case "mob-exists" -> Map.of("mob-exists",RuleMobActions.reference(condition.get("subject")));
                         case "has-respawn-point" -> Map.of("has-respawn-point",PLAYER);
+                        case RuleExpressions.LOCATION_SOLID -> Map.of(RuleExpressions.LOCATION_SOLID,
+                            RulePositions.normalizeItemLocation(condition.get("position")));
                         case "drop-location-clear" -> Map.of("drop-location-clear",RulePositions.normalizeItemLocation(condition.get("position")));
                         case "position-compare" -> Map.of("position-compare",RulePositions.normalizeItemComparison(condition));
                         case RuleVariables.IS_UNSET -> Map.of(RuleVariables.IS_UNSET,RuleVariables.name(condition.get("name")));

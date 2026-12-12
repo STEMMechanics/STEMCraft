@@ -4,7 +4,9 @@ import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
+import org.bukkit.block.TileState;
 import org.bukkit.block.data.Lightable;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
@@ -18,16 +20,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
-/** Small, explicitly located and bounded workshop actions. Never load chunks or overwrite terrain. */
+/** Small, explicitly located and bounded workshop actions. Never load chunks or bypass the world’s build protections. */
 public final class RuleWorldActions {
     public static final String DROP_ITEM = "drop-item-at";
     public static final Set<String> ACTIONS = Set.of("place-workshop-block", "flash-lamp", "bounce-player", "switch-stage-lamp-on", "switch-stage-lamp-off",WorkshopFloor.ACTION,"plant-workshop-plot",DROP_ITEM);
     static final String PLANT_PLOT = "plant-workshop-plot";
-    public static final String PLACE_PERMISSION = "stemcraft.scriptblocks.place";
-    private static final List<String> COLORS = List.of("white","orange","magenta","light blue","yellow","lime","pink","gray",
-        "light gray","cyan","purple","blue","brown","green","red","black");
-    private static final List<String> BLOCKS = java.util.stream.Stream.concat(
-        COLORS.stream().map(color -> color.replace(' ','_') + "_wool"), java.util.stream.Stream.of("poppy","dandelion")).toList();
+    private static final Set<Material> RESTRICTED_PLACEMENTS = Set.of(
+        Material.BARRIER, Material.LIGHT, Material.STRUCTURE_VOID, Material.COMMAND_BLOCK,
+        Material.CHAIN_COMMAND_BLOCK, Material.REPEATING_COMMAND_BLOCK, Material.STRUCTURE_BLOCK,
+        Material.JIGSAW, Material.TNT, Material.SPAWNER, Material.TRIAL_SPAWNER, Material.VAULT);
     private static final Map<UUID,PlacementBudget> drops = new HashMap<>();
     private static int lastDropPrune;
     private static final Map<UUID,PlacementBudget> placements = new HashMap<>();
@@ -92,7 +93,7 @@ public final class RuleWorldActions {
         Object material;
         if (args.get("material") instanceof String literal) {
             material = placementMaterial(literal);
-            if (material == null) throw new IllegalArgumentException("Use wool, poppy, or dandelion.");
+            if (material == null) throw new IllegalArgumentException("Choose a regular Minecraft block, such as white_wool or stone.");
         } else material = ordinary ? RuleExpressions.basicTextOperand(args.get("material"))
             : RuleExpressions.textOperand(args.get("material"));
         return Map.of("position",at,"material",material);
@@ -103,7 +104,9 @@ public final class RuleWorldActions {
         String material = raw.strip().toLowerCase(java.util.Locale.ROOT);
         if (material.startsWith("minecraft:")) material = material.substring("minecraft:".length());
         material = material.replace(' ','_');
-        return BLOCKS.contains(material) ? material : null;
+        var block = Material.matchMaterial(material);
+        return block != null && block.isBlock() && block.isItem() && !block.isLegacy()
+            && !block.isAir() && block.getHardness() >= 0 && !RESTRICTED_PLACEMENTS.contains(block) ? material : null;
     }
 
     public static void run(String action, Map<String,Object> args, Entity anchor, RulePositions.Point point) {
@@ -153,13 +156,15 @@ public final class RuleWorldActions {
                 setStageLamp(at.getBlock(),"switch-stage-lamp-on".equals(action));
         } else if ("flash-lamp".equals(action)) {
             flash(at.getBlock());
-        } else if (anchor instanceof Player player && eligible(player)) {
+        } else if (anchor instanceof Player player) {
             if (WorkshopFloor.ACTION.equals(action)) {
-                WorkshopFloor.hide(player,at.getBlock(),((Number)args.get("seconds")).intValue());
+                if (eligible(player)) WorkshopFloor.hide(player,at.getBlock(),((Number)args.get("seconds")).intValue());
                 return;
             }
-            String material = placementMaterial(texts.apply(args.get("material")));
-            if (material != null) place(player,at.getBlock(),Material.matchMaterial(material));
+            if ("place-workshop-block".equals(action)) {
+                String material = placementMaterial(texts.apply(args.get("material")));
+                if (material != null) place(player,at.getBlock(),Material.matchMaterial(material));
+            }
         }
     }
 
@@ -213,11 +218,14 @@ public final class RuleWorldActions {
             && player.getGameMode() != GameMode.SPECTATOR;
     }
 
-    private static void place(Player player, org.bukkit.block.Block block, Material material) {
-        // No world/server-only placement, no generated survival loot, no build without the host's opt-in.
-        if (!eligible(player) || player.getGameMode() != GameMode.CREATIVE || !player.hasPermission(PLACE_PERMISSION)
-            || material == null || !block.getType().isAir() || !block.getWorld().getWorldBorder().isInside(block.getLocation())
-            || !block.canPlace(material.createBlockData()) || block.getY() <= block.getWorld().getMinHeight()) return;
+    static void place(Player player, Block block, Material material) {
+        if (!player.isOnline() || player.isDead() || player.hasMetadata("NPC")
+            || material == null || !block.getWorld().getWorldBorder().isInside(block.getLocation())
+            || block.getY() <= block.getWorld().getMinHeight()) return;
+        var before = block.getState();
+        if (before.getType() == material || before instanceof TileState || before.getType().getHardness() < 0) return;
+        var data = material.createBlockData();
+        if (!block.canPlace(data)) return;
         int tick = Bukkit.getCurrentTick();
         if (tick-lastPrune >= 200) {
             placements.values().removeIf(previous -> tick-previous.window() >= 20);
@@ -239,9 +247,9 @@ public final class RuleWorldActions {
             var spawn = at.getWorld().getSpawnLocation();
             if (Math.max(Math.abs(spawn.getBlockX()-block.getX()),Math.abs(spawn.getBlockZ()-block.getZ())) <= Bukkit.getSpawnRadius()) return;
         }
-        var event = new PlacementCheck(block,new ItemStack(material),player);
+        var event = new PlacementCheck(block,before,new ItemStack(material),player);
         Bukkit.getPluginManager().callEvent(event);
-        if (!event.isCancelled() && event.canBuild() && block.getType().isAir() && block.canPlace(material.createBlockData()))
+        if (!event.isCancelled() && event.canBuild() && block.getBlockData().equals(before.getBlockData()) && block.canPlace(data))
             block.setType(material,true);
     }
 
@@ -259,9 +267,14 @@ public final class RuleWorldActions {
     /** The protection event is a check, not a player placement event for other ScriptBlocks. */
     public static boolean isPlacementCheck(BlockPlaceEvent event) { return event instanceof PlacementCheck; }
 
+    /** Replacements must also pass the region's block-break rule. */
+    public static boolean isReplacementCheck(BlockPlaceEvent event) {
+        return isPlacementCheck(event) && !event.getBlockReplacedState().getType().isAir();
+    }
+
     private static final class PlacementCheck extends BlockPlaceEvent {
-        PlacementCheck(org.bukkit.block.Block block, ItemStack item, Player player) {
-            super(block,block.getState(),block.getRelative(BlockFace.DOWN),item,player,true,EquipmentSlot.HAND);
+        PlacementCheck(Block block, org.bukkit.block.BlockState before, ItemStack item, Player player) {
+            super(block,before,block.getRelative(BlockFace.DOWN),item,player,true,EquipmentSlot.HAND);
         }
     }
 

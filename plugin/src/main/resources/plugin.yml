@@ -18,9 +18,6 @@ permissions:
   stemcraft.scriptblocks.floor:
     description: Allow temporary removal of explicitly configured workshop wool tiles
     default: false
-  stemcraft.scriptblocks.place:
-    description: Use protected ScriptBlocks placements while in Creative Mode.
-    default: false
   stemcraft.command.itemgrants:
     description: Manage configurable item grants
     default: op
