@@ -384,6 +384,7 @@ final class ConsumableScriptBlocks {
                 case "tool", "event-tool" -> Set.copyOf(TOOL_CHOICES);
                 default -> throw new IllegalArgumentException("Choose block broken or tool used.");
             };
+            if (TypedProcedures.isAlias(value)) return String.valueOf(value);
             String material = selector(value, categories, source);
             if (material.startsWith("#") != "category".equals(op)) throw new IllegalArgumentException(
                 "Use “is” for a specific material and “in category” for a category.");
@@ -446,7 +447,7 @@ final class ConsumableScriptBlocks {
                         RuleExpressions.NumberLookup numbers, RuleExpressions.ObjectTextLookup objects,
                         java.util.function.Function<Map<?,?>,RulePositions.Point> positions) {
         return RuleExpressions.test(expr, (op,source,value) -> "entity-kind".equals(op) ? damager.equals(value)
-            : matches(String.valueOf(value), switch (source) {
+            : matches(TypedProcedures.isAlias(value) ? objects.value(RuleVariables.GET,String.valueOf(value).substring(9)) : String.valueOf(value), switch (source) {
                 case "tool", "event-tool" -> held;
                 case "entry-material" -> entryMaterial;
                 default -> broken;
@@ -485,13 +486,16 @@ final class ConsumableScriptBlocks {
     }
 
     private static List<RuleBlock> validate(Object raw, boolean checkContext) {
-        var program = validateWithProcedures(raw, checkContext);
-        // Notes are authoring metadata only. Do not include them in the runnable tree.
-        if (checkContext || !(raw instanceof List<?> roots) || roots.size() != 1
+        if (!(raw instanceof List<?> roots) || roots.size() != 1
             || !(roots.getFirst() instanceof Map<?, ?> root) || !ACTIVE.equals(root.get("type"))
-            || !root.containsKey(ScriptWorkspaceNotes.KEY)) return program;
+            || !root.containsKey(ScriptWorkspaceNotes.KEY)) return validateWithProcedures(raw, checkContext);
 
-        var notes = ScriptWorkspaceNotes.normalize(root.get(ScriptWorkspaceNotes.KEY));
+        // Notes are editor metadata; never send text or geometry into the compiler.
+        var executable = new LinkedHashMap<>(root);
+        var rawNotes = executable.remove(ScriptWorkspaceNotes.KEY);
+        var program = validateWithProcedures(List.of(executable), checkContext);
+        if (checkContext) return program;
+        var notes = ScriptWorkspaceNotes.normalize(rawNotes);
         if (notes.isEmpty()) return program;
         var authored = program.getFirst();
         var args = new LinkedHashMap<>(authored.args());
@@ -500,8 +504,15 @@ final class ConsumableScriptBlocks {
     }
 
     private static List<RuleBlock> validateWithProcedures(Object raw, boolean checkContext) {
+        TypedProcedures.rejectInternal(raw);
         if (raw instanceof List<?> roots && roots.size() == 1 && roots.getFirst() instanceof Map<?, ?> root
             && ACTIVE.equals(root.get("type")) && root.containsKey(ScriptProcedures.DEFINITIONS)) {
+            if (TypedProcedures.applicable(root)) {
+                var typed = TypedProcedures.compile(root);
+                var compiled = validateProgram(typed.blocks(),checkContext);
+                if (checkContext) return compiled;
+                return List.of(new RuleBlock(ACTIVE,typed.authoredArgs(),authoredRows(typed.authoredChildren())));
+            }
             var definitions = ScriptProcedures.read(root.get(ScriptProcedures.DEFINITIONS));
             var work = new int[1];
             var savedDefinitions = new ArrayList<Map<String, Object>>();
@@ -519,6 +530,20 @@ final class ConsumableScriptBlocks {
             return List.of(new RuleBlock(authored.type(), args, authored.children(), authored.otherwise()));
         }
         return validateProgram(raw, checkContext);
+    }
+
+    private static List<RuleBlock> authoredRows(List<?> rows) {
+        var result = new ArrayList<RuleBlock>();
+        for (Object raw : rows) {
+            if (!(raw instanceof Map<?, ?> row)) throw new IllegalArgumentException("Choose a block.");
+            var args = new LinkedHashMap<String,Object>();
+            row.forEach((key,value) -> { if (!Set.of("type","children","otherwise").contains(key))
+                args.put(String.valueOf(key),value); });
+            var children = row.get("children") instanceof List<?> list ? authoredRows(list) : List.<RuleBlock>of();
+            var otherwise = row.get("otherwise") instanceof List<?> list ? authoredRows(list) : List.<RuleBlock>of();
+            result.add(new RuleBlock(String.valueOf(row.get("type")),args,children,otherwise));
+        }
+        return List.copyOf(result);
     }
 
     // Spawn-result reporters identify one exact lexical spawn block. Until they
@@ -592,8 +617,16 @@ final class ConsumableScriptBlocks {
             for (String field : List.of("subject","mount")) {
                 if (block.args().get(field) instanceof String ref) checkMobReference(ref,event,entry);
             }
-            for (Object input : block.args().values()) checkEventValues(input,event);
-            for (Object input : block.args().values()) checkEntryValues(input,entry);
+            for (Object input : block.args().values()) {
+                checkEventValues(input,event);
+                checkEntryValues(input,entry);
+                if (input instanceof TypedProcedures.CheckedOperand operand) checkProcedureValues(operand,event,locals,entry);
+                if (input instanceof TypedProcedures.CheckedCall call)
+                    call.arguments().values().forEach(argument -> checkProcedureValues(argument,event,locals,entry));
+                if (TypedProcedures.EXEC_EVAL.equals(kind) && input instanceof List<?> bindings)
+                    for (Object raw : bindings) if (raw instanceof TypedProcedures.CheckedBinding binding)
+                        checkProcedureValues(binding.call(),event,locals,entry);
+            }
             if ("tell".equals(kind) && block.args().get("recipients") instanceof Map<?,?> recipients
                 && !Set.of("player","owner").contains(recipients.get("kind"))) listType(recipients,event,locals);
             if (("say".equals(kind) || "tell".equals(kind)) && block.args().get("message") instanceof Map<?,?> message) {
@@ -603,6 +636,31 @@ final class ConsumableScriptBlocks {
             checkTypes(block.children(),childEvent,new LinkedHashMap<>(locals),childEntry);
             checkTypes(block.otherwise(),childEvent,new LinkedHashMap<>(locals),childEntry);
         }
+    }
+
+    private static void checkProcedureValues(TypedProcedures.CheckedCall call,Map<String,String> event,
+                                             Map<String,String> locals,String entry) {
+        for (var value : call.arguments().values()) checkProcedureValues(value,event,locals,entry);
+        checkTypes(call.body(),event,new LinkedHashMap<>(locals),entry);
+    }
+
+    private static void checkProcedureValues(TypedProcedures.CheckedOperand operand,Map<String,String> event,
+                                             Map<String,String> locals,String entry) {
+        checkEventValues(operand.expression(),event);
+        checkEntryValues(operand.expression(),entry);
+        if (operand.expression() instanceof Map<?, ?> map) {
+            if ("mob-reference".equals(map.get("kind"))) checkMobReference(String.valueOf(map.get("value")),event,entry);
+            if ("list-value".equals(map.get("kind"))) listType((Map<?, ?>)map.get("value"),event,locals);
+            if (Set.of("block-reference","item-reference").contains(map.get("kind"))) {
+                String chip = String.valueOf(map.get("value"));
+                if (Set.of("block","tool").contains(chip) && !event.containsKey(chip))
+                    throw new InvalidContext("This event does not provide that item or block.");
+                if ("entry-block".equals(chip) && !Set.of("block","unknown").contains(String.valueOf(entry))
+                    || "entry-item".equals(chip) && !Set.of("item","unknown").contains(String.valueOf(entry)))
+                    throw new InvalidContext("Use this My Block inside a loop over the matching blocks or items.");
+            }
+        }
+        for (var binding : operand.bindings()) checkProcedureValues(binding.call(),event,locals,entry);
     }
 
     private static void checkMobReference(String ref, Map<String,String> event, String entry) {
@@ -693,6 +751,27 @@ final class ConsumableScriptBlocks {
         List<RuleBlock> result = new ArrayList<>();
         for (Object rawRow : rows) {
             if (++count[0] > MAX_BLOCKS) throw new IllegalArgumentException("Use at most " + MAX_BLOCKS + " blocks.");
+            if (rawRow instanceof TypedProcedures.Call call) {
+                if (context == Context.ACTIVE || depth < 3)
+                    throw new IllegalArgumentException("Put a My Block call inside an event or definition.");
+                var checked = checkProcedureCall(call,context,depth,count,checkContext,nearbyAncestor);
+                result.add(new RuleBlock(TypedProcedures.EXEC_CALL,Map.of("call",checked),checked.body()));
+                continue;
+            }
+            if (rawRow instanceof TypedProcedures.Returns returns) {
+                var value = checkProcedureOperand(returns.value(),context,depth,count,checkContext,nearbyAncestor);
+                result.add(new RuleBlock(TypedProcedures.EXEC_RETURN,Map.of("value",value),List.of()));
+                continue;
+            }
+            if (rawRow instanceof TypedProcedures.Eval eval) {
+                if (context == Context.ACTIVE || depth < 3)
+                    throw new IllegalArgumentException("Connect My Block values inside an event or definition.");
+                var bindings = checkProcedureBindings(eval.bindings(),context,depth,count,checkContext,nearbyAncestor);
+                --count[0]; // Wrappers are implementation details, not authored statement blocks.
+                var body = check(List.of(eval.block()),context,depth,count,checkContext,nearbyAncestor,extension);
+                result.add(new RuleBlock(TypedProcedures.EXEC_EVAL,Map.of("bindings",bindings),body));
+                continue;
+            }
             if (!(rawRow instanceof Map<?, ?> row) || !(row.get("type") instanceof String kind))
                 throw new IllegalArgumentException("Choose a block.");
             if (ScriptProcedures.CALL.equals(kind)) {
@@ -765,7 +844,7 @@ final class ConsumableScriptBlocks {
                     args.put(field.id(), list.stream().map(v -> selector(v, BLOCK_CATEGORIES, "block")).toList());
                 } else if ("who".equals(field.id())) {
                     if (value == null) value = "current";
-                    if (!Set.of("owner","current").contains(value))
+                    if (!Set.of("owner","current").contains(value) && !TypedProcedures.isAlias(value))
                         throw new IllegalArgumentException("Choose me or the current target.");
                     args.put("who",value);
                 } else if ("mob".equals(field.id()) || "effect".equals(field.id())) {
@@ -843,6 +922,37 @@ final class ConsumableScriptBlocks {
         return List.copyOf(result);
     }
 
+    private static TypedProcedures.CheckedCall checkProcedureCall(TypedProcedures.Call call, Context context, int depth,
+                                                                   int[] count, boolean contextChecks, boolean nearby) {
+        var args = new LinkedHashMap<String,TypedProcedures.CheckedOperand>();
+        call.arguments().forEach((name,operand) -> args.put(name,
+            checkProcedureOperand(operand,context,depth,count,contextChecks,nearby)));
+        var body = check(call.body(),context,depth,count,contextChecks,nearby);
+        return new TypedProcedures.CheckedCall(call.result(),java.util.Collections.unmodifiableMap(args),body);
+    }
+
+    private static List<TypedProcedures.CheckedBinding> checkProcedureBindings(List<TypedProcedures.Binding> bindings, Context context,
+                                                                               int depth,int[] count,boolean contextChecks,boolean nearby) {
+        var result = new ArrayList<TypedProcedures.CheckedBinding>();
+        for (var binding : bindings) result.add(new TypedProcedures.CheckedBinding(binding.name(),
+            checkProcedureCall(binding.call(),context,depth,count,contextChecks,nearby)));
+        return List.copyOf(result);
+    }
+
+    private static TypedProcedures.CheckedOperand checkProcedureOperand(TypedProcedures.Operand operand,Context context,int depth,
+                                                                        int[] count,boolean contextChecks,boolean nearby) {
+        var source = operand.expression();
+        Object normalized;
+        if (source instanceof Map<?, ?> map && Set.of("item-reference","world","material","block-reference").contains(String.valueOf(map.get("kind"))))
+            normalized = TypedProcedures.objectOperand(map);
+        else normalized = normalizeMessage(source,context,contextChecks);
+        String inferred = TypedProcedures.inferType(normalized);
+        if (inferred != null && !TypedProcedures.compatible(operand.type(),inferred))
+            throw new IllegalArgumentException("This input needs " + operand.type() + ", not " + inferred + ".");
+        return new TypedProcedures.CheckedOperand(operand.type(),normalized,
+            checkProcedureBindings(operand.bindings(),context,depth,count,contextChecks,nearby));
+    }
+
     private static String selector(Object raw, Set<String> categories, String noun) {
         if (!(raw instanceof String input)) throw new IllegalArgumentException("Choose a " + noun + " or category.");
         String value = input.strip().toLowerCase(java.util.Locale.ROOT).replaceFirst("^minecraft:", "")
@@ -853,6 +963,7 @@ final class ConsumableScriptBlocks {
     }
 
     static boolean matches(String selector, String material) {
+        if (selector == null || material == null) return false;
         if ("#any".equals(selector)) return true;
         String id = material.toLowerCase(java.util.Locale.ROOT);
         return switch (selector) {

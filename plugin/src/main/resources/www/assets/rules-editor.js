@@ -308,6 +308,21 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             };
             const defineProcedure = 'define-procedure';
             const callProcedure = 'call-procedure';
+            const callResult = 'procedure-result';
+            const procedureParameter = 'procedure-parameter';
+            const procedureReturn = 'return-procedure';
+            const functionTypes = {
+                text:['Text','StemcraftText'], number:['Number','StemcraftNumber'], boolean:['Boolean','Boolean'],
+                list:['List','StemcraftList'], player:['Player','StemcraftPlayer','StemcraftItemEventPlayer'],
+                mob:['Mob','StemcraftEntity'], entity:['Entity','StemcraftEntity','StemcraftPlayer','StemcraftItemEventPlayer'],
+                block:['Block','StemcraftBlock'], item:['Item stack','StemcraftItem'], location:['Location','StemcraftPosition'],
+                world:['World','StemcraftWorld'], material:['Material','StemcraftLiteral','StemcraftText'],
+                category:['Block category','StemcraftCategory']
+            };
+            const typedChecks = type => functionTypes[type]?.slice(1) || ['StemcraftNumber'];
+            const outputsFor = type => type === 'player' ? ['StemcraftPlayer','StemcraftEntity'] : typedChecks(type);
+            const partId = () => Array.from(self.crypto.getRandomValues(new Uint32Array(2)),n=>n.toString(16)).join('-');
+
             const definitions = () => workspace.getTopBlocks(false)
                 .filter(block => block.type === name(defineProcedure));
             const procedureName = (raw, except=null) => {
@@ -323,26 +338,109 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 const dialog = document.createElement('dialog');
                 dialog.className = 'editor-dialog stem-procedure-dialog';
                 dialog.setAttribute('aria-labelledby',prefix+'procedure-title');
+                const parts = (definition?.stemParts || []).map(part=>({...part}));
                 dialog.innerHTML = `<div class="stem-procedure-dialog-body">
-                    <header class="dialog-head"><h2 id="${prefix}procedure-title">${definition ? 'Rename My Block' : 'Make a Block'}</h2></header>
+                    <header class="dialog-head"><h2 id="${prefix}procedure-title">${definition ? 'Edit My Block' : 'Make a Block'}</h2></header>
                     <div class="stem-procedure-preview"><span></span></div>
                     <label class="stem-procedure-name">Block name<input type="text" maxlength="32" autocomplete="off" required></label>
+                    <div class="stem-procedure-tools">
+                        <label>Add an input <select data-type>
+                            ${Object.entries(functionTypes).map(([id,[label]])=>'<option value="'+id+'">'+label+'</option>').join('')}
+                        </select></label>
+                        <button type="button" data-input>Add input</button>
+                        <button type="button" data-label>Add label</button>
+                    </div>
+                    <ol class="stem-procedure-parts" aria-label="Block signature"></ol>
+                    <label class="stem-procedure-result">Return value type <select data-result>
+                        ${Object.entries(functionTypes).map(([id,[label]])=>'<option value="'+id+'">'+label+'</option>').join('')}
+                    </select><small>Used when this block contains a Return.</small></label>
                     <p class="stem-procedure-error" role="alert" hidden></p>
                     <div class="dialog-actions">
                         <button type="button" data-cancel>Cancel</button>
-                        <button type="button" class="primary" data-accept>${definition ? 'Rename' : 'Make a Block'}</button>
+                        <button type="button" class="primary" data-accept>${definition ? 'Save' : 'Make a Block'}</button>
                     </div>
                 </div>`;
                 const nameInput = dialog.querySelector('input');
                 const error = dialog.querySelector('[role=alert]');
+                const preview = dialog.querySelector('.stem-procedure-preview');
+                const partsList = dialog.querySelector('.stem-procedure-parts');
+                const returnType = dialog.querySelector('[data-result]');
+                returnType.value = definition?.stemReturnType || 'number';
                 const updatePreview = () => {
-                    dialog.querySelector('.stem-procedure-preview span').textContent = nameInput.value.trim() || 'block name';
+                    const signature = document.createElement('span');
+                    signature.className = 'stem-signature-block';
+                    signature.textContent = nameInput.value.trim() || 'block name';
+                    preview.replaceChildren(signature);
+                    for (const part of parts) {
+                        const piece = document.createElement('span');
+                        piece.className = part.kind === 'input' ? 'stem-signature-input' : 'stem-signature-label';
+                        piece.textContent = part.kind === 'input' ? (part.name || functionTypes[part.type][0])
+                            : (part.text || 'label');
+                        signature.append(piece);
+                    }
                     error.hidden = true;
                     nameInput.removeAttribute('aria-invalid');
                 };
+                const drawParts = (focus=-1) => {
+                    partsList.replaceChildren();
+                    parts.forEach((part,index)=>{
+                        const row = document.createElement('li');
+                        const field = document.createElement('input');
+                        field.type='text'; field.maxLength=part.kind === 'input' ? 24 : 32;
+                        field.value=part.kind === 'input' ? part.name : part.text;
+                        const typeName=part.kind === 'input' ? functionTypes[part.type][0] : 'Label';
+                        field.setAttribute('aria-label', typeName+' '+(index+1));
+                        field.addEventListener('input',()=>{
+                            part[part.kind === 'input' ? 'name' : 'text']=field.value;
+                            updatePreview();
+                        });
+                        const caption = document.createElement('span');
+                        caption.textContent=typeName;
+                        row.append(caption,field);
+                        for (const [icon,title,move] of [['↑','Move earlier',-1],['↓','Move later',1],['×','Remove',0]]) {
+                            const button=document.createElement('button');
+                            button.type='button'; button.textContent=icon;
+                            button.setAttribute('aria-label',title+' '+typeName.toLowerCase());
+                            if (move) button.disabled = index+move < 0 || index+move >= parts.length;
+                            button.onclick=()=>{
+                                const [changed]=parts.splice(index,1);
+                                if (move) parts.splice(index+move,0,changed);
+                                drawParts(move ? index+move : Math.min(index,parts.length-1));
+                            };
+                            row.append(button);
+                        }
+                        partsList.append(row);
+                        if (focus===index) { field.focus(); field.select(); }
+                    });
+                    updatePreview();
+                };
+                const addPart = part => {
+                    if (parts.length >= 12) { error.textContent='Use up to 12 inputs and labels.'; error.hidden=false; return; }
+                    parts.push(part); drawParts(parts.length-1);
+                };
+                dialog.querySelector('[data-input]').onclick=()=>{
+                    const type=dialog.querySelector('[data-type]').value;
+                    const n=parts.filter(part=>part.kind==='input').length;
+                    if (n>=8) { error.textContent='Use up to 8 inputs.'; error.hidden=false; return; }
+                    addPart({kind:'input',id:partId(),name:'input'+(n+1),type});
+                };
+                dialog.querySelector('[data-label]').onclick=()=>addPart({kind:'label',text:'label'});
                 const accept = () => {
                     try {
-                        onAccept(procedureName(nameInput.value,definition));
+                        const names=new Set();
+                        const checked=parts.map(part=>{
+                            if (part.kind==='label') {
+                                const text=part.text.trim();
+                                if (!text) throw new Error('Enter text for each label, or remove it.');
+                                return {kind:'label',text};
+                            }
+                            const title=part.name.trim();
+                            if (!/^[a-zA-Z][a-zA-Z0-9_]{0,23}$/.test(title) || names.has(title.toLowerCase()))
+                                throw new Error('Give each input a unique name using letters, numbers or underscores.');
+                            names.add(title.toLowerCase());
+                            return {...part,name:title};
+                        });
+                        onAccept(procedureName(nameInput.value,definition),checked,returnType.value);
                         dialog.close();
                     } catch (e) {
                         error.textContent = e.message;
@@ -352,7 +450,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     }
                 };
                 nameInput.value = definition?.getFieldValue('TITLE') || '';
-                updatePreview();
+                drawParts();
                 nameInput.addEventListener('input',updatePreview);
                 nameInput.addEventListener('keydown',event => {
                     if (event.key !== 'Enter' || event.isComposing) return;
@@ -371,31 +469,115 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 nameInput.focus();
                 nameInput.select();
             };
+            const hasReturn = definition => definition.getDescendants(false).some(block=>block.type===name(procedureReturn));
+            const definitionFor = key => definitions().find(block=>block.stemProcedure===key);
+            const enclosingDefinition = block => {
+                let parent=block?.getSurroundParent();
+                while (parent && parent.type!==name(defineProcedure)) parent=parent.getSurroundParent();
+                return parent;
+            };
+            const signatureState = definition => ({procedure:definition.stemProcedure,parts:definition.stemParts || [],
+                returnType:definition.stemReturnType || 'number'});
+            const parameterState = (definition,part) => ({procedure:definition.stemProcedure,
+                parameter:part.id,valueType:part.type});
             const procedurePalette = () => [
                 {kind:'button',text:'Make a Block',callbackkey:'stem-procedure-make'},
-                ...definitions().map(block => ({kind:'block',type:name(callProcedure),fields:{TITLE:block.getFieldValue('TITLE')},
-                    extraState:{procedure:block.stemProcedure}}))
+                {kind:'block',type:name(procedureReturn),inputs:{VALUE:{shadow:functionShadow('number')}}},
+                ...definitions().flatMap(definition=>{
+                    const fields={TITLE:definition.getFieldValue('TITLE')};
+                    const extraState=signatureState(definition);
+                    const blocks=[{kind:'block',type:name(callProcedure),fields,extraState}];
+                    if (hasReturn(definition)) blocks.push({kind:'block',type:name(callResult),fields,extraState});
+                    for (const part of extraState.parts.filter(part=>part.kind==='input'))
+                        blocks.push({kind:'block',type:name(procedureParameter),fields:{TITLE:part.name},
+                            extraState:parameterState(definition,part)});
+                    return blocks;
+                })
             ];
+            const functionShadow = type => {
+                switch (type) {
+                    case 'number': return {type:name('number'),fields:{NUMBER:0}};
+                    case 'text': return {type:name('text'),fields:{TEXT:''}};
+                    case 'boolean': return {type:name('boolean-value'),fields:{FLAG:'false'}};
+                    case 'material': return {type:name('literal'),fields:{TEXT:'stone'}};
+                    case 'category': return {type:name('category-value'),fields:{TEXT:'#ore'}};
+                    default: return null;
+                }
+            };
+            const applySignature = (block,parts,valueType) => {
+                const key=JSON.stringify([parts,valueType]);
+                if (block.stemSignatureKey===key) return;
+                block.stemSignatureKey=key;
+                block.stemParts=parts; block.stemReturnType=valueType;
+                const isDefinition=block.type===name(defineProcedure);
+                const connections=new Map(), shadows=new Map();
+                for (const input of block.inputList.slice()) {
+                    if (!input.name.startsWith('SIG_')) continue;
+                    const child=input.connection?.targetBlock();
+                    if (child?.isShadow()) shadows.set(input.name,{state:B.serialization.blocks.save(child),
+                        checks:child.outputConnection.getCheck() || []});
+                    if (child && !child.isShadow()) {
+                        input.connection.disconnect();
+                        connections.set(input.name,child.outputConnection);
+                    }
+                    block.removeInput(input.name);
+                }
+                parts.forEach((part,index)=>{
+                    if (part.kind==='label' || isDefinition) {
+                        const value=part.kind==='label' ? part.text : new EventChip(null,part.name,{
+                            pick:(x,y)=>eventSocket(null,x,y,outputsFor(part.type),candidate=>enclosingDefinition(candidate)===block),
+                            place:(x,y,target)=>copyProcedureParameter(block,part,x,y,target)
+                        });
+                        block.appendDummyInput('SIG_'+index).appendField(value);
+                    } else {
+                        const input=block.appendValueInput('SIG_'+part.id).setCheck(typedChecks(part.type)).appendField(part.name);
+                        const previous=connections.get(input.name);
+                        if (previous && input.connection.getConnectionChecker().doTypeChecks(input.connection,previous))
+                            input.connection.connect(previous);
+                        else {
+                            const shadow=shadows.get(input.name);
+                            const state=shadow && typedChecks(part.type).some(check=>shadow.checks.includes(check))
+                                ? shadow.state : functionShadow(part.type);
+                            if (state) input.connection.setShadowState(state);
+                        }
+                    }
+                });
+                if (isDefinition) block.moveInputBefore('DO',null);
+                if (block.type===name(callResult)) block.outputConnection.setCheck(outputsFor(valueType));
+                block.setInputsInline(true);
+            };
             let previousProcedurePalette = '';
             const refreshProcedures = () => {
                 const category = workspace.getToolbox()?.getToolboxItems().find(item => item.getName() === 'My Blocks');
                 if (!category) return;
-                const titles = new Map(definitions().map(block => [block.stemProcedure, block.getFieldValue('TITLE')]));
-                const fingerprint = JSON.stringify([...titles]);
+                const defs = new Map(definitions().map(block => [block.stemProcedure,block]));
+                const fingerprint = JSON.stringify([...defs.values()].map(definition=>[
+                    definition.getFieldValue('TITLE'), signatureState(definition), hasReturn(definition)]));
                 if (fingerprint === previousProcedurePalette) return;
                 previousProcedurePalette = fingerprint;
                 for (const block of workspace.getAllBlocks(false)) {
-                    if (block.type !== name(callProcedure)) continue;
-                    const title = titles.get(block.stemProcedure) || 'Missing My Block';
-                    if (block.getFieldValue('TITLE') !== title) block.setFieldValue(title, 'TITLE');
+                    if ([name(callProcedure),name(callResult)].includes(block.type)) {
+                        const definition = defs.get(block.stemProcedure);
+                        const title = definition?.getFieldValue('TITLE') || 'Missing My Block';
+                        if (block.getFieldValue('TITLE') !== title) block.setFieldValue(title,'TITLE');
+                        if (definition) applySignature(block,definition.stemParts || [],definition.stemReturnType || 'number');
+                    } else if (block.type===name(procedureParameter)) {
+                        const part=defs.get(block.stemProcedure)?.stemParts?.find(p=>p.id===block.stemParameter);
+                        const title=part?.name || 'Missing input';
+                        if (block.getFieldValue('TITLE')!==title) block.setFieldValue(title,'TITLE');
+                        if (part) { block.stemValueType=part.type; block.outputConnection.setCheck(outputsFor(part.type)); }
+                    } else if (block.type===name(procedureReturn)) {
+                        const owner=enclosingDefinition(block);
+                        if (owner) block.getInput('VALUE').connection.setCheck(typedChecks(owner.stemReturnType || 'number'));
+                    }
                 }
                 workspace.getToolbox().refreshCategoryContents(category,procedurePalette(),false);
             };
             if (proceduresEnabled) {
-                for (const type of [defineProcedure,callProcedure]) make(type,function() {
+                for (const type of [defineProcedure,callProcedure,callResult]) make(type,function() {
                     const isDefinition = type === defineProcedure;
                     this.setStyle(styleName('procedure'));
-                    const header = this.appendDummyInput();
+                    const header = this.appendDummyInput('HEADER');
                     if (isDefinition) {
                         this.hat = 'cap';
                         header.appendField('define');
@@ -405,16 +587,48 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         this.appendStatementInput('DO').setCheck('StemcraftStatement');
                         this.setTooltip('Put the steps for this reusable block here. They run only when you call it.');
                         if (!readOnly) this.customContextMenu = options => {
-                            options.push({text:'Rename My Block…',enabled:true,
-                                callback:() => nameProcedureDialog(this,title => this.setFieldValue(title,'TITLE'))});
+                            options.push({text:'Edit My Block…',enabled:true,
+                                callback:() => nameProcedureDialog(this,(title,parts,valueType) => {
+                                    this.setFieldValue(title,'TITLE');
+                                    applySignature(this,parts,valueType);
+                                    refreshProcedures(); sync();
+                                    input.dispatchEvent(new Event('stemcraft:script-edit',{bubbles:true}));
+                                })});
                         };
+                    } else if (type===callResult) {
+                        this.setOutput(true,'StemcraftNumber');
+                        this.setTooltip('Runs this My Block and plugs its returned value into another block.');
                     } else {
                         this.setPreviousStatement(true,'StemcraftStatement');
                         this.setNextStatement(true,'StemcraftStatement');
                         this.setTooltip('Runs the steps from this My Block’s definition.');
                     }
-                    this.saveExtraState = () => ({procedure:this.stemProcedure});
-                    this.loadExtraState = state => { this.stemProcedure = state.procedure; };
+                    this.saveExtraState = () => signatureState(this);
+                    this.loadExtraState = state => {
+                        this.stemProcedure = state.procedure;
+                        applySignature(this,state.parts || [],state.returnType || 'number');
+                    };
+                });
+                make(procedureParameter,function() {
+                    this.appendDummyInput().appendField(new B.FieldLabelSerializable('input'),'TITLE');
+                    this.setOutput(true,'StemcraftNumber'); this.setStyle(styleName('procedure'));
+                    this.setTooltip('Reads the matching input from this call, only inside its definition.');
+                    this.saveExtraState=()=>({procedure:this.stemProcedure,parameter:this.stemParameter,valueType:this.stemValueType});
+                    this.loadExtraState=state=>{
+                        this.stemProcedure=state.procedure; this.stemParameter=state.parameter; this.stemValueType=state.valueType;
+                        this.outputConnection.setCheck(outputsFor(state.valueType));
+                    };
+                });
+                make(procedureReturn,function() {
+                    this.appendValueInput('VALUE').appendField('return').setCheck('StemcraftNumber');
+                    this.setPreviousStatement(true,'StemcraftStatement');
+                    this.setStyle(styleName('procedure'));
+                    this.setTooltip('Stop this call and pass a value back. The value-shaped call appears in My Blocks.');
+                    this.saveExtraState=()=>({valueType:enclosingDefinition(this)?.stemReturnType || this.stemValueType || 'number'});
+                    this.loadExtraState=state=>{
+                        this.stemValueType=state.valueType;
+                        this.getInput('VALUE').connection.setCheck(typedChecks(state.valueType));
+                    };
                 });
             }
             const registerVariableButton = () => workspace.registerButtonCallback('stem-variable-make', () => variableAction(() => {
@@ -450,11 +664,11 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 input.connection.setShadowState({type:name(eventBlockId('player'))});
                 return input;
             };
-            const eventSocket = (key,x,y) => workspace.getAllBlocks(false).reduce((best,block) => {
-                if (!block.getSvgRoot()) return best;
+            const eventSocket = (key,x,y,outputs=eventOutputs(key),accept=()=>true) => workspace.getAllBlocks(false).reduce((best,block) => {
+                if (!block.getSvgRoot() || !accept(block)) return best;
                 for (const input of block.inputList) {
                     const connection=input.connection;
-                    if (!connection?.getCheck()?.some(type => eventOutputs(key).includes(type)) ||
+                    if (!connection?.getCheck()?.some(type => outputs.includes(type)) ||
                         (connection.isConnected() && !connection.targetBlock()?.isShadow())) continue;
                     const point=workspacePoint(block,connection);
                     const distance=Math.hypot(x-point.x,y-point.y);
@@ -471,12 +685,23 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     block.select();
                 } finally { B.Events.setGroup(false); }
             };
+            const copyProcedureParameter = (definition,part,x,y,target) => {
+                const pos = new DOMPoint(x,y).matrixTransform(workspace.getCanvas().getScreenCTM().inverse());
+                groupVariableChange(() => {
+                    const block = B.serialization.blocks.append({type:name(procedureParameter),x:pos.x,y:pos.y,
+                        fields:{TITLE:part.name},extraState:parameterState(definition,part)},workspace);
+                    if (target && (!target.connection.isConnected() || target.connection.targetBlock()?.isShadow()))
+                        target.connection.connect(block.outputConnection);
+                    block.select();
+                });
+            };
             // Hat labels and built-in input chips are both reusable sources.
             // A placed (non-shadow) chip still uses Blockly's normal move interaction.
-            const bindChipCopy = (field,key,label,{active=()=>true,copyOnClick=true,originalSocket=()=>null,result=()=>null}={}) => {
+            const bindChipCopy = (field,key,label,{active=()=>true,copyOnClick=true,originalSocket=()=>null,result=()=>null,
+                pick=(x,y)=>eventSocket(key,x,y),place=(x,y,target)=>copyEventValue(key,x,y,target,result())}={}) => {
                 const cloneNear = () => {
                     const r = field.getBoundingClientRect();
-                    copyEventValue(key,r.left,r.bottom+32,null,result());
+                    place(r.left,r.bottom+32,null);
                 };
                 field.addEventListener('keydown',event => {
                     if (!active() || (event.key !== 'Enter' && event.key !== ' ')) return;
@@ -524,7 +749,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         moved ||= Math.hypot(e.clientX-x,e.clientY-y)>5;
                         ghost.style.left=e.clientX+'px';
                         ghost.style.top=e.clientY+'px';
-                        setTarget(moved && host.isConnected ? eventSocket(key,e.clientX,e.clientY) : null);
+                        setTarget(moved && host.isConnected ? pick(e.clientX,e.clientY) : null);
                     };
                     const done = e => {
                         if (e.pointerId !== id) return;
@@ -539,7 +764,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         if (!moved) { if (copyOnClick) cloneNear(); return; }
                         if (dest?.connection && dest.connection === originalSocket()) return;
                         if (e.clientX>=rect.left && e.clientX<rect.right && e.clientY>=rect.top && e.clientY<rect.bottom)
-                            copyEventValue(key,e.clientX,e.clientY,dest,result());
+                            place(e.clientX,e.clientY,dest);
                     };
                     move(event);
                     document.addEventListener('pointermove',move,true);
@@ -548,7 +773,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 },true);
             };
             class EventChip extends B.FieldLabel {
-                constructor(key,label) { super('⠿ '+label,'stem-event-chip-text'); this.key=key; this.label=label; }
+                constructor(key,label,hooks) { super('⠿ '+label,'stem-event-chip-text'); this.key=key; this.label=label; this.hooks=hooks; }
                 positionBorderRect_() {
                     super.positionBorderRect_();
                     const rect = this.getBorderRect();
@@ -570,8 +795,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     field.classList.add('stem-event-chip');
                     field.setAttribute('role','button');
                     field.setAttribute('tabindex','0');
-                    field.setAttribute('aria-label','Copy event '+this.label);
-                    bindChipCopy(field, this.key, this.label,{result:()=>this.key==='spawned-mob' ? this.getSourceBlock()?.stemSpawnResult : null});
+                    field.setAttribute('aria-label',(this.hooks ? 'Copy input ' : 'Copy event ')+this.label);
+                    bindChipCopy(field, this.key, this.label,this.hooks || {result:()=>this.key==='spawned-mob' ? this.getSourceBlock()?.stemSpawnResult : null});
                 }
             }
             registered.forEach(spec => make(spec.id,function() {
@@ -1185,11 +1410,37 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 sync();
             };
 
+            const isProcedureValue = value => proceduresEnabled && value && typeof value==='object'
+                && [callProcedure,procedureParameter].includes(value.kind);
+            const authoredProcedures = new Map((lifetime.procedures || []).map(procedure=>[procedure.id,procedure]));
+            const fromProcedureCall = (value,returns) => {
+                const definition=authoredProcedures.get(value.procedure);
+                const fields={TITLE:definition?.name || 'Missing My Block'};
+                const parts=definition?.parts || [];
+                const returnType=definition?.returnType || 'number';
+                const inputs={};
+                for (const part of parts) {
+                    if (part.kind==='input' && Object.hasOwn(value.arguments || {},part.id))
+                        inputs['SIG_'+part.id]=fromMessage(value.arguments[part.id]);
+                }
+                return {type:name(returns ? callResult : callProcedure),fields,inputs,extraState:{procedure:value.procedure,parts,returnType}};
+            };
+            const fromProcedureValue = value => {
+                if (value.kind===callProcedure) return {block:fromProcedureCall(value,true)};
+                for (const definition of authoredProcedures.values()) {
+                    const part=definition.parts?.find(part=>part.kind==='input' && part.id===value.id);
+                    if (part) return {block:{type:name(procedureParameter),fields:{TITLE:part.name},
+                        extraState:{procedure:definition.id,parameter:part.id,valueType:part.type}}};
+                }
+                throw new Error('A saved parameter does not belong to a My Block.');
+            };
             const fromPosition = value => {
+                if (isProcedureValue(value)) return fromProcedureValue(value).block;
                 if (value.kind==='location-variable') return variableConnection('get-variable',value.name).block;
                 if (value.kind==='npc-location') return {type:name('location-of'),inputs:{OBJECT:{block:{type:name(eventBlockId('npc'))}}}};
                 if (value.kind==='location-of') {
                     const object=value.object;
+                    if (isProcedureValue(object)) return {type:name('location-of'),inputs:{OBJECT:fromProcedureValue(object)}};
                     if (object.startsWith('variable:') || object.startsWith('spawn:')) return {type:name('location-of'),inputs:{OBJECT:fromMob(object)}};
                     const source = object==='player' ? 'current-player' : object==='owner' ? eventBlockId('player')
                         : object==='entry-mob' ? 'entry-mob' : ['entry-block','entry-item'].includes(object) ? 'reporter-'+object : eventBlockId(object);
@@ -1203,9 +1454,10 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 return {type:name('location-of'),inputs:{OBJECT:fromPlayer(value.kind==='owner')}};
             };
             // Old saves had implicit player sources. Show that source as a wired block.
-            const fromPlayer = owner => owner ? {block:{type:name(eventBlockId('player'))}}
+            const fromPlayer = owner => isProcedureValue(owner) ? fromProcedureValue(owner)
+                : (owner===true || owner==='owner') ? {block:{type:name(eventBlockId('player'))}}
                 : {block:{type:name('current-player')}};
-            const fromWorld = (owner,named,entry=false) => entry ? {block:{type:name('world-entry')}} : named
+            const fromWorld = (owner,named,entry=false) => isProcedureValue(named) ? fromProcedureValue(named) : entry ? {block:{type:name('world-entry')}} : named
                 ? {block:{type:name('world-named'),fields:{NAME:named}}}
                 : {block:{type:name('world-of-player'),inputs:{PLAYER:fromPlayer(owner)}}};
             const fromStringOperation = (id,value) => ({block:{
@@ -1216,27 +1468,28 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             if (variablesEnabled && !readOnly) registerVariableButton();
             if (proceduresEnabled && !readOnly) workspace.registerButtonCallback('stem-procedure-make', () => variableAction(() => {
                 if (definitions().length >= 6) throw new Error('Create at most 6 My Blocks.');
-                nameProcedureDialog(null,title => {
+                nameProcedureDialog(null,(title,parts,returnType) => {
                     const procedure = self.crypto.randomUUID?.()
                         || Array.from(self.crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-');
                     const metrics = workspace.getMetrics();
                     const block = B.serialization.blocks.append({type:name(defineProcedure),
                         x:(metrics.viewLeft+Math.min(260,metrics.viewWidth/2))/workspace.scale,
                         y:(metrics.viewTop+60)/workspace.scale,
-                        fields:{TITLE:title},extraState:{procedure}},workspace);
+                        fields:{TITLE:title},extraState:{procedure,parts,returnType}},workspace);
                     block.select();
                     refreshProcedures();
                 });
             }));
 
             const fromNumber = value => {
+                if (isProcedureValue(value)) return fromProcedureValue(value);
                 if (typeof value==='number') return numberShadow(value);
                 if (value.reporter==='variable') return variableConnection('get-variable',value.name);
                 if (Object.hasOwn(textOps,value.reporter)) return fromStringOperation(value.reporter,value);
                 if (value.reporter==='entry-count') return {block:{type:name('reporter-entry-count'),
                     inputs:{OBJECT:fromItemObject(value.object || 'entry-item')}}};
-                if (value.reporter==='item-count') return {block:{type:name('item-count'),fields:{ITEM:value.material},inputs:{PLAYER:fromPlayer(value.player==='owner')}}};
-                if (value.reporter==='world-time') return {block:{type:name('world-time'),inputs:{WORLD:fromWorld(value.player==='owner',value.world,value['world-entry'])}}};
+                if (value.reporter==='item-count') return {block:{type:name('item-count'),fields:{ITEM:value.material},inputs:{PLAYER:fromPlayer(value.player)}}};
+                if (value.reporter==='world-time') return {block:{type:name('world-time'),inputs:{WORLD:fromWorld(value.player,value.world,value['world-entry'])}}};
                 if (value.reporter==='sqrt') return {block:{type:name('sqrt'),inputs:{NUMBER:fromNumber(value.value)}}};
                 if (value.reporter==='round') return {block:{type:name('round-'+value.mode),inputs:{NUMBER:fromNumber(value.value)}}};
                 if (value.reporter==='arithmetic') return {block:{type:name('arithmetic-'+value.operator),
@@ -1246,10 +1499,11 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (value.reporter==='coordinate') return {block:{type:name('coordinate-'+value.axis),
                     inputs:{POSITION:{block:fromPosition(value.position)}}}};
                 if (['player-health','player-max-health'].includes(value.reporter))
-                    return {block:{type:name('reporter-'+value.reporter),inputs:{PLAYER:fromPlayer(value.player==='owner')}}};
+                    return {block:{type:name('reporter-'+value.reporter),inputs:{PLAYER:fromPlayer(value.player)}}};
                 return {block:{type:name(['damage','applied-damage'].includes(value.reporter) ? eventBlockId(value.reporter) : 'reporter-'+value.reporter)}};
             };
             const fromItemObject = source => {
+                if (isProcedureValue(source)) return fromProcedureValue(source);
                 const hit = /^held-(main|off)(-owner)?$/.exec(source);
                 if (hit) return {block:{type:name('held-item-'+hit[1]),inputs:{PLAYER:fromPlayer(Boolean(hit[2]))}}};
                 if (['tool','block'].includes(source)) return {block:{type:name(eventBlockId(source))}};
@@ -1257,6 +1511,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 return {block:{type:name('reporter-'+source)}};
             };
             const fromText = value => {
+                if (isProcedureValue(value)) return fromProcedureValue(value);
                 if (typeof value==='string') return shadowLiteral(value,'text');
                 if (value.kind==='npc' && value.property==='name') return {block:{type:name('npc-name'),
                     inputs:{NPC:{block:{type:name(eventBlockId('npc'))}}}}};
@@ -1277,23 +1532,31 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     return value.kind==='biome' ? {block:{type:name('biome-at-player'),inputs:{PLAYER:fromPlayer(owner)}}}
                         : {block:{type:name('world-'+value.kind),inputs:{WORLD:fromWorld(owner)}}};
                 }
+                if (value.property?.startsWith('world-of-player:')) {
+                    const key=value.property.split(':')[1];
+                    return key==='biome' ? {block:{type:name('biome-at-player'),inputs:{PLAYER:fromPlayer(value.kind)}}}
+                        : {block:{type:name('world-'+key),inputs:{WORLD:fromWorld(value.kind)}}};
+                }
+                if (isProcedureValue(value.kind)) return {block:{type:name('object-'+value.property),
+                    inputs:{OBJECT:fromProcedureValue(value.kind)}}};
                 return {block:{type:name('object-'+value.property),
                     inputs:{OBJECT:{block:{type:name(value.kind==='player' ? 'current-player' : eventBlockId(value.kind))}}}}};
             };
             const fromExpr = expr => {
+                if (isProcedureValue(expr)) return fromProcedureValue(expr).block;
                 if (expr?.op === 'variable-truth') return variableConnection('get-variable',expr.name).block;
                 if (expr?.op === 'boolean') return {type:name('boolean-value'),fields:{FLAG:String(expr.value)}};
                 if (expr?.op === 'mob-exists') return {type:name('mob-exists'),inputs:{MOB_subject:fromMob(expr.subject)}};
                 if (expr?.op === 'has-respawn-point') return {type:name(expr.op)};
                 if (expr?.op === 'is-player-online') return {type:name(expr.op),inputs:{NAME:fromText(expr.name)}};
-                if (expr?.op === 'has-item') return {type:name(expr.op),fields:{ITEM:expr.material},inputs:{PLAYER:fromPlayer(expr.player==='owner')}};
+                if (expr?.op === 'has-item') return {type:name(expr.op),fields:{ITEM:expr.material},inputs:{PLAYER:fromPlayer(expr.player)}};
                 if (expr?.op === 'text-equals') return {type:name(expr.op+'-'+(expr.relation || 'eq')),
                     inputs:{LEFT:fromText(expr.left),RIGHT:fromText(expr.right)}};
                 if (expr?.op === 'position-compare') return {type:name(expr.op+'-'+expr.relation),
                     inputs:{LEFT:{block:fromPosition(expr.left)},RIGHT:{block:fromPosition(expr.right)}}};
                 if (expr?.op === 'not') return {type:name(expr.op),inputs:{LEFT:{block:fromExpr(expr.left)}}};
                 if (expr?.op === 'entity-kind') return {type:name('entity-kind-'+expr.value),
-                    inputs:{ENTITY:{block:{type:name(eventBlockId(expr.entity.kind))}}}};
+                    inputs:{ENTITY:isProcedureValue(expr.entity) ? fromProcedureValue(expr.entity) : {block:{type:name(eventBlockId(expr.entity.kind))}}}};
                 if (expr?.op === 'number-compare') return {type:name(expr.op+'-'+expr.relation),inputs:{
                     LEFT:fromNumber(expr.left),RIGHT:fromNumber(expr.right)
                 }};
@@ -1305,10 +1568,12 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     SOURCE:{block:{type:name(['block','tool','event-block','event-tool'].includes(expr.source)
                         ? eventBlockId(expr.source.replace(/^event-/,'')) : 'reporter-'+expr.source),
                         ...(expr.source==='entry-material' ? {inputs:{OBJECT:fromItemObject('legacy-entry')}} : {})}},
-                    VALUE:shadowLiteral(expr.value,expr.op === 'category' ? 'category-value' : 'literal')
+                    VALUE:isProcedureValue(expr.value) ? fromProcedureValue(expr.value)
+                        : shadowLiteral(expr.value,expr.op === 'category' ? 'category-value' : 'literal')
                 }};
             };
             const fromPlayerList = value => {
+                if (isProcedureValue(value)) return fromProcedureValue(value).block;
                 if (value?.kind === 'variable') return variableConnection('get-variable',value.name).block;
                 if (['online-players','world-list','empty-list'].includes(value?.kind)) return {type:name(value.kind)};
                 if (value?.kind === 'mobs-in-range') return {type:name('mobs-in-range'),fields:{RADIUS:value.radius},
@@ -1320,6 +1585,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     inputs:{POSITION:{block:centre}}};
             };
             const fromMessage = value => {
+                if (isProcedureValue(value)) return fromProcedureValue(value);
                 if (typeof value === 'string') return shadowLiteral(value,'text');
                 const body = value.value;
                 switch (value.kind) {
@@ -1329,23 +1595,34 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     case 'number': return fromNumber(body);
                     case 'position': return {block:fromPosition(body)};
                     case 'mob-reference': return fromMob(body);
+                    case 'item-reference': return fromItemObject(body);
+                    case 'world': return fromWorld(body.player,body.world,body['world-entry']);
+                    case 'material': return typeof body==='string' ? shadowLiteral(body) : fromText(body);
+                    case 'category': return shadowLiteral(body,'category-value');
+
                     case 'condition': return {block:fromExpr(body)};
                     case 'list-value': return {block:fromPlayerList(body)};
                     case 'object': return {block:{type:name(body.kind==='player' ? 'current-player' : eventBlockId(body.kind === 'owner' ? 'player' : body.kind))}};
                     case 'entry-material': return {block:{type:name('reporter-entry-material'),inputs:{OBJECT:fromItemObject('legacy-entry')}}};
-                    case 'category': return shadowLiteral(body,'category-value');
                     case 'literal': return shadowLiteral(body,'literal');
                     default: throw new Error('This message contains an unsupported value.');
                 }
             };
-            const fromList = (nodes,index=0) => {
+            const mobBlock = ref => ref==='entry-mob' ? 'entry-mob' : ref==='player' ? 'current-player'
+                : eventBlockId(ref==='owner' ? 'player' : ref);
+            const fromMob = ref => isProcedureValue(ref) ? fromProcedureValue(ref) : ref.startsWith('variable:') ? variableConnection('get-variable',ref.slice(9))
+                : ref.startsWith('spawn:') ? {block:{type:name(eventBlockId('spawned-mob')),extraState:{result:ref.slice(6)}}}
+                : {block:{type:name(mobBlock(ref))}};
+            const fromList = (nodes,index=0,definition=null) => {
                 const node = nodes[index];
                 if (!node) return null;
                 if (proceduresEnabled && node.type === callProcedure) {
-                    const title = lifetime.procedures?.find(procedure => procedure.id === node.procedure)?.name;
-                    const next = fromList(nodes,index+1);
-                    return {type:name(callProcedure),fields:{TITLE:title || 'Missing My Block'},
-                        extraState:{procedure:node.procedure},...(next ? {next:{block:next}} : {})};
+                    const next = fromList(nodes,index+1,definition);
+                    return {...fromProcedureCall(node,false),...(next ? {next:{block:next}} : {})};
+                }
+                if (proceduresEnabled && node.type === procedureReturn) {
+                    return {type:name(procedureReturn),extraState:{valueType:definition?.returnType || 'number'},
+                        inputs:{VALUE:fromMessage(node.value)}};
                 }
                 const spec = byId.get(node.type);
                 if (!spec) throw new Error('An existing rule uses an unsupported block: ' + node.type + '.');
@@ -1357,7 +1634,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         if (node[f.id]==='npc' || legacyAction) out.inputs['ACTION_'+f.id] = {block:{type:name(eventBlockId('npc'))}};
                     }
                     else if (f.kind === 'action-player') {
-                        if (node[f.id] || legacyAction) out.inputs['ACTION_'+f.id] = fromPlayer(node[f.id]!=='player');
+                        if (node[f.id] || legacyAction) out.inputs['ACTION_'+f.id] = fromPlayer(node[f.id] || 'owner');
                     }
                     else if (f.kind === 'action-message') {
                         if (node[f.id] != null) out.inputs['ACTION_'+f.id] = fromText(node[f.id]);
@@ -1367,54 +1644,71 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     else if (f.kind === 'expression') out.inputs.TEST = {block:fromExpr(node[f.id])};
                     else if (f.kind === 'recipients') out.inputs.RECIPIENTS = ['player','owner'].includes(node[f.id]?.kind)
                         ? fromPlayer(node[f.id].kind==='owner') : {block:fromPlayerList(node[f.id])};
-                    else if (f.kind === 'heal-target') out.inputs.PLAYER = fromPlayer(node[f.id]==='owner');
+                    else if (f.kind === 'heal-target') out.inputs.PLAYER = fromPlayer(node[f.id]);
                     else if (f.kind === 'player-list') out.inputs.LIST = {block:fromPlayerList(node[f.id])};
                     else if (f.kind === 'position') out.inputs.POSITION = {block:fromPosition(node[f.id])};
                     else if (f.kind === 'mutable-stack') out.inputs.STACK = fromItemObject(node[f.id] || 'entry-item');
                     else if (f.kind === 'mob-reference') out.inputs['MOB_'+f.id] = fromMob(node[f.id]);
-                    else if (f.kind === 'mob-equipment') out.inputs.MOB_equipment = node[f.id].startsWith('new:')
+                    else if (f.kind === 'mob-equipment') out.inputs.MOB_equipment = typeof node[f.id]==='string' && node[f.id].startsWith('new:')
                         ? shadowLiteral(node[f.id].slice(4)) : fromItemObject(node[f.id]);
-                    else if (f.kind === 'entity') out.inputs.ENTITY = {block:{type:name(eventBlockId(node[f.id].kind))}};
+                    else if (f.kind === 'entity') out.inputs.ENTITY = isProcedureValue(node[f.id]) ? fromProcedureValue(node[f.id]) : {block:{type:name(eventBlockId(node[f.id].kind))}};
                     else if (f.kind === 'number-value') out.inputs.NUMBER = fromNumber(node[f.id]);
                     else if (f.kind === 'say-value') out.inputs.MESSAGE = fromMessage(node[f.id]);
                     else if (f.kind === 'text-value') out.inputs.MESSAGE = shadowLiteral(node[f.id],'text');
                     else if (f.kind !== 'event-player') out.fields[f.id] = node[f.id] ?? f.initial;
                 }
-                if (node.children?.length) out.inputs.DO = {block:fromList(node.children)};
-                if (spec['else-socket'] && node.otherwise?.length) out.inputs.ELSE = {block:fromList(node.otherwise)};
+                if (node.children?.length) out.inputs.DO = {block:fromList(node.children,0,definition)};
+                if (spec['else-socket'] && node.otherwise?.length) out.inputs.ELSE = {block:fromList(node.otherwise,0,definition)};
                 if (node.type==='spawn-mob' && node.result) out.extraState={result:node.result};
                 if (node['legacy-cap'] != null) out.extraState = {legacyCap:node['legacy-cap']};
-                const next = hat(spec) ? null : fromList(nodes,index+1);
+                const next = hat(spec) ? null : fromList(nodes,index+1,definition);
                 if (next) out.next = {block:next};
                 return out;
             };
 
-            let y = 30;
-            B.Events.disable();
-            try {
-                for (const node of lifetime.children || []) {
-                    const data = fromList([node]);
-                    const top = B.serialization.blocks.append({...data,x:32,y},workspace);
-                    y += top.getHeightWidth().height + 44;
-                }
-                if (proceduresEnabled) for (const procedure of lifetime.procedures || []) {
-                    const body = fromList(procedure.children || []);
-                    const top = B.serialization.blocks.append({type:name(defineProcedure),x:32,y,
-                        fields:{TITLE:procedure.name}, extraState:{procedure:procedure.id},
-                        ...(body ? {inputs:{DO:{block:body}}} : {})},workspace);
-                    y += top.getHeightWidth().height + 44;
-                }
-                if (notesEnabled) for (const note of lifetime.notes || [])
-                    B.serialization.workspaceComments.append(readOnly ? {...note,movable:false,editable:false,deletable:false} : note,workspace);
-                if (proceduresEnabled && !readOnly) refreshProcedures();
-                workspace.clearUndo();
-            } finally {
-                B.Events.enable();
-            }
-
             const idOf = type => exactBlockIds.get(type) || '';
             const linked = (block,key) => block.getInputTargetBlock(key);
+            const readProcedureArgs = (block,definition) => {
+                const entries=(definition.stemParts || []).filter(part=>part.kind==='input').map(part=>{
+                    const child=linked(block,'SIG_'+part.id);
+                    if (!child) throw new Error('Connect a value for '+part.name+' on '+definition.getFieldValue('TITLE')+'.');
+                    return [part.id,toTypedOperand(child,part.type)];
+                });
+                return entries.length ? {arguments:Object.fromEntries(entries)} : {};
+            };
+            const procedureValue = (block,use) => {
+                if (!proceduresEnabled || !block) return null;
+                const kind=idOf(block.type);
+                let marker;
+                if (kind===procedureParameter) {
+                    if (enclosingDefinition(block)?.stemProcedure!==block.stemProcedure
+                        || !definitionFor(block.stemProcedure)?.stemParts?.some(part=>part.id===block.stemParameter))
+                        throw new Error('Use this input inside its own My Block definition.');
+                    marker={kind,id:block.stemParameter};
+                } else if (kind===callResult) {
+                    const definition=definitionFor(block.stemProcedure);
+                    if (!definition || !hasReturn(definition))
+                        throw new Error('This call needs a definition with a Return.');
+                    marker={kind:callProcedure,procedure:block.stemProcedure,...readProcedureArgs(block,definition)};
+                } else return null;
+                return use ? {...marker,use} : marker;
+            };
+            const toTypedOperand = (block,type) => {
+                if (!block) throw new Error('Connect a '+functionTypes[type][0].toLowerCase()+' value.');
+                const marker=procedureValue(block);
+                if (marker) return marker;
+                const value=({number:()=>['number',toNumber(block)],text:()=>['text',toText(block)],
+                    boolean:()=>['condition',toExpr(block)],location:()=>['position',toPosition(block)],
+                    list:()=>['list-value',toPlayerList(block)],player:()=>['object',{kind:toPlayer(block)}],
+                    mob:()=>['mob-reference',toMob(block)],entity:()=>['mob-reference',toMob(block)],
+                    block:()=>['item-reference',toItemObject(block)],item:()=>['item-reference',toItemObject(block,true)],
+                    world:()=>['world',toWorld(block)],
+                    material:()=>['material',idOf(block.type)==='literal' ? block.getFieldValue('TEXT') : toText(block)],category:()=>['category',block.getFieldValue('TEXT')]})[type]();
+                return {kind:value[0],value:value[1]};
+            };
             const toPosition = (block,depth=1) => {
+                const reference=procedureValue(block,'position');
+                if (reference) return reference;
                 if (!block || depth>4) throw new Error('Connect a position with at most three offsets.');
                 const type=idOf(block.type);
                 const coords=()=>({x:block.getFieldValue('X'),y:block.getFieldValue('Y'),z:block.getFieldValue('Z')});
@@ -1423,6 +1717,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (type==='offset-position') return {kind:'offset',...coords(),base:toPosition(linked(block,'BASE'),depth+1)};
                 if (type==='get-variable') return {kind:'location-variable',name:variableFrom(block)};
                 if (type==='location-of') {
+                    const objectReference=procedureValue(linked(block,'OBJECT'),'object');
+                    if (objectReference) return {kind:'location-of',object:objectReference};
                     const source=idOf(linked(block,'OBJECT')?.type || '');
                     if (source==='event-value-spawned-mob') return {kind:'location-of',object:toMob(linked(block,'OBJECT'))};
                     if (source==='get-variable') return {kind:'location-of',object:'variable:'+variableFrom(linked(block,'OBJECT'))};
@@ -1438,12 +1734,9 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (['event-value-from','event-value-to','event-value-location'].includes(type)) return {kind:type.slice('event-value-'.length)};
                 throw new Error('Connect a position.');
             };
-            const mobBlock = ref => ref==='entry-mob' ? 'entry-mob' : ref==='player' ? 'current-player'
-                : eventBlockId(ref==='owner' ? 'player' : ref);
-            const fromMob = ref => ref.startsWith('variable:') ? variableConnection('get-variable',ref.slice(9))
-                : ref.startsWith('spawn:') ? {block:{type:name(eventBlockId('spawned-mob')),extraState:{result:ref.slice(6)}}}
-                : {block:{type:name(mobBlock(ref))}};
             const toMob = block => {
+                const reference=procedureValue(block,'mob');
+                if (reference) return reference;
                 const id=idOf(block?.type || '');
                 if (id==='get-variable') return 'variable:'+variableFrom(block);
                 if (id==='event-value-spawned-mob' && block.stemSpawnResult) return 'spawn:'+block.stemSpawnResult;
@@ -1454,6 +1747,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 throw new Error('Connect a player or mob chip.');
             };
             const toEntity = block => {
+                const reference=procedureValue(block,'entity');
+                if (reference) return reference;
                 if (idOf(block?.type || '') !== 'event-value-damager') throw new Error('Connect an entity, such as Damager.');
                 return {kind:'damager'};
             };
@@ -1467,12 +1762,16 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 return 'npc';
             };
             const toPlayer = block => {
+                const reference=procedureValue(block,'player');
+                if (reference) return reference;
                 const id=idOf(block?.type || '');
                 if (id==='current-player') return 'player';
                 if (id===eventBlockId('player')) return 'owner';
                 throw new Error('Connect a player.');
             };
             const toWorld = block => {
+                const reference=procedureValue(block,'world');
+                if (reference) return {world:reference};
                 const id=idOf(block?.type || '');
                 if (id==='world-of-player') return {player:toPlayer(linked(block,'PLAYER'))};
                 if (id==='world-entry') return {'world-entry':true};
@@ -1491,17 +1790,24 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         ? toNumber(linked(b,key),depth+1) : toText(linked(b,key),depth+1)]))};
             };
             const toItemObject = (block,itemOnly=false) => {
+                const reference=procedureValue(block,itemOnly ? 'item' : 'object');
+                if (reference) return reference;
                 const id=idOf(block?.type || '');
                 if (id === 'event-value-tool') return 'tool';
                 if (id === 'event-value-block' && !itemOnly) return 'block';
                 if (id === 'reporter-entry-item') return 'entry-item';
                 if (id === 'reporter-entry-block' && !itemOnly) return 'entry-block';
                 if (id === 'legacy-loop-object' && !itemOnly) return 'legacy-entry';
-                if (['held-item-main','held-item-off'].includes(id)) return 'held-'+id.slice(10)+
-                    (toPlayer(linked(block,'PLAYER'))==='owner' ? '-owner' : '');
+                if (['held-item-main','held-item-off'].includes(id)) {
+                    const player=toPlayer(linked(block,'PLAYER'));
+                    if (isProcedureValue(player)) throw new Error('Use the event player to get a held item here.');
+                    return 'held-'+id.slice(10)+(player==='owner' ? '-owner' : '');
+                }
                 throw new Error(itemOnly ? 'Connect an item stack.' : 'Connect a block or item stack.');
             };
             const toNumber = (b,depth=1) => {
+                const reference=procedureValue(b,'number');
+                if (reference) return reference;
                 if (depth>7) throw new Error('Use at most seven nested maths blocks.');
                 const kind=idOf(b?.type || '');
                 if (kind==='number') return b.getFieldValue('NUMBER');
@@ -1525,6 +1831,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 throw new Error('Connect a number or a value such as Damage.');
             };
             const toText = (block,depth=1) => {
+                const reference=procedureValue(block,'text');
+                if (reference) return reference;
                 if (depth > 7) throw new Error('Use at most seven nested text and maths blocks.');
                 const id=idOf(block?.type || '');
                 if (id.startsWith('string-') && Object.hasOwn(textOps,id.slice(7)))
@@ -1535,18 +1843,27 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (id==='npc-name') return {property:'name',kind:toNpc(linked(block,'NPC'))};
                 if (id==='reporter-entry-material') return {property:'material-of',kind:toItemObject(linked(block,'OBJECT'))};
                 if (id==='event-value-cause') return {property:'event',kind:'cause'};
-                if (['held-item-main','held-item-off'].includes(id)) return {
-                    property:toPlayer(linked(block,'PLAYER'))==='owner' ? 'held-item-of-event-player':'held-item',kind:id.slice(10)};
-                if (id==='biome-at-player') return {
-                    property:toPlayer(linked(block,'PLAYER'))==='owner' ? 'world-of-event-player':'world',kind:'biome'};
+                if (['held-item-main','held-item-off'].includes(id)) {
+                    const player=toPlayer(linked(block,'PLAYER'));
+                    if (isProcedureValue(player)) throw new Error('Use the event player to get a held item here.');
+                    return {property:player==='owner' ? 'held-item-of-event-player':'held-item',kind:id.slice(10)};
+                }
+                if (id==='biome-at-player') {
+                    const player=toPlayer(linked(block,'PLAYER'));
+                    return isProcedureValue(player) ? {property:'world-of-player:biome',kind:player}
+                        : {property:player==='owner' ? 'world-of-event-player':'world',kind:'biome'};
+                }
                 if (['world-name','world-dimension','world-weather'].includes(id)) {
                     const source=toWorld(linked(block,'WORLD'));
                     const kind=id.slice(6);
                     return source['world-entry'] ? {property:'entry-world:'+kind,kind:'world'}
                         : source.world ? {property:'named-world:'+kind,kind:source.world}
+                        : isProcedureValue(source.player) ? {property:'world-of-player:'+kind,kind:source.player}
                         : {property:source.player==='owner'?'world-of-event-player':'world',kind};
                 }
                 if (id==='object-name' || id==='object-type') {
+                    const reference=procedureValue(linked(block,'OBJECT'),'object');
+                    if (reference) return {property:id.slice(7),kind:reference};
                     const source=idOf(linked(block,'OBJECT')?.type || '');
                     const kind=({'event-value-block':'block','event-value-tool':'tool','current-player':'player','event-value-damager':'damager'})[source];
                     if (kind) return {property:id.slice(7),kind};
@@ -1555,6 +1872,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 throw new Error('Connect text, a name or a type to both sides of the text comparison.');
             };
             const toExpr = (block,depth=1) => {
+                const reference=procedureValue(block,'condition');
+                if (reference) return reference;
                 if (!block) throw new Error('Snap a comparison into each open logic socket.');
                 if (depth > 7) throw new Error('There are too many nested logic blocks.');
                 const op = idOf(block.type);
@@ -1581,6 +1900,9 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (source==='entry-material' && toItemObject(linked(linked(block,'SOURCE'),'OBJECT'))!=='legacy-entry')
                     throw new Error('Use a text comparison with Material of and a Minecraft ID.');
                 const literal = linked(block,'VALUE');
+                const right=procedureValue(literal,op==='category' ? 'category' : 'material');
+                if (right && (['event-block','event-tool'].includes(source) || reporters.has(source)))
+                    return {op,source,value:right};
                 const expected = op === 'category' ? 'category-value' : 'literal';
                 if ((!['event-block','event-tool'].includes(source) && !reporters.has(source)) || idOf(literal?.type || '') !== expected)
                     throw new Error(op === 'category' ? 'Add a Minecraft value on the left and a category on the right.'
@@ -1597,6 +1919,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 return text.toLowerCase();
             };
             const toPlayerList = block => {
+                const reference=procedureValue(block,'list');
+                if (reference) return reference;
                 const kind = idOf(block?.type || '');
                 if (['online-players','world-list','empty-list'].includes(kind)) return {kind};
                 if (kind==='get-variable') return {kind:'variable',name:variableFrom(block)};
@@ -1608,6 +1932,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 return {kind:'players-in-range',radius:block.getFieldValue('RADIUS'),'exclude-owner':kind==='other-players-in-range',position};
             };
             const toMessage = block => {
+                const reference=procedureValue(block,undefined);
+                if (reference) return reference;
                 const id=idOf(block?.type || '');
                 const checks=block?.outputConnection?.getCheck() || [];
                 const typed=(kind,value)=>({kind,value});
@@ -1710,7 +2036,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         if (spec.id==='spawn-mob') events={...events,['spawn:'+block.stemSpawnResult]:true};
                     }
                 };
-                const toList = (first,context,depth,procedureBody=false) => {
+                const toList = (first,context,depth,procedureBody=null) => {
                     const out = [];
                     for (let block=first; block; block=block.getNextBlock()) {
                         const type = idOf(block.type);
@@ -1719,7 +2045,14 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                                 throw new Error('This script has reached its block limit.');
                             if (!definitions().some(definition => definition.stemProcedure === block.stemProcedure))
                                 throw new Error('“' + block.getFieldValue('TITLE') + '” has no definition. Undo the deletion or remove its calls.');
-                            out.push({type,procedure:block.stemProcedure});
+                            out.push({type,procedure:block.stemProcedure,...readProcedureArgs(block,definitionFor(block.stemProcedure))});
+                            continue;
+                        }
+                        if (proceduresEnabled && type===procedureReturn) {
+                            if (!procedureBody) throw new Error('Put Return inside a My Block definition.');
+                            if (++count > Number(opts['max-blocks'] || 24) || depth > Number(opts['max-depth'] || 6))
+                                throw new Error('This script has reached its block limit.');
+                            out.push({type,value:toTypedOperand(linked(block,'VALUE'),procedureBody.stemReturnType || 'number')});
                             continue;
                         }
                         const spec = byId.get(type);
@@ -1743,7 +2076,10 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                                 node[f.id] = recipientType === 'current-player' || recipientType === eventBlockId('player')
                                     ? {kind:toPlayer(recipient)} : toPlayerList(recipient);
                             }
-                            else if (f.kind === 'heal-target') node[f.id] = toPlayer(linked(block,'PLAYER'))==='owner' ? 'owner' : 'current';
+                            else if (f.kind === 'heal-target') {
+                                const player=toPlayer(linked(block,'PLAYER'));
+                                node[f.id] = isProcedureValue(player) ? player : player==='owner' ? 'owner' : 'current';
+                            }
                             else if (f.kind === 'player-list') node[f.id] = toPlayerList(linked(block,'LIST'));
                             else if (f.kind === 'position') node[f.id] = toPosition(linked(block,'POSITION'));
                             else if (f.kind === 'mutable-stack') {
@@ -1801,19 +2137,20 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                             if (!id || seen.has(id)) throw new Error('Make each My Block from the toolbox instead of duplicating its definition.');
                             seen.add(id);
                             return {id,name:procedureName(block.getFieldValue('TITLE'),block),
-                                children:toList(linked(block,'DO'),'TIMER',3,true)};
+                                ...((block.stemParts || []).length ? {parts:block.stemParts} : {}),
+                                ...(hasReturn(block) ? {returnType:block.stemReturnType || 'number'} : {}),
+                                children:toList(linked(block,'DO'),'TIMER',3,block)};
                         });
                         const graph = new Map(procedures.map(procedure => [procedure.id,procedure.children]));
-                        const checkCalls = (nodes,path) => {
-                            for (const node of nodes || []) {
-                                if (node.type === callProcedure) {
-                                    if (path.has(node.procedure)) throw new Error('My Blocks cannot call themselves, even through another block.');
-                                    checkCalls(graph.get(node.procedure),new Set([...path,node.procedure]));
-                                } else {
-                                    checkCalls(node.children,path);
-                                    checkCalls(node.otherwise,path);
-                                }
+                        const checkCalls = (value,path) => {
+                            if (Array.isArray(value)) { value.forEach(node=>checkCalls(node,path)); return; }
+                            if (!value || typeof value!=='object') return;
+                            if (value.type===callProcedure || value.kind===callProcedure) {
+                                if (path.has(value.procedure)) throw new Error('My Blocks cannot call themselves, even through another block.');
+                                if (!graph.has(value.procedure)) throw new Error('This call has no My Block definition.');
+                                checkCalls(graph.get(value.procedure),new Set([...path,value.procedure]));
                             }
+                            Object.values(value).forEach(child=>checkCalls(child,path));
                         };
                         for (const procedure of procedures) checkCalls(procedure.children,new Set([procedure.id]));
                         if (procedures.length) savedRoot.procedures = procedures;
@@ -1846,6 +2183,29 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             });
             input.ruleSync = sync;
             input.ruleIsDragging = () => workspace?.isDragging() ?? false;
+            let y = 30;
+            B.Events.disable();
+            try {
+                for (const node of lifetime.children || []) {
+                    const data = fromList([node]);
+                    const top = B.serialization.blocks.append({...data,x:32,y},workspace);
+                    y += top.getHeightWidth().height + 44;
+                }
+                if (proceduresEnabled) for (const procedure of lifetime.procedures || []) {
+                    const body = fromList(procedure.children || [],0,procedure);
+                    const top = B.serialization.blocks.append({type:name(defineProcedure),x:32,y,
+                        fields:{TITLE:procedure.name}, extraState:{procedure:procedure.id,parts:procedure.parts || [],returnType:procedure.returnType || 'number'},
+                        ...(body ? {inputs:{DO:{block:body}}} : {})},workspace);
+                    y += top.getHeightWidth().height + 44;
+                }
+                if (notesEnabled) for (const note of lifetime.notes || [])
+                    B.serialization.workspaceComments.append(readOnly ? {...note,movable:false,editable:false,deletable:false} : note,workspace);
+                if (proceduresEnabled && !readOnly) refreshProcedures();
+                workspace.clearUndo();
+            } finally {
+                B.Events.enable();
+            }
+
             const editingEvents = new Set([B.Events.BLOCK_CHANGE, B.Events.BLOCK_CREATE,
                 B.Events.BLOCK_DELETE, B.Events.BLOCK_MOVE]);
             if (notesEnabled) [B.Events.COMMENT_CHANGE,B.Events.COMMENT_CREATE,B.Events.COMMENT_DELETE,
@@ -1855,7 +2215,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (event.type === B.Events.TOOLBOX_ITEM_SELECT) revealScript();
                 if (!readOnly && editingEvents.has(event.type)) {
                     if (proceduresEnabled && (event.type === B.Events.BLOCK_DELETE || event.type === B.Events.BLOCK_CREATE
-                        || event.type === B.Events.BLOCK_CHANGE && event.name === 'TITLE')) refreshProcedures();
+                        || event.type === B.Events.BLOCK_MOVE || event.type === B.Events.BLOCK_CHANGE && event.name === 'TITLE')) refreshProcedures();
                     sync();
                     input.dispatchEvent(new Event('stemcraft:script-edit', {bubbles:true}));
                 }

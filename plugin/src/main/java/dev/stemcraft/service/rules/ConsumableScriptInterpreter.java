@@ -3,6 +3,7 @@ package dev.stemcraft.service.rules;
 import dev.stemcraft.api.service.rules.RuleBlock;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.HashMap;
 import java.util.function.IntConsumer;
 
@@ -70,6 +71,10 @@ final class ConsumableScriptInterpreter<P> {
         EventValues<P> newRun(RuleVariables scope) {
             return new EventValues<>(lists,from,to,damage,scope,inputs);
         }
+        EventValues<P> withAliases(Map<String,RuleVariables.Value> aliases) {
+            return new EventValues<>(lists,from,to,damage,variables.withAliases(aliases),inputs,spawn);
+        }
+
     }
 
     private static final class SpawnResult {
@@ -171,8 +176,8 @@ final class ConsumableScriptInterpreter<P> {
 
     void run(List<RuleBlock> blocks, P owner, P target, String brokenBlock, String heldTool, IntConsumer multiplier,
              RuleVariables scope) {
-        execute(blocks,owner,target,brokenBlock,heldTool,multiplier,new HashMap<>(),
-            new EventValues<>(Map.of(),null,null,null,scope,Map.of()),null,new int[]{STEP_LIMIT,0});
+        executeRoot(blocks,owner,target,brokenBlock,heldTool,multiplier,
+            new EventValues<>(Map.of(),null,null,null,scope,Map.of()));
     }
 
     void runEvent(List<RuleBlock> blocks, P owner, Map<String,List<Entry<P>>> values) {
@@ -190,8 +195,7 @@ final class ConsumableScriptInterpreter<P> {
 
     void runEvent(List<RuleBlock> blocks, P owner, Map<String,List<Entry<P>>> values, String block, String tool,
                   IntConsumer bulk, Map<String,Object> inputs, RuleVariables scope) {
-        execute(blocks,owner,owner,block,tool,bulk,new HashMap<>(),
-            new EventValues<>(values,null,null,null,scope,inputs),null,new int[]{STEP_LIMIT,0});
+        executeRoot(blocks,owner,owner,block,tool,bulk,new EventValues<>(values,null,null,null,scope,inputs));
     }
 
     void runEvent(List<RuleBlock> blocks, P owner, EventValues<P> event) {
@@ -203,7 +207,7 @@ final class ConsumableScriptInterpreter<P> {
     }
 
     void runEvent(List<RuleBlock> blocks, P owner, P target, EventValues<P> event, RuleVariables scope) {
-        execute(blocks,owner,target,"","",ignored -> {},new HashMap<>(),event.newRun(scope),null,new int[]{STEP_LIMIT,0});
+        executeRoot(blocks,owner,target,"","",ignored -> {},event.newRun(scope));
     }
 
     private RulePositions.Point position(Map<?,?> value,P owner,P player,EventValues<P> event) {
@@ -236,7 +240,11 @@ final class ConsumableScriptInterpreter<P> {
             case "location" -> eventPoint(event,"location");
             default -> {
                 if (key.startsWith("object:variable:") || key.startsWith("object:spawn:")) {
-                    var mob=entity(key.substring(7),owner,player,event,entry);
+                    String reference = key.substring(7);
+                    Object captured = reference.startsWith("variable:") ? aliasData(event,reference) : null;
+                    if (captured instanceof BlockValue object) yield object.point();
+                    if (captured instanceof ItemValue object) yield object.point();
+                    var mob=entity(reference,owner,player,event,entry);
                     yield RuleMobActions.exists(mob) ? RulePositions.Point.of(mob.getLocation()) : null;
                 }
                 yield key.startsWith("variable:") ? event.variables().location(key.substring(9)) : null;
@@ -251,8 +259,7 @@ final class ConsumableScriptInterpreter<P> {
             case "owner" -> owner;
             case "spawned-mob" -> event.spawn().last;
             case "entry-mob" -> entry == null ? null : entry.mob();
-            default -> reference.startsWith("variable:") && event.variables().get(reference.substring(9)) != null
-                && event.variables().get(reference.substring(9)).type() == RuleVariables.Type.MOB ? event.variables().get(reference.substring(9)).data() : event.inputs().get(reference);
+            default -> reference.startsWith("variable:") ? aliasData(event,reference) : event.inputs().get(reference);
         };
         return value instanceof org.bukkit.entity.Entity entity ? entity : null;
     }
@@ -278,13 +285,20 @@ final class ConsumableScriptInterpreter<P> {
     }
 
     private double number(Map<?,?> value,P owner,P target,EventValues<P> event,Entry<P> entry) {
-        P selected = "owner".equals(value.get("player")) ? owner : target;
+        P selected = selectPlayer(value.get("player"),owner,target,event);
         return switch (String.valueOf(value.get("reporter"))) {
             case RuleVariables.GET -> event.variables().number((String)value.get("name"));
-            case "item-count" -> host.itemCount(selected,String.valueOf(value.get("material")));
+            case "item-count" -> {
+                String material = String.valueOf(value.get("material"));
+                if (TypedProcedures.isAlias(material)) {
+                    Object supplied = aliasData(event,material);
+                    material = supplied instanceof String id ? id : "";
+                }
+                yield selected == null || material.isEmpty() ? 0 : host.itemCount(selected,material);
+            }
             case "world-time" -> Boolean.TRUE.equals(value.get("world-entry"))
                 ? entry == null || entry.world() == null ? Double.NaN : host.namedWorldTime(entry.world())
-                : value.get("world") instanceof String name ? host.namedWorldTime(name) : host.worldTime(selected);
+                : value.get("world") instanceof String name ? host.namedWorldTime(resolveWorld(name,event)) : host.worldTime(selected);
             case "distance" -> {
                 var left = position((Map<?,?>)value.get("left"),owner,target,event,entry);
                 var right = position((Map<?,?>)value.get("right"),owner,target,event,entry);
@@ -309,6 +323,8 @@ final class ConsumableScriptInterpreter<P> {
     }
 
     private org.bukkit.inventory.ItemStack itemStack(String object,P owner,P target,EventValues<P> values) {
+        if (object.startsWith("variable:"))
+            return aliasData(values,object) instanceof ItemValue item ? item.stack() : null;
         if ("tool".equals(object))
             return values.inputs().get("tool-stack") instanceof org.bukkit.inventory.ItemStack stack ? stack : host.heldStack(owner,"main");
         boolean eventPlayer = object.endsWith("-owner");
@@ -316,7 +332,8 @@ final class ConsumableScriptInterpreter<P> {
     }
 
     private String materialOf(String object,P owner,P target,String block,String tool,EventValues<P> values,Entry<P> entry) {
-        String material = switch (object) {
+        Object referenced = object.startsWith("variable:") ? aliasData(values,object) : null;
+        String material = referenced instanceof BlockValue captured ? captured.material() : switch (object) {
             case "block" -> block;
             case "tool" -> tool;
             case "entry-item", "entry-block", "legacy-entry" -> entry == null ? null : entry.material();
@@ -346,12 +363,20 @@ final class ConsumableScriptInterpreter<P> {
         }
         if (property.startsWith("entry-world:")) return entry == null || entry.world() == null ? null
             : "name".equals(property.substring(12)) ? entry.world() : host.namedWorldText(entry.world(),property.substring(12));
-        if (property.startsWith("named-world:")) return host.namedWorldText(object,property.substring(12));
+        if (property.startsWith("named-world:")) return host.namedWorldText(resolveWorld(object,values),property.substring(12));
+        if (property.startsWith("world-of-player:")) {
+            P selected = selectPlayer(object,owner,target,values);
+            return selected == null ? null : host.worldText(selected,property.substring("world-of-player:".length()));
+        }
         if ("world".equals(property)) return host.worldText(target,object);
         if ("world-of-event-player".equals(property)) return host.worldText(owner,object);
         if ("event".equals(property) && "cause".equals(object))
             return values.damage() == null ? null : values.damage().cause();
         boolean type = "type".equals(property);
+        if (TypedProcedures.isAlias(object)) {
+            var value = values.variables().get(object.substring(9));
+            return value == null ? null : type ? value.type().name().toLowerCase(java.util.Locale.ROOT) : RuleVariables.display(value);
+        }
         return switch (object) {
             case "block" -> brokenBlock == null || brokenBlock.isBlank() ? null
                 : type ? "block" : brokenBlock.toLowerCase(java.util.Locale.ROOT);
@@ -460,6 +485,150 @@ final class ConsumableScriptInterpreter<P> {
         };
     }
 
+    private record BlockValue(String material, RulePositions.Point point) { }
+    private record ItemValue(org.bukkit.inventory.ItemStack stack, RulePositions.Point point) { }
+
+    private static final class MissingMyBlockValue extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        MissingMyBlockValue(String message) { super(message,null,false,false); }
+    }
+
+    private void executeRoot(List<RuleBlock> blocks,P owner,P target,String block,String tool,
+                             IntConsumer multiplier,EventValues<P> values) {
+        try {
+            execute(blocks,owner,target,block,tool,multiplier,new HashMap<>(),values,null,new int[]{STEP_LIMIT,0});
+        } catch (MissingMyBlockValue missing) {
+            String message = "ScriptBlocks stopped: " + missing.getMessage();
+            if (host.canMessagePlayer(owner)) host.message(owner,message);
+            else host.warning(message);
+        }
+    }
+
+    private static final class Returned extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        private final transient RuleVariables.Value value;
+        Returned(RuleVariables.Value value) {
+            super(null, null, false, false);
+            this.value = value;
+        }
+    }
+
+    private static org.bukkit.inventory.ItemStack snapshotItemEntry(Entry<?> entry) {
+        if (entry == null || !(entry.quantity() > 0)) return null;
+        var material = org.bukkit.Material.matchMaterial(entry.material());
+        return material == null || !material.isItem() || material.isAir() ? null
+            : new org.bukkit.inventory.ItemStack(material,(int)entry.quantity());
+    }
+
+    private static Object aliasData(EventValues<?> values,String reference) {
+        var alias = values.variables().get(reference.substring(9));
+        return alias == null ? null : alias.data();
+    }
+
+    private static String resolveWorld(String reference,EventValues<?> values) {
+        if (!reference.startsWith("variable:")) return reference;
+        Object value = aliasData(values,reference);
+        return value instanceof String world ? world : "";
+    }
+
+    @SuppressWarnings("unchecked")
+    private P selectPlayer(Object reference,P owner,P target,EventValues<P> values) {
+        if ("owner".equals(reference)) return owner;
+        if (reference instanceof String source && source.startsWith("variable:")) {
+            var value = values.variables().get(source.substring(9));
+            return value != null && value.type() == RuleVariables.Type.PLAYER ? (P)value.data() : null;
+        }
+        return target;
+    }
+
+    private RuleVariables.Value runProcedure(TypedProcedures.CheckedCall call,P owner,P target,String block,String tool,
+                                             IntConsumer multiplier,Map<String,List<Entry<P>>> lists,EventValues<P> values,
+                                             Entry<P> entry,int[] fuel) {
+        if (fuel[STEPS]-- <= 0) return null;
+        var parameters = new HashMap<String,RuleVariables.Value>();
+        for (var input : call.arguments().entrySet())
+            parameters.put(input.getKey(),procedureOperand(input.getValue(),owner,target,block,tool,multiplier,lists,values,entry,fuel));
+        try {
+            execute(call.body(),owner,target,block,tool,multiplier,lists,values.withAliases(parameters),entry,fuel);
+            if (call.result() != null)
+                throw new MissingMyBlockValue("a My Block finished without returning a " + call.result() + ".");
+            return null;
+        } catch (Returned result) {
+            return result.value;
+        }
+    }
+
+    private EventValues<P> procedureBindings(List<TypedProcedures.CheckedBinding> bindings,P owner,P target,String block,String tool,
+                                               IntConsumer multiplier,Map<String,List<Entry<P>>> lists,EventValues<P> values,
+                                               Entry<P> entry,int[] fuel) {
+        if (bindings.isEmpty()) return values;
+        var aliases = new HashMap<String,RuleVariables.Value>();
+        for (var binding : bindings) {
+            var result = runProcedure(binding.call(),owner,target,block,tool,multiplier,lists,values,entry,fuel);
+            if (result == null) throw new MissingMyBlockValue("a My Block did not return a value.");
+            aliases.put(binding.name(),result);
+        }
+        return values.withAliases(aliases);
+    }
+
+    private RuleVariables.Value procedureOperand(TypedProcedures.CheckedOperand operand,P owner,P target,String block,String tool,
+                                                  IntConsumer multiplier,Map<String,List<Entry<P>>> lists,EventValues<P> values,
+                                                  Entry<P> entry,int[] fuel) {
+        var scope = procedureBindings(operand.bindings(),owner,target,block,tool,multiplier,lists,values,entry,fuel);
+        var raw = operand.expression();
+        RuleVariables.Value value;
+        if (raw instanceof Map<?,?> node) {
+            Object input = node.get("value");
+            value = switch (String.valueOf(node.get("kind"))) {
+                case "material" -> {
+                    String id = RuleExpressions.textValue(input,(property,object) -> objectText(property,object,owner,target,block,tool,scope,entry),
+                        r -> number(r,owner,target,scope,entry));
+                    yield id == null || !id.matches("[a-zA-Z0-9_./:-]{1,80}") ? null
+                        : new RuleVariables.Value(RuleVariables.Type.MATERIAL,id,null);
+                }
+                case "category" -> new RuleVariables.Value(RuleVariables.Type.CATEGORY,input,null);
+                case "world" -> {
+                    Map<?,?> ref = (Map<?,?>)input;
+                    String world = ref.get("world") instanceof String name ? resolveWorld(name,scope)
+                        : Boolean.TRUE.equals(ref.get("world-entry")) ? entry == null ? null : entry.world()
+                        : host.worldText(selectPlayer(ref.get("player"),owner,target,scope),"name");
+                    yield world == null ? null : new RuleVariables.Value(RuleVariables.Type.WORLD,world,null);
+                }
+                case "item-reference", "block-reference" -> {
+                    String reference = String.valueOf(input);
+                    if (TypedProcedures.isAlias(reference)) yield scope.variables().get(reference.substring(9));
+                    if (Set.of("block","entry-block").contains(reference)) {
+                        var material = materialOf(reference,owner,target,block,tool,scope,entry);
+                        var point = "entry-block".equals(reference) ? entry == null ? null : entry.point() : eventPoint(scope,"block-location");
+                        yield material == null ? null : new RuleVariables.Value(RuleVariables.Type.BLOCK,new BlockValue(material,point),material);
+                    }
+                    var stack = "entry-item".equals(reference) ? snapshotItemEntry(entry) : itemStack(reference,owner,target,scope);
+                    var point = switch (reference) {
+                        case "entry-item" -> entry == null ? null : entry.point();
+                        case "tool" -> eventPoint(scope,"tool-location");
+                        default -> host.position(reference.endsWith("-owner") ? owner : target);
+                    };
+                    yield stack == null ? null : new RuleVariables.Value(RuleVariables.Type.ITEM,
+                        new ItemValue(stack.clone(),point),stack.getType().getKey().toString());
+                }
+                case "mob-reference" -> {
+                    var entity = entity(String.valueOf(input),owner,target,scope,entry);
+                    if (entity == null) yield null;
+                    if (entity instanceof org.bukkit.entity.Player player)
+                        yield RuleVariables.player(player,player.getName());
+                    yield new RuleVariables.Value(entity instanceof org.bukkit.entity.Mob ? RuleVariables.Type.MOB
+                        : RuleVariables.Type.ENTITY,entity,entity.getName());
+                }
+                default -> variableValue(raw,owner,target,block,tool,lists,scope,entry);
+            };
+        } else value = variableValue(raw,owner,target,block,tool,lists,scope,entry);
+        if (value == null) throw new MissingMyBlockValue("a My Block needed a " + operand.type() + " value, but none was available.");
+        String actual = value.type().name().toLowerCase(java.util.Locale.ROOT);
+        if (!TypedProcedures.compatible(operand.type(),actual))
+            throw new MissingMyBlockValue("a My Block needed " + operand.type() + ", not " + actual + ".");
+        return value;
+    }
+
     private void execute(List<RuleBlock> blocks, P owner, P target, String brokenBlock, String heldTool,
                          IntConsumer multiplier, Map<String,List<Entry<P>>> lists, EventValues<P> values, Entry<P> entry,int[] fuel) {
         for (RuleBlock block : blocks) {
@@ -469,6 +638,17 @@ final class ConsumableScriptInterpreter<P> {
             }
             fuel[STEPS]--;
             switch (block.type()) {
+                case TypedProcedures.EXEC_CALL -> runProcedure((TypedProcedures.CheckedCall)block.args().get("call"),
+                    owner,target,brokenBlock,heldTool,multiplier,lists,values,entry,fuel);
+                case TypedProcedures.EXEC_RETURN -> throw new Returned(procedureOperand(
+                    (TypedProcedures.CheckedOperand)block.args().get("value"),owner,target,brokenBlock,heldTool,
+                    multiplier,lists,values,entry,fuel));
+                case TypedProcedures.EXEC_EVAL -> {
+                    @SuppressWarnings("unchecked")
+                    var bindings = (List<TypedProcedures.CheckedBinding>)block.args().get("bindings");
+                    execute(block.children(),owner,target,brokenBlock,heldTool,multiplier,lists,
+                        procedureBindings(bindings,owner,target,brokenBlock,heldTool,multiplier,lists,values,entry,fuel),entry,fuel);
+                }
                 case ConsumableScriptBlocks.ACTIVE -> {
                     int duration = block.number("seconds");
                     for (RuleBlock hat : block.children()) {
@@ -598,8 +778,8 @@ final class ConsumableScriptInterpreter<P> {
                 case "heal" -> {
                     double hearts = RuleExpressions.numberValue(block.args().get("hearts"),v -> number(v,owner,target,values,entry),
                             (property,object) -> objectText(property,object,owner,target,brokenBlock,heldTool,values,entry));
-                    if (Double.isFinite(hearts) && hearts > 0)
-                        host.healExact("owner".equals(block.args().get("who")) ? owner : target,hearts);
+                    P recipient = selectPlayer(block.args().get("who"),owner,target,values);
+                    if (recipient != null && Double.isFinite(hearts) && hearts > 0) host.healExact(recipient,hearts);
                 }
                 case "say" -> host.message(target,message(block.args().get("message"),owner,target,brokenBlock,heldTool,lists,values,entry));
                 case "if-ore" -> {

@@ -70,7 +70,7 @@ public final class RuleExpressions {
 
     static String itemId(Object raw) {
         String id = String.valueOf(raw).strip().toLowerCase(java.util.Locale.ROOT);
-        if (id.matches("stemcraft:[a-z0-9_][a-z0-9_-]{0,63}")) return id;
+        if (TypedProcedures.isAlias(id) || id.matches("stemcraft:[a-z0-9_][a-z0-9_-]{0,63}")) return id;
         if (id.startsWith("minecraft:")) id = id.substring("minecraft:".length());
         var material = id.matches("[a-z0-9_]{1,64}") ? org.bukkit.Material.getMaterial(id.toUpperCase(java.util.Locale.ROOT)) : null;
         if (material == null || !material.isItem() || material.isAir() || material.isLegacy())
@@ -82,7 +82,7 @@ public final class RuleExpressions {
         "held-main", "held-off", "held-main-owner", "held-off-owner");
 
     static String materialSource(Object raw, boolean itemOnly) {
-        if (raw instanceof String source && (ITEM_OBJECTS.contains(source) ||
+        if (raw instanceof String source && (TypedProcedures.isAlias(source) || ITEM_OBJECTS.contains(source) ||
             !itemOnly && ("block".equals(source) || "entry-block".equals(source) || "legacy-entry".equals(source)))) return source;
         throw new IllegalArgumentException(itemOnly ? "Connect an item stack." : "Connect a block or item stack.");
     }
@@ -177,11 +177,14 @@ public final class RuleExpressions {
                 return Map.of("property",property,"kind","world");
             if (property instanceof String queryKind && java.util.Set.of("named-world:name","named-world:dimension","named-world:weather").contains(queryKind))
                 return Map.of("property",property,"kind",worldName(kind));
+            if (property instanceof String queryKind && java.util.Set.of("world-of-player:name","world-of-player:dimension",
+                "world-of-player:weather","world-of-player:biome").contains(queryKind) && TypedProcedures.isAlias(kind))
+                return Map.of("property",property,"kind",kind);
         }
         if (raw instanceof String text && text.length() <= 100) return text;
         if (raw instanceof Map<?,?> value && value.get("property") instanceof String property
             && java.util.Set.of("name","type").contains(property)
-            && value.get("kind") instanceof String kind && java.util.Set.of("block","tool","player","damager","npc").contains(kind))
+            && value.get("kind") instanceof String kind && (TypedProcedures.isAlias(kind) || java.util.Set.of("block","tool","player","damager","npc").contains(kind)))
             return Map.of("property",property,"kind",kind);
         throw new IllegalArgumentException("Connect text, a name or a type to both sides of the text comparison.");
     }
@@ -206,6 +209,7 @@ public final class RuleExpressions {
     private static String playerSource(Map<?,?> raw) {
         if (!raw.containsKey("player") || "player".equals(raw.get("player"))) return "player";
         if ("owner".equals(raw.get("player"))) return "owner";
+        if (TypedProcedures.isAlias(raw.get("player"))) return (String)raw.get("player");
         throw new IllegalArgumentException("Connect a player.");
     }
 

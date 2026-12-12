@@ -11,9 +11,30 @@ public final class RuleVariables {
     public static final String SET = "set-variable";
     public static final String GET = "variable";
     public static final String TYPE = "variable-type";
-    private final Map<String, Value> values = new HashMap<>();
+    private final Map<String, Value> values;
+    private final AliasFrame aliases;
+    private record AliasFrame(Map<String, Value> values,AliasFrame parent) { }
 
-    public enum Type { NUMBER, TEXT, BOOLEAN, LIST, PLAYER, MOB, LOCATION }
+    public RuleVariables() {
+        this(new HashMap<>(),null);
+    }
+
+    private RuleVariables(Map<String, Value> values,AliasFrame aliases) {
+        this.values = values;
+        this.aliases = aliases;
+    }
+
+    RuleVariables withAliases(Map<String, Value> additions) {
+        return new RuleVariables(values,new AliasFrame(new HashMap<>(additions),aliases));
+    }
+
+    private AliasFrame aliasFor(String name) {
+        for (var frame = aliases; frame != null; frame = frame.parent())
+            if (frame.values().containsKey(name)) return frame;
+        return null;
+    }
+
+    public enum Type { NUMBER, TEXT, BOOLEAN, LIST, PLAYER, MOB, LOCATION, ENTITY, BLOCK, ITEM, WORLD, MATERIAL, CATEGORY }
 
     public record Value(Type type, Object data, String playerLabel) {
         public double number() {
@@ -64,11 +85,14 @@ public final class RuleVariables {
     }
 
     public Value get(String name) {
-        return values.get(name);
+        var scope = aliasFor(name);
+        return scope == null ? values.get(name) : scope.values().get(name);
     }
 
     public void set(String name, Value value) {
-        if (value == null) values.remove(name);
+        var scope = aliasFor(name);
+        if (scope != null) scope.values().put(name,value);
+        else if (value == null) values.remove(name);
         else values.put(name, value);
     }
 
@@ -114,12 +138,12 @@ public final class RuleVariables {
         if (value == null) return null;
         return switch (value.type()) {
             case NUMBER -> BigDecimal.valueOf(value.number()).stripTrailingZeros().toPlainString();
-            case TEXT, BOOLEAN -> value.data().toString();
+            case TEXT, BOOLEAN, WORLD, MATERIAL, CATEGORY -> value.data().toString();
             case LOCATION -> {
                 var point = (RulePositions.Point)value.data();
                 yield "x: "+display(number(point.x()))+", y: "+display(number(point.y()))+", z: "+display(number(point.z()));
             }
-            case PLAYER, MOB -> value.playerLabel();
+            case PLAYER, MOB, ENTITY, BLOCK, ITEM -> value.playerLabel();
             case LIST -> {
                 int size = ((List<?>)value.data()).size();
                 yield "[" + size + (size == 1 ? " entry]" : " entries]");

@@ -45,7 +45,7 @@ public final class RuleMobActions {
     }
 
     static String equipment(Object raw) {
-        if (raw instanceof String id && (Set.of("tool","held-main","held-off","held-main-owner","held-off-owner").contains(id)
+        if (raw instanceof String id && (TypedProcedures.isAlias(id) || Set.of("tool","held-main","held-off","held-main-owner","held-off-owner").contains(id)
             || id.startsWith("new:") && material(id.substring(4)) != null)) return id;
         throw new IllegalArgumentException("Connect an item stack or enter a Minecraft item ID.");
     }
