@@ -23,7 +23,13 @@
     let viewActionSequence = 0;
     let viewActions = new Map();
     let viewDraftDirty = false;
-    const ruleEditor = window.STEMCraftRulesEditor({esc, iconSvg, clone, updateMessage, nextId:() => ++viewActionSequence});
+    let ruleEditorSequence = 0;
+    const ruleEditor = window.STEMCraftRulesEditor({esc, iconSvg, clone, updateMessage, nextId:() => ++ruleEditorSequence});
+    let itemDraftTimer = null;
+    let itemDraftForRender = null;
+    let itemDraftConflict = null;
+    let itemDraftStorageWarned = false;
+    let itemAwaitingSavedView = null;
 
     const sidebar = q('#editorSidebar');
     const sidebarToggle = q('#sidebarToggle');
@@ -194,6 +200,140 @@
 
     function itemLeaseState() { return activeData?.state?.itemLease; }
 
+    // Session storage is private to this tab (including a refresh). The
+    // opaque scope also isolates different editor logins and item sources.
+    function itemDraftKey() {
+        const meta = activeData?.state?.itemDraft, item = itemLeaseState();
+        return activeId === 'items' && meta?.scope && item?.id
+            ? 'stemcraft-item-draft-v1:' + meta.scope + ':' + item.id : null;
+    }
+
+    function readItemDraft() {
+        const key = itemDraftKey();
+        if (!key) return null;
+        try {
+            const raw = sessionStorage.getItem(key);
+            if (!raw) return null;
+            const draft = JSON.parse(raw);
+            if (typeof draft.revision === 'string' && draft.fields && typeof draft.fields === 'object') return draft;
+        } catch { /* Blocked storage can't prevent editing or saving an item. */ }
+        return null;
+    }
+
+    function clearItemDraft() {
+        clearTimeout(itemDraftTimer);
+        itemDraftTimer = null;
+        const key = itemDraftKey();
+        if (key) try { sessionStorage.removeItem(key); } catch { /* Storage may be disabled. */ }
+    }
+
+    function captureItemFields(form) {
+        const fields = Object.create(null);
+        for (const input of form.elements) {
+            const type = input.dataset.fieldType;
+            if (!input.name || !type || input.disabled || input.readOnly ||
+                (input.type === 'radio' && !input.checked) || ['password','file'].includes(input.type)) continue;
+            let value = input.value;
+            // Keep raw JSON, including unfinished edits. The visible widget
+            // binds this saved value on restore, not just its backing input.
+            if (['checkbox','checkbox-group','multiselect'].includes(type)) value = fieldInputValue(input);
+            const canvas = input.ruleDraftSnapshot?.();
+            fields[input.name] = canvas ? {value,canvas} : {value};
+        }
+        return fields;
+    }
+
+    function draftFieldSignature(field) {
+        if (!field) return '';
+        if (!field.canvas) return JSON.stringify(field);
+        const {viewport, ...canvas} = field.canvas;
+        return JSON.stringify({canvas});
+    }
+
+    function flushItemDraft() {
+        clearTimeout(itemDraftTimer);
+        itemDraftTimer = null;
+        const form = q('#item-form'), key = itemDraftKey();
+        if (!key || !form?.draftBase || !viewDraftDirty || itemDraftConflict?.hidden || itemDraftConflict?.unavailable) return;
+        try {
+            const all = captureItemFields(form);
+            const fields = Object.fromEntries(Object.entries(all).filter(([name,field]) =>
+                draftFieldSignature(form.draftBase[name]) !== draftFieldSignature(field)));
+            const viewport = Object.fromEntries(Object.entries(all).filter(([,field]) => field.canvas)
+                .map(([name,field]) => [name,field.canvas.viewport]));
+            if (!Object.keys(fields).length && !itemDraftConflict) {
+                sessionStorage.removeItem(key);
+                return;
+            }
+            const draft = {revision:itemDraftConflict?.draft.revision || activeData.state.itemDraft.revision,
+                fields, viewport, scroll:window.scrollY};
+            const json = JSON.stringify(draft);
+            if (json.length > 900000) throw new Error('draft too large');
+            sessionStorage.setItem(key,json);
+        } catch {
+            if (!itemDraftStorageWarned) {
+                itemDraftStorageWarned = true;
+                notice('This tab couldn’t keep a draft. Save before reloading.',true);
+            }
+        }
+    }
+
+    function scheduleItemDraft() {
+        if (!itemDraftKey()) return;
+        clearTimeout(itemDraftTimer);
+        itemDraftTimer = setTimeout(flushItemDraft,180);
+    }
+
+    function showStaleItemDraft(draft) {
+        itemDraftConflict = {draft,hidden:true};
+        renderItemLeaseBanner();
+        notice('This item was saved elsewhere. Your local draft is still in this tab.',true);
+        const actions = document.createElement('span');
+        actions.className='notice-actions';
+        const view = document.createElement('button');
+        view.type='button'; view.className='button small'; view.textContent='View draft';
+        view.onclick=() => {
+            if (!activeData?.writable) return notice('Wait for the other editor to finish before opening your draft.',true);
+            itemDraftConflict.hidden = false;
+            restoreItemDraft(draft);
+            notice('This draft is for an older version. Copy the changes you want to keep before discarding it.',true);
+        };
+        actions.append(view);
+        q('#notice .notice-content').append(actions);
+    }
+
+    function restoreItemDraft(draft) {
+        const form = q('#item-form');
+        if (!form?.draftBase || !activeData?.writable) return;
+        const base = form.draftBase, initial = form.initialValues;
+        itemDraftForRender = draft;
+        viewDraftDirty = true;
+        try { renderModule(); }
+        finally { itemDraftForRender = null; }
+        const restored = q('#item-form');
+        if (!restored) return;
+        restored.draftBase = base;
+        restored.initialValues = initial;
+        if (restored.querySelector('[data-rule-draft-unavailable]')) itemDraftConflict = {draft,unavailable:true};
+        const sequence = viewLoadSequence;
+        if (Number.isFinite(draft.scroll)) requestAnimationFrame(() => {
+            if (sequence === viewLoadSequence) window.scrollTo(0,draft.scroll);
+        });
+        renderItemLeaseBanner();
+    }
+
+    function recoverItemDraft() {
+        const draft = readItemDraft();
+        if (!draft) return;
+        if (draft.revision !== activeData.state.itemDraft.revision) return showStaleItemDraft(draft);
+        if (!activeData.writable) {
+            notice('Your local draft is still here. It will reopen when the item is available for editing.');
+            return;
+        }
+        restoreItemDraft(draft);
+        if (!itemDraftConflict?.unavailable) notice('Restored your unsaved changes from this tab.');
+    }
+
     function ensureItemLease(id) {
         const sequence = viewLoadSequence;
         if (itemLease?.id === id && !itemLease.lost) return Promise.resolve(itemLease);
@@ -229,14 +369,19 @@
     }
 
     async function cancelItemEdit() {
-        if (viewDraftDirty && !window.confirm('Discard your unsaved changes to this item?')) return;
+        if ((viewDraftDirty || itemDraftConflict) && !window.confirm('Discard your unsaved changes to this item?')) return;
         const lease = itemLease;
         const sequence = viewLoadSequence;
         pendingViewWrites++;
         try {
             if (lease) await sendItemLease(lease.id, 'release', lease);
             if (itemLease === lease) itemLease = null;
-            if (sequence === viewLoadSequence) await openModule(activeId, activeQuery, 'none');
+            if (sequence === viewLoadSequence) {
+                clearItemDraft();
+                viewDraftDirty = false;
+                itemDraftConflict = null;
+                await openModule(activeId, activeQuery, 'none');
+            }
         } catch (error) {
             if (sequence === viewLoadSequence) notice(error.message, true);
         } finally { pendingViewWrites--; }
@@ -249,7 +394,9 @@
         const lost = !!itemLease?.lost;
         const status = state.status;
         const pending = acquiringItemLease?.sequence === viewLoadSequence;
-        const message = status === 'held' ? (viewDraftDirty
+        const message = itemDraftConflict?.unavailable ? 'Some blocks in this draft aren’t available in this editor version. Your draft is still in this tab.'
+            : itemDraftConflict ? 'This draft is for an older version of the item and can’t be saved over the current version.'
+            : status === 'held' ? (viewDraftDirty
             ? 'Someone else is editing this item. Your draft is still here. Save when they finish.'
             : 'Someone else is editing this item. You can still view it or make a copy.')
             : status === 'read-only' ? 'You’re viewing this item.'
@@ -260,11 +407,11 @@
         banner.querySelector('[data-item-lease-message]').textContent = message;
         banner.dataset.itemLeaseStatus = status;
         const cancel = banner.querySelector('[data-item-edit-cancel]');
-        cancel.hidden = !viewDraftDirty || pending;
+        cancel.hidden = (!viewDraftDirty && !itemDraftConflict) || pending;
         cancel.onclick = cancelItemEdit;
         banner.hidden = !message && cancel.hidden;
         const save = q('#item-form button[type="submit"]');
-        if (save && save.form.dataset.saving !== 'true') save.disabled = !viewDraftDirty || status === 'held' || pending;
+        if (save && save.form.dataset.saving !== 'true') save.disabled = !viewDraftDirty || status === 'held' || pending || !!itemDraftConflict;
     }
 
     function renewActiveItemLease() {
@@ -293,7 +440,10 @@
         renderItemLeaseBanner();
     }
 
-    window.addEventListener('pagehide', () => releaseItemLease(itemLease, true));
+    window.addEventListener('pagehide', () => {
+        flushItemDraft();
+        releaseItemLease(itemLease, true);
+    });
 
     const ICON_PATHS = {
         food: 'M12 7c-6-5-11 2-7 8 2 4 4 6 7 3 3 3 5 1 7-3 4-6-1-13-7-8Zm0 0c0-3 2-4 4-4',
@@ -431,6 +581,9 @@
     }
 
     async function openModule(id, query = {}, historyMode = 'push') {
+        flushItemDraft();
+        itemDraftConflict = null;
+        itemAwaitingSavedView = null;
         if (itemLease && (id !== 'items' || itemKey(query.item) !== itemLease.id)) {
             const old = itemLease;
             itemLease = null;
@@ -458,6 +611,7 @@
             savedViewSignature = viewSignature(data);
             activeData = data;
             renderModule();
+            recoverItemDraft();
             setStatus('Ready');
         } catch (error) {
             if (requestSequence !== viewLoadSequence) return;
@@ -522,6 +676,8 @@
     }
 
     function fieldValue(field, stateBound) {
+        if (!stateBound && activeData?.writable && Object.hasOwn(itemDraftForRender?.fields || {},field.name))
+            return itemDraftForRender.fields[field.name].value;
         let value = field.value;
         if (stateBound && activeData?.state && field.name) value = getPath(activeData.state, field.name);
         return value;
@@ -1036,7 +1192,16 @@
         root.querySelectorAll('[data-material-picker]').forEach(bindMaterialPicker);
         root.querySelectorAll('[data-effect-list]').forEach(bindEffectList);
         root.querySelectorAll('[data-crafting-recipe]').forEach(bindCraftingRecipe);
-        root.querySelectorAll('[data-rule-list]').forEach(ruleEditor.bind);
+        root.querySelectorAll('[data-rule-list]').forEach(node => {
+            const name = node.querySelector('input[type=hidden]')?.name;
+            const authored = Object.hasOwn(itemDraftForRender?.fields || {},name) ? itemDraftForRender.fields[name].canvas : null;
+            if (authored) ruleEditor.bind(node, authored);
+            else {
+                ruleEditor.bind(node);
+                if (Object.hasOwn(itemDraftForRender?.viewport || {},name))
+                    node.querySelector('input[type=hidden]')?.ruleRestoreViewport?.(itemDraftForRender.viewport[name]);
+            }
+        });
         root.querySelectorAll('[data-advanced-open]').forEach(button => button.onclick = () => {
             const dialog = document.getElementById(button.dataset.advancedOpen);
             dialog.showModal();
@@ -1253,6 +1418,8 @@
         if (!action || !action.endpoint) return;
         if (action.confirmation && !window.confirm(action.confirmation)) return;
         const itemMutation = activeId === 'items' && ['save','delete','potion-effect'].includes(action.endpoint);
+        const inPlaceItemSave = itemMutation && action.endpoint === 'save' && form?.id === 'item-form' &&
+            !!activeData?.state?.itemDraft;
         const sequence = viewLoadSequence;
         let lease = null;
         pendingViewWrites++;
@@ -1270,7 +1437,14 @@
                 const target = q('#' + action.result.target);
                 if (target) target.innerHTML = renderViewResult(result, action.result);
             }
-            if (refresh && action.result?.refresh !== false) await openModule(activeId, result.editorQuery || action.result?.query || activeQuery, 'replace');
+            if (inPlaceItemSave && typeof result.revision === 'string') {
+                acceptItemSave(form,result,payload);
+                return;
+            }
+            if (refresh && action.result?.refresh !== false) {
+                if (inPlaceItemSave) { clearItemDraft(); viewDraftDirty = false; }
+                await openModule(activeId, result.editorQuery || action.result?.query || activeQuery, 'replace');
+            }
             if (result.message) notice(result.message);
             setStatus('Ready');
         } catch (error) {
@@ -1285,6 +1459,32 @@
             else notice(error.message, true);
             setStatus('Needs attention', true);
         } finally { pendingViewWrites--; }
+    }
+
+    function acceptItemSave(form,result,payload) {
+        clearItemDraft();
+        viewDraftDirty = false;
+        lastWarnedView = null;
+        itemDraftConflict = null;
+        activeData.state.itemDraft.revision = result.revision;
+        itemLeaseState().status = 'available';
+        // The server releases the lease on save. Keep the next request's
+        // revision current without replacing the existing Blockly instance.
+        for (const action of viewActions.values()) {
+            if (itemKey(action.payload?.id) === itemLeaseState().id && Object.hasOwn(action.payload,'revision'))
+                action.payload.revision = result.revision;
+        }
+        for (const input of form.elements) {
+            if (!input.name || (input.type === 'radio' && !input.checked)) continue;
+            try { form.initialValues?.set(input.name,JSON.stringify(fieldInputValue(input))); }
+            catch { /* Leave any non-submittable controls out of the baseline. */ }
+        }
+        form.draftBase = captureItemFields(form);
+        itemAwaitingSavedView = result.revision;
+        if (typeof payload.fields?.name === 'string' && payload.fields.name.trim())
+            q('#pageTitle').textContent = payload.fields.name.trim();
+        notice('Saved.');
+        setStatus('Ready');
     }
 
     function collectViewFormFields(form) {
@@ -1303,8 +1503,9 @@
     async function dispatchViewForm(form, action) {
         if (!action || action.type === 'display' || form.dataset.saving === 'true' ||
             form.querySelector('.advanced-dialog[open]') || !validateVisibleForm(form) ||
-            (form.id === 'item-form' && (!viewDraftDirty || itemLeaseState()?.status === 'held'))) return;
+            (form.id === 'item-form' && (!viewDraftDirty || itemDraftConflict || itemLeaseState()?.status === 'held'))) return;
         form.dataset.saving = 'true';
+        if (form.id === 'item-form') form.inert = true;
         const buttons = [...form.querySelectorAll('button[type="submit"]:not(:disabled)')];
         buttons.forEach(button => button.disabled = true);
         form.querySelector(':scope > .form-feedback').hidden = true;
@@ -1330,6 +1531,7 @@
         } catch (error) { showFormFeedback(form, error.message); }
         finally {
             form.dataset.saving = 'false';
+            if (form.id === 'item-form') form.inert = false;
             buttons.forEach(button => button.disabled = false);
             renderItemLeaseBanner();
         }
@@ -1701,6 +1903,8 @@
                     catch { /* An invalid field still gets reported if submitted. */ }
                 }
             }
+            if (form.id === 'item-form' && activeData.writable && activeData.state?.itemDraft &&
+                !form.querySelector('[data-rule-draft-unavailable]')) form.draftBase = captureItemFields(form);
             form.onsubmit = event => {
             event.preventDefault();
             const submitter = event.submitter || form.querySelector('[data-view-form-action]');
@@ -1863,6 +2067,8 @@
         viewDraftDirty = true;
         const state = itemLeaseState();
         if (!state || !activeData.writable) return;
+        scheduleItemDraft();
+        if (itemDraftConflict) return;
         if (state.status === 'available') {
             const sequence = viewLoadSequence;
             ensureItemLease(state.id).catch(error => {
@@ -1936,6 +2142,15 @@
             if (sequence !== viewLoadSequence || editorInteractionInProgress()) return;
             const signature = viewSignature(data);
             configRevision = revision;
+            if (itemAwaitingSavedView !== null) {
+                const savedRevision = itemAwaitingSavedView;
+                itemAwaitingSavedView = null;
+                if (data.state?.itemDraft?.revision === savedRevision && data.writable) {
+                    savedViewSignature = signature;
+                    q('#pageTitle').textContent = data.title || q('#pageTitle').textContent;
+                    return;
+                }
+            }
             if (signature === savedViewSignature) return;
             if (viewDraftDirty) {
                 if (signature !== lastWarnedView) {

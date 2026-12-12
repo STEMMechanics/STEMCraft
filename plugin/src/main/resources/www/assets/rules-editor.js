@@ -223,7 +223,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
         });
     }
 
-    function bind(root) {
+    function bind(root, localDraft = null) {
         const B = window.Blockly;
         const input = root.querySelector('input[type=hidden]');
         const studio = root.querySelector('.blockly-studio');
@@ -2587,6 +2587,19 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             const unavailableDrafts = [];
             input.ruleSync = sync;
             input.ruleIsDragging = () => workspace?.isDragging() ?? false;
+            // Browser recovery also keeps incomplete connected stacks, which
+            // can't be compiled or written into the server-side YAML.
+            input.ruleDraftSnapshot = () => ({
+                blocks: workspace.getTopBlocks(true).map(block => ({...coordinates(block),
+                    block:draftState(B.serialization.blocks.save(block,{addCoordinates:false,saveIds:false}))})),
+                notes: notesEnabled ? saveWorkspaceNotes(B,workspace) : [],
+                variables:[...variableNames],
+                viewport:{scale:workspace.scale,x:workspace.scrollX,y:workspace.scrollY}
+            });
+            const recovering = !readOnly && Array.isArray(localDraft?.blocks) && localDraft.blocks.length <= 320;
+            if (recovering && Array.isArray(localDraft.variables)) for (const id of localDraft.variables) {
+                if (typeof id === 'string' && /^[a-z][a-z0-9_]{0,23}$/.test(id)) variableNames.add(id);
+            }
             let y = 30;
             const savedLayout = layoutEnabled ? lifetime['editor-layout'] : null;
             const positions = savedLayout?.stacks || {};
@@ -2595,12 +2608,15 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 Number.isFinite(positions[key]?.y) ? {x:positions[key].x,y:positions[key].y} : {x:32,y};
             B.Events.disable();
             try {
-                for (const node of lifetime.children || []) {
+                if (recovering) for (const row of localDraft.blocks) {
+                    B.serialization.blocks.append({...draftState(row.block,true),x:row.x,y:row.y},workspace);
+                }
+                if (!recovering) for (const node of lifetime.children || []) {
                     const data = fromList([node]);
                     const top = B.serialization.blocks.append({...data,...topPosition(eventStackKey(keys,node.type))},workspace);
                     y += top.getHeightWidth().height + 44;
                 }
-                if (proceduresEnabled) for (const procedure of lifetime.procedures || []) {
+                if (!recovering && proceduresEnabled) for (const procedure of lifetime.procedures || []) {
                     const body = fromList(procedure.children || [],0,procedure);
                     const top = B.serialization.blocks.append({type:name(defineProcedure),...topPosition('procedure:'+procedure.id),
                         fields:{TITLE:procedure.name}, extraState:{procedure:procedure.id,parts:procedure.parts || [],returnType:procedure.returnType || 'number'},
@@ -2608,6 +2624,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     y += top.getHeightWidth().height + 44;
                 }
                 for (const row of savedLayout?.drafts || []) {
+                    if (recovering && registeredDraftTypes.has(row.block?.type)) continue;
                     const previous = new Set(workspace.getAllBlocks(false));
                     try {
                         B.serialization.blocks.append({...draftState(row.block,true),x:row.x,y:row.y},workspace);
@@ -2619,7 +2636,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         skippedDrafts++;
                     }
                 }
-                if (notesEnabled) for (const note of lifetime.notes || [])
+                if (notesEnabled) for (const note of (recovering ? localDraft.notes : lifetime.notes) || [])
                     B.serialization.workspaceComments.append(readOnly ? {...note,movable:false,editable:false,deletable:false} : note,workspace);
                 if (proceduresEnabled && !readOnly) refreshProcedures();
                 workspace.clearUndo();
@@ -2649,6 +2666,14 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             });
             resize.observe(host);
             B.svgResize(workspace);
+            input.ruleRestoreViewport = camera => {
+                if (camera && [camera.scale,camera.x,camera.y].every(Number.isFinite)) requestAnimationFrame(() => {
+                    if (!host.isConnected) return;
+                    workspace.setScale(Math.min(1.6,Math.max(.45,camera.scale)));
+                    workspace.scroll(camera.x,camera.y);
+                });
+            };
+            if (recovering) input.ruleRestoreViewport(localDraft.viewport);
             expand.onclick = () => {
                 if (studio.classList.contains('blockly-stem-expanded')) { closeFull(); return; }
                 studio.classList.add('blockly-stem-expanded');
@@ -2664,6 +2689,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 }
             });
         } catch (error) {
+            if (localDraft) root.setAttribute('data-rule-draft-unavailable','');
             showError('The Blockly workspace could not open. ' + error.message);
             dispose();
             mounts.delete(root);

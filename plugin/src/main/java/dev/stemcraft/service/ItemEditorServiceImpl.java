@@ -71,6 +71,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -675,8 +676,12 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
             editing ? List.of(save) : List.of(), 1, "fields", false, "",
             List.of(), editing ? List.of(delete) : List.of(), true);
         components.add(form);
-        WebView view = new WebView("items", title, "",
-            editing, components, Map.of("itemLease", Map.of("id", normalized, "status", status)));
+        // Isolate browser drafts by login and item file without exposing a session token or path.
+        var draftScope = UUID.nameUUIDFromBytes(("item-editor-draft:" + context.token() + "\n"
+            + located.packId() + "\n" + located.file().getAbsolutePath()).getBytes(StandardCharsets.UTF_8));
+        WebView view = new WebView("items", title, "", editing, components, Map.of(
+            "itemLease", Map.of("id", normalized, "status", status),
+            "itemDraft", Map.of("scope", draftScope.toString(), "revision", String.valueOf(lastModified(located.file())))));
         List<WebViewButton> header = new ArrayList<>();
         header.add(WebViewButton.navigate("back-to-items", "Back to items", backQuery));
         if (context.writable() && plugin.contentPacks() != null)

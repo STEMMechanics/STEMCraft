@@ -97,6 +97,13 @@ server does not execute them. For a native item `scriptblocks` list, the same
 layout is stored beside the list as `scriptblocks-editor-layout`. Sticky-note
 positions and sizes are still stored separately from block positions.
 
+The item editor also keeps an unsaved draft in the current browser tab, so
+refreshing can recover unfinished stacks and the canvas view. Local drafts
+do not affect gameplay, and they do not follow the editor to other devices.
+Saving updates the item without rebuilding its open workspace. If the
+server's item changed, an older local draft remains viewable but cannot be
+saved over the current item.
+
 ### Workshop signals and custom mob IDs
 
 - **Play sound at** and **Show particles at** take a Location chip. They play only
