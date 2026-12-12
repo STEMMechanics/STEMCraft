@@ -283,7 +283,7 @@ final class ConsumableScriptInterpreter<P> {
             }
         },(selected,steps) -> entity(selected,owner,player,event,entry) instanceof org.bukkit.entity.Player target
             ? RulePositions.inFront(target.getLocation(),steps) : null,
-            raw -> RuleExpressions.numberValue(raw,n -> number(n,owner,player,event,entry),
+            raw -> RuleExpressions.numberValue(raw,n -> number(n,owner,player,event.lists(),event,entry),
                 (property,object) -> objectText(property,object,owner,player,"","",event,entry)));
         if (located != null && located.world() == null && event.inputs().get("location") instanceof org.bukkit.Location origin)
             return new RulePositions.Point(located.x(),located.y(),located.z(),origin.getWorld().getUID());
@@ -862,7 +862,7 @@ final class ConsumableScriptInterpreter<P> {
                     var origin = eventPoint(values,"location");
                     RuleWorldActions.run(block.type(),block.args(),actor,at,
                         origin != null ? origin.world() : actor == null ? null : actor.getWorld().getUID(),
-                         raw -> RuleExpressions.numberValue(raw,n -> number(n,owner,target,values,entry),
+                         raw -> RuleExpressions.numberValue(raw,n -> number(n,owner,target,lists,values,entry),
                              (property,object) -> objectText(property,object,owner,target,brokenBlock,heldTool,values,entry)));
                 }
                 case "play-sound", "show-particles" -> RuleSignals.run(block.type(), block.args(),
