@@ -7,7 +7,7 @@ import java.util.Set;
 /** Air is measured in ticks; food is measured in hunger points (two per drumstick). */
 public final class RulePlayerLevels {
     public static final Set<String> REPORTERS = Set.of("player-air", "player-max-air", "player-food", "player-max-food");
-    public static final Set<String> SETTERS = Set.of("set-player-air", "set-player-food");
+    public static final Set<String> SETTERS = Set.of("set-player-air", "set-player-food", RulePlayerFire.ACTION);
     private RulePlayerLevels() {}
 
     public static double read(String reporter, Object target) {

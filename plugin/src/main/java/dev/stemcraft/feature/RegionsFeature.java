@@ -34,6 +34,7 @@ import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.block.BlockMultiPlaceEvent;
 import org.bukkit.event.block.BlockSpreadEvent;
 import org.bukkit.event.entity.CreatureSpawnEvent;
+import org.bukkit.event.entity.EntityCombustByEntityEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
@@ -985,6 +986,16 @@ public final class RegionsFeature extends BaseFeature {
                 event.setCancelled(true);
         }, EventPriority.HIGH, true);
         listen(EntityDamageByEntityEvent.class, this::onDamage, EventPriority.HIGH, true);
+        listen(EntityCombustByEntityEvent.class, event -> {
+            Player attacker = playerDamager(event.getCombuster());
+            if (attacker == null) return;
+            Entity victim = event.getEntity();
+            if (victim instanceof Player && !attacker.equals(victim) && denied(victim.getLocation(),attacker,"pvp",null))
+                event.setCancelled(true);
+            else if (victim instanceof Animals && denied(victim.getLocation(),attacker,"damage-animals",null))
+                event.setCancelled(true);
+            // Hostile mobs are not covered by the PvP or damage-animals region flags.
+        }, EventPriority.HIGH, true);
         listen(EntityDamageEvent.class, event -> {
             if (event.getCause() == EntityDamageEvent.DamageCause.FALL
                 && event.getEntity() instanceof Player player

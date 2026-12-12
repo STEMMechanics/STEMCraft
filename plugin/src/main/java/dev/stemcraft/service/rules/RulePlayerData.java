@@ -50,6 +50,21 @@ public final class RulePlayerData {
         else storage.set(ROOT,PersistentDataType.TAG_CONTAINER,data);
     }
 
+    public static java.util.List<String> activeEffects(Object target) {
+        if (!(target instanceof Player player) || !player.isOnline()) return java.util.List.of();
+        return player.getActivePotionEffects().stream().map(effect -> effect.getType().getKey())
+            .map(key -> "minecraft".equals(key.getNamespace()) ? key.getKey() : key.toString())
+            .distinct().sorted().toList();
+    }
+
+    public static boolean hasEffect(Object target,String name) {
+        if (!(target instanceof Player player) || !player.isOnline()) return false;
+        var key = RuleEffectNames.itemKey(name);
+        if (key == null) return false;
+        var effect = org.bukkit.Registry.MOB_EFFECT.get(key);
+        return effect != null && player.hasPotionEffect(effect);
+    }
+
     public static boolean isCrouching(Object target) {
         return target instanceof Player player && player.isOnline() && player.isSneaking();
     }

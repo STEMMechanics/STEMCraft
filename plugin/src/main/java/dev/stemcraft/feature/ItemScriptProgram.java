@@ -3,6 +3,7 @@ package dev.stemcraft.feature;
 import dev.stemcraft.service.rules.RuleListValues;
 import dev.stemcraft.service.rules.RuleMobCounts;
 import dev.stemcraft.service.rules.RulePlayerData;
+import dev.stemcraft.service.rules.RulePlayerFire;
 import dev.stemcraft.service.rules.RuleVariables;
 import dev.stemcraft.service.rules.RulePositions;
 import dev.stemcraft.service.rules.RuleMobSpawns;
@@ -174,6 +175,12 @@ final class ItemScriptProgram {
 
     private static List<Object> list(Map<?,?> source, Context ctx, Frame frame) {
         return switch ((String) source.get("kind")) {
+            case RuleListValues.EFFECTS -> new java.util.ArrayList<>(RulePlayerData.activeEffects(
+                selectedPlayer("player".equals(source.get("player")) ? "current" : "owner",ctx,frame))
+                .stream().map(RuleListValues.TextEntry::new).toList());
+            case RuleListValues.SPLIT -> new java.util.ArrayList<>(RuleListValues.split(
+                textValue(source.get("text"),ctx,frame),textValue(source.get("separator"),ctx,frame)).stream()
+                .map(RuleListValues.TextEntry::new).toList());
             case "online-players" -> new java.util.ArrayList<>(ctx.onlinePlayers());
             case "world-list" -> new java.util.ArrayList<>(ctx.loadedWorlds());
             case "mobs-in-range" -> new java.util.ArrayList<>(RuleMobActions.nearby(ctx.player(),
@@ -238,6 +245,8 @@ final class ItemScriptProgram {
                     case "random-chance" -> RuleExpressions.randomChance(numberValue(condition.get("percent"),ctx,frame));
                     case "number-compare" -> numberCompare(condition,ctx,frame);
                     case "text-equals" -> textCompare(condition,ctx,frame);
+                    case RuleListValues.CONTAINS_TEXT, RuleListValues.ANY_IN, RuleListValues.ALL_IN -> listMembership(condition,ctx,frame);
+                    case RuleExpressions.HAS_EFFECT -> hasEffect(condition,ctx,frame);
                     case "is-player-crouching" -> isCrouching(condition.get("player"),ctx,frame);
                     case "is-player-online" -> playerOnline(ctx,textValue(condition.get("name"),ctx,frame));
                     default -> ctx.respawnPoint() != null;
@@ -254,7 +263,10 @@ final class ItemScriptProgram {
 
     private static RuleExpressions.ObjectTextLookup worldObjects(Context ctx,Frame frame) {
         return RuleExpressions.withBlockAt((property,object) -> worldText(property,object,ctx,frame),
-            value -> RuleWorldActions.blockAt(ctx.player(),location(value,ctx,frame)));
+            value -> RuleWorldActions.blockAt(ctx.player(),location(value,ctx,frame)),
+            source -> RuleListValues.randomText(list(source,ctx,frame).stream()
+                .filter(RuleListValues.TextEntry.class::isInstance).map(RuleListValues.TextEntry.class::cast)
+                .map(RuleListValues.TextEntry::text).toList()));
     }
 
     private static World playerWorld(Context ctx) {
@@ -340,6 +352,16 @@ final class ItemScriptProgram {
         return left != null && right != null && (left.equals(right) != "ne".equals(comparison.get("relation")));
     }
 
+    private static boolean listMembership(Map<?,?> condition,Context ctx,Frame frame) {
+        return RuleListValues.testMembership(condition,value -> textValue(value,ctx,frame),
+            source -> list(source,ctx,frame),RuleListValues::comparisonKey);
+    }
+
+    private static boolean hasEffect(Map<?,?> condition,Context ctx,Frame frame) {
+        var player = selectedPlayer("player".equals(condition.get("player")) ? "current" : "owner",ctx,frame);
+        return RulePlayerData.hasEffect(player,textValue(condition.get("effect"),ctx,frame));
+    }
+
     private static boolean isCrouching(Object reference,Context ctx,Frame frame) {
         return RulePlayerData.isCrouching(selectedPlayer("player".equals(reference) ? "current" : "owner",ctx,frame));
     }
@@ -412,6 +434,14 @@ final class ItemScriptProgram {
                 keys(condition,at + ".if",Set.of("variable"));
                 String name = RuleVariables.name(condition.get("variable"));
                 test = (ctx,frame) -> frame.variables().truth(name);
+            } else if (condition.containsKey("list-membership")) {
+                keys(condition,at + ".if",Set.of("list-membership"));
+                var expression = RuleListValues.membership(map(condition.get("list-membership"),at + ".if.list-membership"),true);
+                test = (ctx,frame) -> listMembership(expression,ctx,frame);
+            } else if (condition.containsKey(RuleExpressions.HAS_EFFECT)) {
+                keys(condition,at + ".if",Set.of(RuleExpressions.HAS_EFFECT));
+                var expression = RuleExpressions.itemHasEffect(map(condition.get(RuleExpressions.HAS_EFFECT),at + ".if.has-effect"));
+                test = (ctx,frame) -> hasEffect(expression,ctx,frame);
             } else if (condition.containsKey("is-player-crouching")) {
                 keys(condition,at + ".if",Set.of("is-player-crouching"));
                 String player = RuleExpressions.itemCrouchPlayer(condition.get("is-player-crouching"));
@@ -594,6 +624,12 @@ final class ItemScriptProgram {
         for (String action : RuleWorldActions.ACTIONS) if (block.containsKey(action)) {
             keys(block,at,Set.of(action));
             var args = RuleWorldActions.validate(action,map(block.get(action),at),true);
+            if (dev.stemcraft.service.rules.RulePlayerMovement.ACTION.equals(action)) {
+                var atPoint = (Map<?,?>)args.get("position");
+                String playerRef = "player".equals(args.get("player")) ? "current" : "owner";
+                return (ctx,frame) -> dev.stemcraft.service.rules.RulePlayerMovement.start(ctx.player(),
+                    selectedPlayer(playerRef,ctx,frame),location(atPoint,ctx,frame));
+            }
             return (ctx,frame) -> RuleWorldActions.run(action,args,ctx.player(),
                 args.get("position") instanceof Map<?,?> pos ? location(pos,ctx,frame) : null,
                 ctx.player() == null ? null : ctx.player().getWorld().getUID(),
@@ -672,6 +708,8 @@ final class ItemScriptProgram {
             Object source = args.get("player");
             if (!"current".equals(source) && !"owner".equals(source)) player(source,at);
             var amount = RuleExpressions.basicNumber(args.get("amount"));
+            if (RulePlayerFire.ACTION.equals(setter))
+                return (ctx,frame) -> RulePlayerFire.ignite(ctx.player(),selectedPlayer(source,ctx,frame),numberValue(amount,ctx,frame));
             return (ctx,frame) -> dev.stemcraft.service.rules.RulePlayerLevels.write(setter,selectedPlayer(source,ctx,frame),numberValue(amount,ctx,frame));
         }
         if (block.containsKey("effect")) {
@@ -687,18 +725,21 @@ final class ItemScriptProgram {
                 if (trigger != Trigger.USE && literal.isInstant())
                     throw invalid(at + ".effect.id", "instant effects are only supported after using the item");
             }
-            int duration = rangedInt(args.get("duration-ticks"), at + ".effect.duration-ticks", 1,
-                trigger == Trigger.USE ? 1200 : 60);
-            int amplifier = rangedInt(args.get("amplifier"), at + ".effect.amplifier", 0, 4);
-            if (literal != null) {
-                var effect = literal;
-                return (ctx, frame) -> ctx.effect(effect, duration, amplifier);
-            }
+            int maximum = trigger == Trigger.USE ? 1200 : 60;
+            Object duration = RuleEffectNames.numberSource(args.get("duration-ticks"),true,1,maximum);
+            Object amplifier = RuleEffectNames.numberSource(args.get("amplifier"),true,0,4);
+            PotionEffectType namedEffect = literal;
             return (ctx, frame) -> {
-                var key = RuleEffectNames.itemKey(textValue(effectName,ctx,frame));
-                var effect = key == null ? null : Registry.MOB_EFFECT.get(key);
+                double ticks = numberValue(duration,ctx,frame);
+                double strength = numberValue(amplifier,ctx,frame);
+                if (!RuleEffectNames.validNumber(ticks,1,maximum) || !RuleEffectNames.validNumber(strength,0,4)) return;
+                var effect = namedEffect;
+                if (effect == null) {
+                    var key = RuleEffectNames.itemKey(textValue(effectName,ctx,frame));
+                    effect = key == null ? null : Registry.MOB_EFFECT.get(key);
+                }
                 if (effect != null && (trigger == Trigger.USE || !effect.isInstant()))
-                    ctx.effect(effect,duration,amplifier);
+                    ctx.effect(effect,(int)ticks,(int)strength);
             };
         }
         if (block.containsKey(RuleRoundScore.ACTION)) {

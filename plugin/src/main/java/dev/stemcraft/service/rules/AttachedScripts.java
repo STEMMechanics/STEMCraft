@@ -17,7 +17,6 @@ import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.damage.DamageSource;
 import org.bukkit.damage.DamageType;
 import org.bukkit.potion.PotionEffect;
-import org.bukkit.potion.PotionEffectType;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -33,7 +32,7 @@ public final class AttachedScripts {
     private static final String ATTACH = "ATTACH";
     private static final Set<String> BODY = Set.of(RuleVariables.SET, RuleVariables.UNSET, "if-expression", "heal", "say", "deal-damage", "cancel-hit",
         "set-player-list", "for-each-player", "add-player-to-list", "remove-player-from-list",
-        "tell", "repeat-times", "give-effect", "set-stack-amount", "clear-list", "plant-flower", "set-player-air", "set-player-food");
+        "tell", "repeat-times", "give-effect", "set-stack-amount", "clear-list", "plant-flower", "set-player-air", "set-player-food", RulePlayerFire.ACTION);
     private static final ThreadLocal<Boolean> RUNNING = ThreadLocal.withInitial(() -> false);
 
     public enum Hat {
@@ -216,15 +215,7 @@ public final class AttachedScripts {
         }
         @Override public void giveEffect(LivingEntity entity, String effect, int level, int seconds) {
             if (entity == null || entity.isDead()) return;
-            var type = switch (effect) {
-                case "speed" -> PotionEffectType.SPEED;
-                case "jump_boost" -> PotionEffectType.JUMP_BOOST;
-                case "night_vision" -> PotionEffectType.NIGHT_VISION;
-                case "slow_falling" -> PotionEffectType.SLOW_FALLING;
-                case "water_breathing" -> PotionEffectType.WATER_BREATHING;
-                case "fire_resistance" -> PotionEffectType.FIRE_RESISTANCE;
-                default -> null;
-            };
+            var type = RuleEffectNames.sharedType(effect);
             // Periodic equipment refreshes leases only. Do not replace a longer or stronger external effect.
             if (type == null) return;
             int ticks = equipped ? Math.min(25, seconds * 20) : seconds * 20;

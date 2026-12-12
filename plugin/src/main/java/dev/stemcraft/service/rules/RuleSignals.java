@@ -31,7 +31,7 @@ public final class RuleSignals {
         "hearts", Particle.HEART,
         "happy", Particle.HAPPY_VILLAGER,
         "poof", Particle.POOF,
-        "cloud", Particle.CLOUD);
+        "cloud", Particle.CLOUD, "flame", Particle.FLAME);
 
     private static final Map<String, String> SOUND_IDS = Map.of(
         "block.note_block.chime", "chime", "block.note_block.bell", "bell",
@@ -79,7 +79,7 @@ public final class RuleSignals {
             String approved = id(literal,sound);
             if (approved == null) throw new IllegalArgumentException(sound
                 ? "Use chime, bell, pling, pop, or level up."
-                : "Use sparkles, hearts, happy, poof, or cloud.");
+                : "Use sparkles, hearts, happy, poof, cloud, or flame.");
             return approved;
         }
         return ordinaryItem ? RuleExpressions.basicTextOperand(value) : RuleExpressions.textOperand(value);

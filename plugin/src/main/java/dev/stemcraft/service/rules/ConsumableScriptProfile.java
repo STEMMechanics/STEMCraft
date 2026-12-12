@@ -20,7 +20,6 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.potion.PotionEffect;
-import org.bukkit.potion.PotionEffectType;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Mob;
 import org.bukkit.entity.Projectile;
@@ -165,15 +164,7 @@ final class ConsumableScriptProfile implements ConsumableScripts {
             public org.bukkit.entity.LivingEntity spawnMobResult(Player player,String mob,RulePositions.Point point) { return RuleMobSpawns.spawn(player,mob,point); }
             public void giveEffect(Player player,String effect,int level,int seconds) {
                 if (!usable(player)) return;
-                var type = switch (effect) {
-                    case "speed" -> PotionEffectType.SPEED;
-                    case "jump_boost" -> PotionEffectType.JUMP_BOOST;
-                    case "night_vision" -> PotionEffectType.NIGHT_VISION;
-                    case "slow_falling" -> PotionEffectType.SLOW_FALLING;
-                    case "water_breathing" -> PotionEffectType.WATER_BREATHING;
-                    case "fire_resistance" -> PotionEffectType.FIRE_RESISTANCE;
-                    default -> null;
-                };
+                var type = RuleEffectNames.sharedType(effect);
                 if (type != null) player.addPotionEffect(new PotionEffect(type,seconds*20,level-1));
             }
             public void plant(Player player,String flower,RulePositions.Point point) { plantAt(player,flower,point); }

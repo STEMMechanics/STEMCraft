@@ -125,6 +125,7 @@ public final class ItemUseScriptEditor {
             block("set-stack-amount", "set amount of", "items", ANY, List.of(Map.of("id","stack","kind","mutable-stack"),
                 Map.of("id","amount","kind","number-value")), false),
             playerLevelSetter("set-player-air","set remaining air of",300), playerLevelSetter("set-player-food","set food level of",20),
+            playerLevelSetter(RulePlayerFire.ACTION,"set",5),
             listChange("add-player-to-list","add player","to list"),
             listChange("remove-player-from-list","remove player","from list"),
             dropWrite("replace-drops","replace drops with"), dropWrite("add-to-drops","add to drops"),
@@ -260,6 +261,8 @@ public final class ItemUseScriptEditor {
                     : condition.containsKey("drop-location-clear") ? Map.<String,Object>of("op","drop-location-clear",
                         "position",RulePositions.normalizeItemLocation(condition.get("drop-location-clear")))
                     : condition.get("position-compare") instanceof Map<?,?> positions ? RulePositions.normalizeItemComparison(positions)
+                    : condition.containsKey("list-membership") ? RuleListValues.membership(map(condition.get("list-membership")),true)
+                    : condition.containsKey(RuleExpressions.HAS_EFFECT) ? RuleExpressions.itemHasEffect(map(condition.get(RuleExpressions.HAS_EFFECT)))
                     : condition.containsKey("is-player-crouching") ? Map.of("op","is-player-crouching","player",
                         RuleExpressions.itemCrouchPlayer(condition.get("is-player-crouching")))
                     : condition.containsKey("is-player-online") ? Map.of("op","is-player-online","name",
@@ -368,7 +371,8 @@ public final class ItemUseScriptEditor {
                 var effect = map(row.get("effect"));
                 checkPlayer(effect);
                 return Map.<String,Object>of("type","effect","effect",RuleEffectNames.source(effect.get("id"),true),
-                    "duration-ticks",whole(effect.get("duration-ticks"),1,1200),"amplifier",whole(effect.get("amplifier"),0,4));
+                    "duration-ticks",RuleEffectNames.numberSource(effect.get("duration-ticks"),true,1,1200),
+                    "amplifier",RuleEffectNames.numberSource(effect.get("amplifier"),true,0,4));
             }
             throw invalid("Unsupported item action.");
         }).toList();
@@ -419,6 +423,12 @@ public final class ItemUseScriptEditor {
                         case "boolean" -> {
                             if (!(condition.get("value") instanceof Boolean flag)) throw invalid("Choose a Boolean value.");
                             yield Map.of("boolean",flag);
+                        }
+                        case RuleListValues.CONTAINS_TEXT, RuleListValues.ANY_IN, RuleListValues.ALL_IN ->
+                            Map.of("list-membership",RuleListValues.membership(condition,true));
+                        case RuleExpressions.HAS_EFFECT -> {
+                            var expression = RuleExpressions.itemHasEffect(condition);
+                            yield Map.of(RuleExpressions.HAS_EFFECT,Map.of("player",expression.get("player"),"effect",expression.get("effect")));
                         }
                         case "is-player-crouching" -> Map.of("is-player-crouching",
                             RuleExpressions.itemCrouchPlayer(condition.get("player")));
@@ -471,7 +481,7 @@ public final class ItemUseScriptEditor {
                     "name",RuleListValues.name(node.get("name")),"player-name",string(node.get("player-name"))));
                 case "heal" -> Map.<String,Object>of(type,Map.of("player",healPlayer(node.get("who")),
                     "hearts",RuleExpressions.basicNumber(node.get("hearts"))));
-                case "set-player-air", "set-player-food" -> Map.<String,Object>of(type,Map.of(
+                case "set-player-air", "set-player-food", RulePlayerFire.ACTION -> Map.<String,Object>of(type,Map.of(
                     "player","owner".equals(healPlayer(node.get("who"))) ? PLAYER.get("player") : "current",
                     "amount",RuleExpressions.basicNumber(node.get("amount"))));
                 case "clear-list" -> Map.<String,Object>of(type,RuleListValues.clearSource(node.get("list")));
@@ -488,7 +498,8 @@ public final class ItemUseScriptEditor {
                 case "effect" -> {
                     Object effect = RuleEffectNames.source(node.get("effect"),true);
                     yield Map.<String,Object>of("effect",Map.of("player","event.player","id",effect,
-                        "duration-ticks",whole(node.get("duration-ticks"),1,USE.equals(event) ? 1200 : 60),"amplifier",whole(node.get("amplifier"),0,4)));
+                        "duration-ticks",RuleEffectNames.numberSource(node.get("duration-ticks"),true,1,USE.equals(event) ? 1200 : 60),
+                        "amplifier",RuleEffectNames.numberSource(node.get("amplifier"),true,0,4)));
                 }
                 case RuleRoundScore.ACTION -> {
                     RuleRoundScore.requireEvent(event);

@@ -23,7 +23,7 @@ import java.util.UUID;
 /** Small, explicitly located and bounded workshop actions. Never load chunks or bypass the world’s build protections. */
 public final class RuleWorldActions {
     public static final String DROP_ITEM = "drop-item-at";
-    public static final Set<String> ACTIONS = Set.of("place-workshop-block", "flash-lamp", "bounce-player", "switch-stage-lamp-on", "switch-stage-lamp-off",WorkshopFloor.ACTION,"plant-workshop-plot",DROP_ITEM);
+    public static final Set<String> ACTIONS = Set.of(RulePlayerMovement.ACTION,"place-workshop-block", "flash-lamp", "bounce-player", "switch-stage-lamp-on", "switch-stage-lamp-off",WorkshopFloor.ACTION,"plant-workshop-plot",DROP_ITEM,RuleFlames.ACTION);
     static final String PLANT_PLOT = "plant-workshop-plot";
     private static final Set<Material> RESTRICTED_PLACEMENTS = Set.of(
         Material.BARRIER, Material.LIGHT, Material.STRUCTURE_VOID, Material.COMMAND_BLOCK,
@@ -47,7 +47,11 @@ public final class RuleWorldActions {
                 Map.of("id","amount","kind","number-value","label","count","initial",1,"min",1,"max",64),position("at"))),
             descriptor("place-workshop-block","set block","blocks",contexts,List.of(
                 Map.of("id","material","label","","kind","action-message","initial","white_wool"),position("at"))),
+            descriptor(RulePlayerMovement.ACTION,"move","target",contexts,List.of(
+                Map.of("id","player","kind","action-player","label",""),position("toward"))),
             descriptor("flash-lamp","flash redstone lamp","blocks",contexts,List.of(position("at"))),
+            descriptor(RuleFlames.ACTION,"leave a flame","blocks",contexts,List.of(position("at"),
+                Map.of("id","seconds","kind","number-value","label","for","initial",2,"min",1,"max",RuleFlames.MAX_SECONDS))),
             descriptor(WorkshopFloor.ACTION,"hide wool block","blocks",contexts,List.of(position("at"),
                 Map.of("id","seconds","kind","number","label","for","suffix","sec","min",1,"max",20,"initial",5))),
             descriptor(PLANT_PLOT,"plant","blocks",contexts,List.of(
@@ -78,6 +82,11 @@ public final class RuleWorldActions {
             return Map.of("who",who,"height",level.intValue());
         }
         var at = ordinary ? RulePositions.normalizeItemLocation(args.get("position")) : RulePositions.normalize(args.get("position"));
+        if (RulePlayerMovement.ACTION.equals(action)) return Map.of("position",at,
+            "player",RulePlayerMovement.playerSource(args.get("player"),ordinary));
+        if (RuleFlames.ACTION.equals(action)) return Map.of("position",at,
+            "seconds",ordinary ? RuleExpressions.basicNumber(args.get("seconds"))
+                : RuleExpressions.numberOperand(args.get("seconds"),(op,reporter,input) -> reporter));
         if (DROP_ITEM.equals(action)) return Map.of("position",at,
             "material",dropId(args.get("material")),
             "amount",RuleExpressions.basicNumber(args.get("amount")));
@@ -136,6 +145,10 @@ public final class RuleWorldActions {
         if (at == null) return;
         if (anchor != null && (!anchor.getWorld().equals(at.getWorld())
             || anchor.getLocation().distanceSquared(at) > 64)) return;
+        if (RuleFlames.ACTION.equals(action)) {
+            if (anchor instanceof Player player) RuleFlames.leave(player,at,numbers.applyAsDouble(args.get("seconds")));
+            return;
+        }
         if (DROP_ITEM.equals(action)) {
             if (anchor instanceof Player player && eligible(player) && clearForDrop(at)
                 && (player.getGameMode() != GameMode.CREATIVE || player.hasPermission("stemcraft.creative.override.drop_items"))) {

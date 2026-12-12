@@ -24,6 +24,10 @@ const path = require('node:path');
           fields:[{id:'material',kind:'action-message',label:'',initial:'white_wool'},{id:'position',kind:'position',label:'at'}]},
         {id:'unset-variable',label:'unset',category:'variable',contexts:['WORN'],children:'',
           fields:[{id:'variable-name',kind:'variable-name'}]},
+        {id:'give-effect',label:'give',category:'target',contexts:['WORN'],children:'',fields:[
+          {id:'effect',kind:'action-message',label:'status effect',initial:'speed'},
+          {id:'level',kind:'number',label:'level',min:1,max:3,initial:1},
+          {id:'duration',kind:'number',label:'for',min:1,max:30,initial:10,suffix:'sec'}]},
         {id:'if-expression',label:'if',category:'control',contexts:['WORN'],children:'WORN',
           fields:[{id:'test',kind:'expression'}]},
         {id:'say',label:'say',category:'action',contexts:['WORN'],children:'',fields:[{id:'message',kind:'say-value'}]}
@@ -130,7 +134,16 @@ const path = require('node:path');
         ]},
         {type:'if-expression',test:{op:'location-is-solid',position:location},children:[
           {type:'place-workshop-block',position:location,material:'white_wool'},
-          {type:'say',message:{kind:'text',value:{property:'player-name',kind:'owner'}}}
+          {type:'say',message:{kind:'text',value:{property:'player-name',kind:'owner'}}},
+          {type:'give-effect',effect:'wither',duration:{reporter:'arithmetic',operator:'add',left:2,right:3},level:2},
+          {type:'if-expression',test:{op:'has-effect',player:'owner',effect:'wither'},children:[
+            {type:'give-effect',effect:{'text-op':'random-text-from-list',list:{kind:'split-text',text:'weakness|slowness',separator:'|'}},
+              duration:2,level:1}
+          ]},
+          {type:'if-expression',test:{op:'text-in-list',text:'WITHER',list:{kind:'player-effects',player:'owner'}},
+            children:[{type:'say',message:{kind:'text',value:'Has Wither'}}]},
+          {type:'if-expression',test:{op:'any-list-items-in',left:{kind:'split-text',text:'wither|slowness',separator:'|'},right:{kind:'player-effects',player:'owner'}},
+            children:[{type:'say',message:{kind:'text',value:'Any'}}]}
         ]}
       ];
       Blockly.getMainWorkspace().dispose();
@@ -140,7 +153,11 @@ const path = require('node:path');
       if (!material) throw new Error(JSON.stringify({blocks:workspace.getAllBlocks(false).map(x=>x.type), raw:input.value}));
       const raw=JSON.parse(document.querySelector('[name=rule]').value)[0].children[0].children;
       const setBlock=workspace.getAllBlocks(false).find(block=>block.type.endsWith('_place_workshop_block'));
-      return {setBlockLabel:setBlock.inputList.map(input=>input.fieldRow.map(field=>field.getText()).join(' ')).join(' ').trim(),
+      const effect=workspace.getAllBlocks(false).find(block=>block.type.endsWith('_give_effect'));
+      const dropdown=effect.getInputTargetBlock('ACTION_effect');
+      if (!(dropdown.getField('EFFECT') instanceof Blockly.FieldDropdown)) throw new Error('Missing effect dropdown');
+      if (effect.getInputTargetBlock('EFFECT_level').getFieldValue('NUMBER') !== 2) throw new Error('Missing numeric shadow');
+      return {effectChoices:dropdown.getField('EFFECT').getOptions(false).map(([,value])=>value),setBlockLabel:setBlock.inputList.map(input=>input.fieldRow.map(field=>field.getText()).join(' ')).join(' ').trim(),
         setBlockSockets:setBlock.inputList.map(input=>input.name),
         direct:material.getInputTargetBlock('OBJECT').type.endsWith('_coordinates'),
         hasLocation:material.getInput('OBJECT').connection.getCheck().includes('StemcraftPosition'),
@@ -160,6 +177,15 @@ const path = require('node:path');
     assert.equal(newBlockRoundTrip.raw[2].children[0].type,'place-workshop-block');
     assert.equal(newBlockRoundTrip.raw[2].children[0].material,'white_wool');
     assert.deepEqual(newBlockRoundTrip.raw[2].children[1].message.value,{property:'player-name',kind:'owner'});
+    assert.ok(newBlockRoundTrip.effectChoices.includes('wither'));
+    assert.deepEqual(newBlockRoundTrip.raw[2].children[2].duration,{reporter:'arithmetic',operator:'add',left:2,right:3});
+    assert.deepEqual(newBlockRoundTrip.raw[2].children[3].test,{op:'has-effect',player:'owner',effect:'wither'});
+    assert.deepEqual(newBlockRoundTrip.raw[2].children[3].children[0].effect,{
+      'text-op':'random-text-from-list',list:{kind:'split-text',text:'weakness|slowness',separator:'|'}
+    });
+    assert.deepEqual(newBlockRoundTrip.raw[2].children[4].test,{op:'text-in-list',text:'WITHER',list:{kind:'player-effects',player:'owner'}});
+    assert.deepEqual(newBlockRoundTrip.raw[2].children[5].test,{op:'any-list-items-in',
+      left:{kind:'split-text',text:'wither|slowness',separator:'|'},right:{kind:'player-effects',player:'owner'}});
     await showVariables();
     const palette = await page.evaluate(() => {
       const flyout=Blockly.getMainWorkspace().getToolbox().getFlyout();

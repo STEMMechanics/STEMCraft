@@ -26,10 +26,22 @@ class RuleEffectNamesTest {
         });
         var rules = start(List.of(
             effect("Water Breathing"),effect(join("night ", "vision")),
+            Map.of("type","give-effect","effect",Map.of("text-op","random-text-from-list",
+                    "list",Map.of("kind","split-text","text","wither","separator","|")),
+                "level",Map.of("reporter","arithmetic","operator","add","left",1,"right",1),
+                "duration",Map.of("reporter","arithmetic","operator","multiply","left",2,"right",3)),
             effect(join("minecraft:", "instant_health")),effect(join("wrong:", "speed"))));
         engine.run(ConsumableScriptBlocks.validate(rules),"player","player",false,n -> fail());
-        assertEquals(List.of("water_breathing:1:10","night_vision:1:10"),effects);
+        assertEquals(List.of("water_breathing:1:10","night_vision:1:10","wither:2:6"),effects);
         assertThrows(IllegalArgumentException.class,() -> ConsumableScriptBlocks.validate(start(List.of(effect("instant health")))));
+    }
+
+    @Test void splitUsesLiteralSeparatorsAndBoundsTheList() {
+        assertEquals(List.of("wither","weakness","slowness"),RuleListValues.split("wither|weakness|slowness","|"));
+        assertEquals(List.of("a","","b"),RuleListValues.split("a..b","."));
+        assertEquals(List.of(),RuleListValues.split("abc",""));
+        assertEquals(24,RuleListValues.split("a|".repeat(35),"|").size());
+        assertEquals("weakness",RuleListValues.randomText(List.of("weakness")));
     }
 
     private static Map<String,Object> effect(Object name) {

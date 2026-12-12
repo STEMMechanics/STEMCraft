@@ -189,7 +189,8 @@ public final class RuleVariables {
                 yield Map.of("kind","text","value",text);
             }
             case "condition" -> {
-                if (!(input instanceof Map<?,?> condition) || !java.util.Set.of("random-chance","has-respawn-point","variable-truth",IS_UNSET,"boolean","is-player-online","is-player-crouching","number-compare","text-equals","position-compare",RuleExpressions.LOCATION_SOLID).contains(String.valueOf(condition.get("op"))))
+                if (!(input instanceof Map<?,?> condition) || !java.util.Set.of("random-chance","has-respawn-point","variable-truth",IS_UNSET,"boolean","is-player-online","is-player-crouching","number-compare","text-equals","position-compare",RuleExpressions.LOCATION_SOLID,RuleExpressions.HAS_EFFECT,
+                    RuleListValues.CONTAINS_TEXT,RuleListValues.ANY_IN,RuleListValues.ALL_IN).contains(String.valueOf(condition.get("op"))))
                     throw new IllegalArgumentException("Connect a supported item condition.");
                 String op = String.valueOf(condition.get("op"));
                 if (RuleExpressions.LOCATION_SOLID.equals(op)) yield Map.of("kind",kind,"value",
@@ -203,6 +204,8 @@ public final class RuleVariables {
                 if ("boolean".equals(op) && condition.get("value") instanceof Boolean supplied)
                     yield Map.of("kind",kind,"value",Map.of("op",op,"value",supplied));
                 if ("has-respawn-point".equals(op)) yield Map.of("kind",kind,"value",Map.of("op",op));
+                if (RuleListValues.membershipOp(op)) yield Map.of("kind",kind,"value",RuleListValues.membership(condition,true));
+                if (RuleExpressions.HAS_EFFECT.equals(op)) yield Map.of("kind",kind,"value",RuleExpressions.itemHasEffect(condition));
                 if ("is-player-crouching".equals(op))
                     yield Map.of("kind",kind,"value",Map.of("op",op,"player",
                         RuleExpressions.itemCrouchPlayer(condition.get("player"))));

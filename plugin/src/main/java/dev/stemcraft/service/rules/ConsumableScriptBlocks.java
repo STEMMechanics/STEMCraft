@@ -84,6 +84,8 @@ final class ConsumableScriptBlocks {
             new Field("who","Player",0,0,"owner"), num("amount","Air ticks",0,Integer.MAX_VALUE,300))),
         new Block("set-player-food", "set food level of", "target", PEOPLE, null, List.of(
             new Field("who","Player",0,0,"owner"), num("amount","Food points",0,20,20))),
+        new Block(RulePlayerFire.ACTION, "set", "target", PEOPLE, null, List.of(
+            new Field("who","Player",0,0,"owner"), num("amount","Seconds",0,RulePlayerFire.MAX_SECONDS,5))),
         new Block("plant-flower", "plant", "world", PEOPLE, null, List.of(
             new Field("flower","Flower",1,40,"poppy"),new Field("position","Position",0,0,Map.of()))),
         new Block("cancel-hit", "cancel incoming damage", "action", Set.of(Context.DAMAGE), null, List.of()),
@@ -618,6 +620,7 @@ final class ConsumableScriptBlocks {
         return switch (String.valueOf(value.get("kind"))) {
             case "list", "variable" -> locals.getOrDefault(name,"unknown");
             case "world-list" -> "world";
+            case RuleListValues.SPLIT, RuleListValues.EFFECTS -> "text";
             case "mobs-in-range" -> "mob";
             case "event-list" -> {
                 String type = event.get(name);
@@ -917,6 +920,8 @@ final class ConsumableScriptBlocks {
                     args.put("who",value);
                 } else if ("mob".equals(field.id())) {
                     args.put(field.id(),RuleMobSpawns.vanillaSource(value,false));
+                } else if ("give-effect".equals(kind) && Set.of("level","duration").contains(field.id())) {
+                    args.put(field.id(),RuleEffectNames.numberSource(value,false,field.min(),field.max()));
                 } else if ("effect".equals(field.id())) {
                     args.put(field.id(),RuleEffectNames.source(value,false));
                 } else if ("flower".equals(field.id())) {

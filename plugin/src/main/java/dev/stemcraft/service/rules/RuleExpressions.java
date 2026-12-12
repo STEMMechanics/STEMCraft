@@ -4,6 +4,7 @@ import java.util.Map;
 
 /** Bounded, composable boolean operators shared by rule domains. */
 public final class RuleExpressions {
+    public static final String HAS_EFFECT = "has-effect";
     public static final String PLAYER_NAME = "player-name";
     public static final String LOCATION_SOLID = "location-is-solid";
     private static final int MAX_DEPTH = 7;
@@ -23,12 +24,39 @@ public final class RuleExpressions {
         String value(String property, String object);
 
         default String blockAt(String property, Map<?,?> position) { return null; }
+        default String randomText(Map<?,?> list) { return ""; }
         default boolean solidAt(Map<?,?> position) { return false; }
+        default boolean hasEffect(String player,String name) { return false; }
+        default java.util.List<?> listEntries(Map<?,?> source) { return java.util.List.of(); }
     }
 
     public static ObjectTextLookup withBlockAt(ObjectTextLookup existing,
             java.util.function.Function<Map<?,?>,org.bukkit.block.Block> blocks) {
+        return withBlockAt(existing,blocks,existing::randomText);
+    }
+
+    public static ObjectTextLookup withBlockAt(ObjectTextLookup existing,
+            java.util.function.Function<Map<?,?>,org.bukkit.block.Block> blocks,
+            java.util.function.Function<Map<?,?>,String> randomTexts) {
+        return withBlockAt(existing,blocks,randomTexts,existing::hasEffect);
+    }
+
+    static ObjectTextLookup withBlockAt(ObjectTextLookup existing,
+            java.util.function.Function<Map<?,?>,org.bukkit.block.Block> blocks,
+            java.util.function.Function<Map<?,?>,String> randomTexts,
+            java.util.function.BiPredicate<String,String> playerEffects) {
+        return withBlockAt(existing,blocks,randomTexts,playerEffects,existing::listEntries);
+    }
+
+    static ObjectTextLookup withBlockAt(ObjectTextLookup existing,
+            java.util.function.Function<Map<?,?>,org.bukkit.block.Block> blocks,
+            java.util.function.Function<Map<?,?>,String> randomTexts,
+            java.util.function.BiPredicate<String,String> playerEffects,
+            java.util.function.Function<Map<?,?>,? extends java.util.List<?>> lists) {
         return new ObjectTextLookup() {
+            @Override public java.util.List<?> listEntries(Map<?,?> source) { return lists.apply(source); }
+            @Override public boolean hasEffect(String player,String name) { return playerEffects.test(player,name); }
+            @Override public String randomText(Map<?,?> list) { return randomTexts.apply(list); }
             @Override public String value(String property, String object) { return existing.value(property,object); }
 
             @Override public boolean solidAt(Map<?,?> position) { return isSolid(blocks.apply(position)); }
@@ -87,6 +115,10 @@ public final class RuleExpressions {
         if ("text-equals".equals(op)) {
             return Map.of("op",op,"relation",expr.containsKey("relation") ? equality(expr.get("relation")) : "eq","left",textOperand(expr.get("left"),values,1),"right",textOperand(expr.get("right"),values,1));
         }
+        if (RuleListValues.membershipOp(op))
+            return RuleListValues.membership(expr,false,value -> textOperand(value,values,depth+1));
+        if (HAS_EFFECT.equals(op)) return Map.of("op",op,"player",requiredPlayer(expr.get("player"),true,"Has Effect"),
+            "effect",textOperand(expr.get("effect"),values,depth+1));
         if ("is-player-crouching".equals(op)) return Map.of("op",op,"player",crouchPlayer(expr.get("player"),true));
         if ("is-player-online".equals(op)) return Map.of("op",op,"name",textOperand(expr.get("name"),values,depth+1));
         if ("has-item".equals(op)) return Map.of("op",op,"material",itemId(expr.get("material")),
@@ -137,6 +169,8 @@ public final class RuleExpressions {
         if (depth > MAX_DEPTH) throw new IllegalArgumentException("Use at most seven nested text and maths blocks.");
         if (raw instanceof String literal && literal.length() <= 512) return literal;
         if (raw instanceof Map<?,?> query) {
+            if (RuleListValues.RANDOM_TEXT.equals(query.get("text-op"))) return Map.of("text-op",RuleListValues.RANDOM_TEXT,
+                "list",RuleListValues.textSource(query.get("list"),true,value -> basicTextOperand(value,depth+1)));
             if (query.get("text-op") instanceof String id && RuleTextOperations.TEXT.contains(id))
                 return RuleTextOperations.normalize(query,id,false,
                     value -> basicTextOperand(value,depth+1),value -> basicNumber(value,depth+1));
@@ -179,6 +213,7 @@ public final class RuleExpressions {
                                         ObjectTextLookup extra) {
         if (raw instanceof String literal) return literal;
         if (!(raw instanceof Map<?,?> query)) return null;
+        if (RuleListValues.RANDOM_TEXT.equals(query.get("text-op"))) return extra.randomText((Map<?,?>)query.get("list"));
         if (query.get("text-op") instanceof String id && RuleTextOperations.TEXT.contains(id))
             return RuleTextOperations.text(query,id,value -> basicTextValue(value,variables,numbers,extra),numbers);
         if (!(query.get("kind") instanceof String name)) return null;
@@ -218,6 +253,9 @@ public final class RuleExpressions {
 
     private static Object textOperand(Object raw, ValueNormalizer values, int depth) {
         if (depth > MAX_DEPTH) throw new IllegalArgumentException("Use at most seven nested text and maths blocks.");
+        if (raw instanceof Map<?,?> query && RuleListValues.RANDOM_TEXT.equals(query.get("text-op")))
+            return Map.of("text-op",RuleListValues.RANDOM_TEXT,
+                "list",RuleListValues.textSource(query.get("list"),false,value -> textOperand(value,values,depth+1)));
         if (raw instanceof Map<?,?> query && query.get("text-op") instanceof String id && RuleTextOperations.TEXT.contains(id))
             return RuleTextOperations.normalize(query,id,false,v -> textOperand(v,values,depth+1),v -> numberOperand(v,values,depth+1));
         if (raw instanceof Map<?,?> query) {
@@ -267,6 +305,7 @@ public final class RuleExpressions {
     static String textValue(Object operand, ObjectTextLookup objects, NumberLookup numbers) {
         if (operand instanceof String text) return text;
         var value = (Map<?,?>) operand;
+        if (RuleListValues.RANDOM_TEXT.equals(value.get("text-op"))) return objects.randomText((Map<?,?>)value.get("list"));
         if (value.get("text-op") instanceof String id && RuleTextOperations.TEXT.contains(id))
             return RuleTextOperations.text(value,id,v -> textValue(v,objects,numbers),v -> numberValue(v,numbers,objects));
         if ("block-at".equals(value.get("kind"))) return blockTextValue(value,objects);
@@ -282,10 +321,19 @@ public final class RuleExpressions {
         return crouchPlayer(input,false);
     }
 
+    public static Map<String,Object> itemHasEffect(Map<?,?> condition) {
+        return Map.of("op",HAS_EFFECT,"player",requiredPlayer(condition.get("player"),false,"Has Effect"),
+            "effect",basicTextOperand(condition.get("effect")));
+    }
+
     private static String crouchPlayer(Object input,boolean allowParameter) {
+        return requiredPlayer(input,allowParameter,"Is Crouching");
+    }
+
+    static String requiredPlayer(Object input,boolean allowParameter,String block) {
         if ("owner".equals(input) || "player".equals(input) || (allowParameter && TypedProcedures.isAlias(input)))
             return (String)input;
-        throw new IllegalArgumentException("Connect a player to Is Crouching.");
+        throw new IllegalArgumentException("Connect a player to " + block + ".");
     }
 
     private static String playerSource(Map<?,?> raw) {
@@ -482,7 +530,10 @@ public final class RuleExpressions {
                 };
             }
 
+            @Override public String randomText(Map<?,?> list) { return extra.randomText(list); }
             @Override public boolean solidAt(Map<?,?> position) { return extra.solidAt(position); }
+            @Override public boolean hasEffect(String player,String name) { return extra.hasEffect(player,name); }
+            @Override public java.util.List<?> listEntries(Map<?,?> source) { return extra.listEntries(source); }
             @Override public String blockAt(String property,Map<?,?> position) { return extra.blockAt(property,position); }
         };
     }
@@ -566,6 +617,9 @@ public final class RuleExpressions {
                 String name = textValue(expr.get("name"),objects,numbers);
                 yield name != null && "true".equals(objects.value("player-online",name));
             }
+            case RuleListValues.CONTAINS_TEXT, RuleListValues.ANY_IN, RuleListValues.ALL_IN ->
+                RuleListValues.testMembership(expr,value -> textValue(value,objects,numbers),objects::listEntries,java.util.function.Function.identity());
+            case HAS_EFFECT -> objects.hasEffect((String)expr.get("player"),textValue(expr.get("effect"),objects,numbers));
             case "is-player-crouching" -> "true".equals(objects.value(op,(String)expr.get("player")));
             case "has-item" -> numbers.value(Map.of("reporter","item-count","material",expr.get("material"),"player",expr.containsKey("player") ? expr.get("player") : "player")) > 0;
             default -> comparison.compare(op, String.valueOf(expr.get("source")), expr.get("value"));

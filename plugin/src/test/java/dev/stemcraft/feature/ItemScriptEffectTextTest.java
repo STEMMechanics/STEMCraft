@@ -50,6 +50,30 @@ class ItemScriptEffectTextTest {
         }
     }
 
+    @Test void computedDurationAndAmplifierCanApplyWitherButOutOfRangeIsSkipped() {
+        MockBukkit.mock();
+        try {
+            var duration = Map.of("reporter","arithmetic","operator","multiply","left",20,"right",5);
+            var amp = Map.of("reporter","arithmetic","operator","subtract","left",1,"right",1);
+            var randomFromList = Map.of("text-op","random-text-from-list",
+                "list",Map.of("kind","split-text","text","wither","separator","|"));
+            var rules = events("item-use",List.of(
+                Map.of("effect",Map.of("player","event.player","id",randomFromList,"duration-ticks",duration,"amplifier",amp)),
+                Map.of("effect",Map.of("player","event.player","id","minecraft:weakness","duration-ticks",duration,"amplifier",
+                    Map.of("reporter","arithmetic","operator","add","left",3,"right",3)))));
+            var view = ItemUseScriptEditor.editor(rules,null);
+            assertEquals("rule-list",view.type());
+            var nativeRules = ItemUseScriptEditor.toNative(new Gson().fromJson(view.value(),List.class));
+            var program = ItemScriptProgram.compileEvents(nativeRules,"item").get(ItemScriptProgram.Trigger.USE).program();
+            var context = mock(ItemScriptProgram.Context.class);
+            program.run(context);
+            verify(context).effect(PotionEffectType.WITHER,100,0);
+            verifyNoMoreInteractions(context);
+        } finally {
+            MockBukkit.unmock();
+        }
+    }
+
     private static List<?> events(String event,List<Map<String,Object>> children) {
         return List.of(Map.of("event",event,"do",children));
     }
