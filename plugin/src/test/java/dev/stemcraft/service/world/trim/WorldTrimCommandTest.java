@@ -7,10 +7,16 @@ import dev.stemcraft.api.service.config.ConfigService;
 import dev.stemcraft.api.service.world.WorldService;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
+import org.bukkit.Location;
+import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.StandardOpenOption;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -74,7 +80,182 @@ class WorldTrimCommandTest {
         }
     }
 
-    private record Fixture(WorldTrimCommand command,ChunkEditTracker tracker,UUID uuid,Path region,byte[] original,
+    @Test void livePreviewDoesNotEvictOrWriteAndConfirmationSavesUnloadsTrimsAndReloads() throws Exception {
+        var f = fixture(true);
+        var live = live(f);
+        try (var bukkit = mockStatic(Bukkit.class);
+             var channel = FileChannel.open(f.region().getParent().getParent().resolve("session.lock"),StandardOpenOption.WRITE);
+             var lock = channel.lock()) {
+            stubBukkit(bukkit,f,live);
+            var preview = command();
+            f.command().execute(preview);
+            verify(preview).warn(contains("moves anyone"));
+            verifyNoInteractions(live.player());
+            verify(f.worlds(),never()).unloadWorld(anyString(),anyBoolean());
+            assertArrayEquals(f.original(),Files.readAllBytes(f.region()));
+
+            when(live.player().teleport(live.spawn())).thenAnswer(call -> {
+                when(live.player().getWorld()).thenReturn(live.primary());
+                when(live.target().getPlayers()).thenReturn(List.of());
+                return true;
+            });
+            when(f.worlds().unloadWorld("survival",true)).thenAnswer(call -> {
+                assertArrayEquals(f.original(),Files.readAllBytes(f.region()));
+                // Saving may alter unrelated data and write new timestamps; the selected slots are unchanged.
+                byte[] saved = f.original().clone();
+                ByteBuffer.wrap(saved).putInt(4096+4,42);
+                Files.write(f.region(),saved);
+                lock.release();
+                live.loaded().set(false);
+                return true;
+            });
+            when(f.worlds().loadWorld("survival")).thenAnswer(call -> {
+                // The approved chunk has been removed, the other chunk is untouched, and the lock is released.
+                var result = ByteBuffer.wrap(Files.readAllBytes(f.region()));
+                assertNotEquals(0,result.getInt(0));
+                assertEquals(0,result.getInt(4));
+                try (var unlocked = channel.tryLock()) { assertNotNull(unlocked); }
+                return live.target();
+            });
+
+            var confirm = command("confirm");
+            f.command().execute(confirm);
+            var ordered = inOrder(live.player(),f.worlds(),f.tracker());
+            ordered.verify(live.player()).teleport(live.spawn());
+            ordered.verify(f.worlds()).unloadWorld("survival",true);
+            ordered.verify(f.tracker()).forgetTrimmed(f.uuid(),List.of(new ChunkEditTracker.Chunk(1,0)));
+            ordered.verify(f.worlds()).loadWorld("survival");
+            verify(confirm).info("survival is loaded again.");
+            try (var backups = Files.list(temporary.resolve("plugin/chunk-trim/backups"))) {
+                byte[] backup = Files.readAllBytes(backups.findFirst().orElseThrow().resolve("region/r.0.0.mca"));
+                assertEquals(42,ByteBuffer.wrap(backup).getInt(4096+4));
+            }
+        }
+    }
+
+    @Test void rejectedTeleportDoesNotUnloadOrTouchRegionFiles() throws Exception {
+        var f = fixture(true);
+        var live = live(f);
+        try (var bukkit = mockStatic(Bukkit.class)) {
+            stubBukkit(bukkit,f,live);
+            f.command().execute(command());
+            var confirm = command("confirm");
+            f.command().execute(confirm);
+            verify(confirm).error(contains("Could not move Alex"));
+            verify(f.worlds(),never()).unloadWorld(anyString(),anyBoolean());
+            assertArrayEquals(f.original(),Files.readAllBytes(f.region()));
+        }
+    }
+
+    @Test void refusesPrimaryWorldBeforeMovingPlayers() throws Exception {
+        var f = fixture(true);
+        var live = live(f);
+        try (var bukkit = mockStatic(Bukkit.class)) {
+            stubBukkit(bukkit,f,live);
+            bukkit.when(Bukkit::getWorlds).thenReturn(List.of(live.target(),live.primary()));
+            f.command().execute(command());
+            var confirm = command("confirm");
+            f.command().execute(confirm);
+            verify(confirm).error(contains("cannot unload its primary world"));
+            verifyNoInteractions(live.player());
+            verify(f.worlds(),never()).unloadWorld(anyString(),anyBoolean());
+        }
+    }
+
+    @Test void refusedUnloadOrWorldTicksNeverReachDiskReplacement() throws Exception {
+        var f = fixture(true);
+        var live = live(f);
+        when(live.target().getPlayers()).thenReturn(List.of());
+        try (var bukkit = mockStatic(Bukkit.class)) {
+            stubBukkit(bukkit,f,live);
+            bukkit.when(Bukkit::isTickingWorlds).thenReturn(true);
+            f.command().execute(command());
+            var ticking = command("confirm");
+            f.command().execute(ticking);
+            verify(ticking).error(contains("ticking worlds"));
+            verify(f.worlds(),never()).unloadWorld(anyString(),anyBoolean());
+            bukkit.when(Bukkit::isTickingWorlds).thenReturn(false);
+            f.command().execute(command());
+            var refused = command("confirm");
+            f.command().execute(refused);
+            verify(refused).error(contains("refused to save and unload"));
+            verify(f.worlds()).unloadWorld("survival",true);
+            verify(f.worlds(),never()).loadWorld(anyString());
+            assertArrayEquals(f.original(),Files.readAllBytes(f.region()));
+        }
+    }
+
+    @Test void changedCandidateDuringSaveRefusesTrimAndReloads() throws Exception {
+        var f = fixture(true);
+        var live = live(f);
+        when(live.target().getPlayers()).thenReturn(List.of());
+        try (var bukkit = mockStatic(Bukkit.class)) {
+            stubBukkit(bukkit,f,live);
+            when(f.worlds().unloadWorld("survival",true)).thenAnswer(call -> {
+                live.loaded().set(false);
+                when(f.tracker().entries(f.uuid())).thenReturn(List.of(
+                    new ChunkEditTracker.Entry(1,0,Instant.parse("2027-02-01T00:00:00Z").toEpochMilli(),false)));
+                return true;
+            });
+            when(f.worlds().loadWorld("survival")).thenReturn(live.target());
+            f.command().execute(command());
+            var confirm = command("confirm");
+            f.command().execute(confirm);
+            verify(confirm).warn(contains("candidate list changed"));
+            verify(f.worlds()).loadWorld("survival");
+            verify(f.tracker(),never()).forgetTrimmed(any(),anyCollection());
+            assertArrayEquals(f.original(),Files.readAllBytes(f.region()));
+        }
+    }
+
+    @Test void failedReplacementDoesNotAutomaticallyReloadWorld() throws Exception {
+        var f = fixture(true);
+        var live = live(f);
+        when(live.target().getPlayers()).thenReturn(List.of());
+        try (var bukkit = mockStatic(Bukkit.class)) {
+            stubBukkit(bukkit,f,live);
+            when(f.worlds().unloadWorld("survival",true)).thenAnswer(call -> {
+                live.loaded().set(false);
+                return true;
+            });
+            doThrow(new IllegalStateException("test storage error")).when(f.tracker()).forgetTrimmed(any(),anyCollection());
+            f.command().execute(command());
+            var confirm = command("confirm");
+            f.command().execute(confirm);
+            verify(confirm).warn(contains("was left unloaded"));
+            verify(confirm).error(contains("Backup directory:"));
+            verify(f.worlds(),never()).loadWorld(anyString());
+            assertArrayEquals(f.original(),Files.readAllBytes(f.region()));
+        }
+    }
+
+    private record Live(World target,World primary,Player player,Location spawn,AtomicBoolean loaded) {}
+
+    private Live live(Fixture f) {
+        var primary = mock(World.class);
+        var target = mock(World.class);
+        var player = mock(Player.class);
+        var spawn = new Location(primary,1,64,1);
+        when(primary.getWorldPath()).thenReturn(temporary.resolve("world"));
+        when(primary.getSpawnLocation()).thenReturn(spawn);
+        when(target.getUID()).thenReturn(f.uuid());
+        when(target.getWorldPath()).thenReturn(f.region().getParent().getParent());
+        when(target.getPlayers()).thenReturn(List.of(player));
+        when(player.getWorld()).thenReturn(target);
+        when(player.getName()).thenReturn("Alex");
+        when(f.worlds().getDefaultWorld()).thenReturn(primary);
+        return new Live(target,primary,player,spawn,new AtomicBoolean(true));
+    }
+
+    private static void stubBukkit(MockedStatic<Bukkit> bukkit, Fixture f, Live live) {
+        bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
+        bukkit.when(Bukkit::getWorlds).thenAnswer(call -> live.loaded().get()
+            ? List.of(live.primary(),live.target()) : List.of(live.primary()));
+        bukkit.when(() -> Bukkit.getWorld("survival")).thenAnswer(call -> live.loaded().get() ? live.target() : null);
+        bukkit.when(() -> Bukkit.getWorld(f.uuid())).thenAnswer(call -> live.loaded().get() ? live.target() : null);
+    }
+
+    private record Fixture(WorldTrimCommand command,WorldService worlds,ChunkEditTracker tracker,UUID uuid,Path region,byte[] original,
                            List<ChunkEditTracker.Entry> eligible) {}
 
     private Fixture fixture(boolean enabled) throws Exception {
@@ -92,7 +273,7 @@ class WorldTrimCommandTest {
         Path region = Files.createDirectory(world.resolve("region")).resolve("r.0.0.mca");
         Files.write(region,bytes);
 
-        var api = mock(STEMCraftAPI.class);
+        var api = mock(STEMCraftAPI.class,RETURNS_DEEP_STUBS);
         var configService = mock(ConfigService.class);
         var config = mock(ConfigFile.class);
         when(api.config()).thenReturn(configService);
@@ -110,7 +291,7 @@ class WorldTrimCommandTest {
         when(tracker.entries(uuid)).thenReturn(eligible);
         var command = new WorldTrimCommand(api,worlds,tracker,temporary,temporary.resolve("plugin"),
             Logger.getAnonymousLogger(),Clock.fixed(Instant.parse("2027-03-01T01:00:00Z"),ZoneOffset.UTC));
-        return new Fixture(command,tracker,uuid,region,bytes,eligible);
+        return new Fixture(command,worlds,tracker,uuid,region,bytes,eligible);
     }
 
     private static CommandContext command(String... suffix) {

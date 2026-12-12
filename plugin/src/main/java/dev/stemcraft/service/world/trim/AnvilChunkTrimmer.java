@@ -73,6 +73,18 @@ public final class AnvilChunkTrimmer {
         public int files() { return targets.size(); }
         public Set<Chunk> selectedChunks() { return selected; }
 
+        /** The live-world preview approves these coordinates and stores, not an old file image. */
+        boolean sameSelection(Plan other) {
+            if (other == null || !dimension.equals(other.dimension) || !requested.equals(other.requested)
+                || !selected.equals(other.selected) || targets.size() != other.targets.size()) return false;
+            for (int i = 0; i < targets.size(); i++) {
+                var before = targets.get(i);
+                var after = other.targets.get(i);
+                if (!before.relative().equals(after.relative()) || !before.slots().equals(after.slots())) return false;
+            }
+            return true;
+        }
+
         /** Also compares each target's full-file digest, not just its header or timestamps. */
         public boolean sameAs(Plan other) {
             return other != null && dimension.equals(other.dimension) && requested.equals(other.requested)

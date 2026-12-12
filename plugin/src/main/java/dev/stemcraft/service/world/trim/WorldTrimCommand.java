@@ -8,6 +8,7 @@ import dev.stemcraft.api.util.chatmenu.ChatMenuUtil;
 import net.kyori.adventure.audience.Audience;
 import net.kyori.adventure.text.event.ClickEvent;
 import org.bukkit.Bukkit;
+import org.bukkit.World;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -38,13 +39,14 @@ public final class WorldTrimCommand {
     private final Logger logger;
     private final Clock clock;
     private final HashMap<Author, Preview> pending = new HashMap<>();
+    private boolean confirming;
 
     private record Settings(boolean enabled,int ageMonths,int bufferChunks,int maxChunks) {
         ChunkTrimPolicy policy() { return new ChunkTrimPolicy(ageMonths,bufferChunks,maxChunks); }
     }
     private record Author(String sender,String world) {}
     private record Draft(OfflineTrimWorld.Target target,Settings settings,ChunkTrimPolicy.Selection candidates,
-                         AnvilChunkTrimmer.Plan files) {}
+                         AnvilChunkTrimmer.Plan files,boolean loaded) {}
     private record Preview(Instant expires,Draft draft) {}
 
     public WorldTrimCommand(STEMCraftAPI api,WorldService worlds,ChunkEditTracker tracker,Path worldContainer,
@@ -75,6 +77,10 @@ public final class WorldTrimCommand {
             ctx.error("Choose a known world by name. Usage: /world trim <world> [confirm|keep|unkeep]");
             return;
         }
+        if (confirming) {
+            ctx.warn("A world trim is already being confirmed. Wait for it to finish.");
+            return;
+        }
         try {
             switch (action) {
                 case "", "preview" -> {
@@ -83,7 +89,12 @@ public final class WorldTrimCommand {
                 }
                 case "confirm" -> {
                     if (ctx.numArgs() != 3) throw usage();
-                    confirm(ctx,world);
+                    confirming = true;
+                    try {
+                        confirm(ctx,world);
+                    } finally {
+                        confirming = false;
+                    }
                 }
                 case "keep", "unkeep" -> {
                     if (ctx.numArgs() != 5) throw usage();
@@ -128,7 +139,7 @@ public final class WorldTrimCommand {
 
     private OfflineTrimWorld.Target offline(String world) throws IOException {
         if (worlds.isWorldLoaded(world) || Bukkit.getWorld(world) != null)
-            throw new IOException("Unload " + world + " before previewing or confirming a trim.");
+            throw new IOException(world + " is still loaded; no chunks were trimmed.");
         var target = OfflineTrimWorld.resolve(worldContainer,worlds.getWorldFolder(world));
         if (Bukkit.getWorld(target.uuid()) != null || Bukkit.getWorlds().stream().anyMatch(loaded ->
             loaded.getWorldPath().toAbsolutePath().normalize().equals(target.dimension())))
@@ -149,24 +160,57 @@ public final class WorldTrimCommand {
             config.getInt("world-trim.max-chunks",ChunkTrimPolicy.DEFAULT_MAX_CHUNKS));
     }
 
-    private Draft draft(OfflineTrimWorld.Target target,Settings settings,Instant now) throws IOException {
+    private ChunkTrimPolicy.Selection candidates(OfflineTrimWorld.Target target,Settings settings,Instant now) {
         var marks = tracker.entries(target.uuid()).stream().map(row ->
             new ChunkTrimPolicy.Mark(new ChunkTrimPolicy.Key(row.chunkX(),row.chunkZ()),row.lastEditMillis(),row.keep())).toList();
-        var selection = settings.policy().select(marks,now);
+        return settings.policy().select(marks,now);
+    }
+
+    private Draft draft(OfflineTrimWorld.Target target,Settings settings,Instant now,boolean loaded) throws IOException {
+        var selection = candidates(target,settings,now);
         var coordinates = selection.chunks().stream().map(key -> new AnvilChunkTrimmer.Chunk(key.x(),key.z()))
             .collect(Collectors.toSet());
-        return new Draft(target,settings,selection,AnvilChunkTrimmer.preview(target.dimension(),coordinates));
+        return new Draft(target,settings,selection,AnvilChunkTrimmer.preview(target.dimension(),coordinates),loaded);
     }
 
     private void preview(CommandContext ctx,String world) throws IOException {
         Author author = author(ctx,world);
         pending.remove(author);
         requireTracking(world);
-        var target = offline(world);
         var settings = settings();
         Instant now = clock.instant();
-        Draft draft = OfflineTrimWorld.withLock(target,() -> draft(target,settings,now));
-        showPreview(ctx,author,draft,now);
+        World loaded = Bukkit.getWorld(world);
+        if (loaded != null) {
+            // Only read the currently saved data. Paper owns its lock until confirmation saves and unloads it.
+            var target = liveTarget(world,loaded);
+            showPreview(ctx,author,draft(target,settings,now,true),now);
+        } else {
+            var target = offline(world);
+            showPreview(ctx,author,OfflineTrimWorld.withLock(target,() -> draft(target,settings,now,false)),now);
+        }
+    }
+
+    private OfflineTrimWorld.Target liveTarget(String world,World loaded) throws IOException {
+        var target = OfflineTrimWorld.resolve(worldContainer,worlds.getWorldFolder(world));
+        if (!loaded.getUID().equals(target.uuid())
+            || !loaded.getWorldPath().toAbsolutePath().normalize().equals(target.dimension()))
+            throw new IOException("The loaded world's identity or folder does not match its saved dimension.");
+        return target;
+    }
+
+    private World fallback(World loaded,OfflineTrimWorld.Target target) throws IOException {
+        List<World> active = Bukkit.getWorlds();
+        if (active.isEmpty() || loaded.equals(active.getFirst()))
+            throw new IOException("Paper cannot unload its primary world while the server is running.");
+        World fallback = worlds.getDefaultWorld();
+        if (loaded.equals(fallback))
+            throw new IOException("Cannot trim the default world while it is loaded.");
+        if (active.stream().filter(other -> !loaded.equals(other)).anyMatch(other ->
+            other.getWorldPath().toAbsolutePath().normalize().startsWith(target.sessionLock().getParent())))
+            throw new IOException("Another loaded dimension shares this world's storage. Unload it before trimming.");
+        if (!active.contains(fallback))
+            throw new IOException("The default world is not loaded. No players were moved.");
+        return fallback;
     }
 
     private void confirm(CommandContext ctx,String world) throws IOException {
@@ -183,30 +227,75 @@ public final class WorldTrimCommand {
             ctx.warn("Deletion is disabled in world-trim.enabled. Edit tracking can still run.");
             return;
         }
-        var target = offline(world);
-        OfflineTrimWorld.withLock(target,() -> {
-            Draft current = draft(target,settings,now);
-            if (!previous.draft().target().equals(current.target()) || !previous.draft().settings().equals(settings)
-                || !previous.draft().candidates().equals(current.candidates())
-                || !previous.draft().files().sameAs(current.files())) {
-                ctx.warn("The world or candidate list changed. Review this new preview before confirming.");
-                showPreview(ctx,author,current,now);
-                return null;
+        Draft approved = previous.draft();
+        World loaded = Bukkit.getWorld(world);
+        if (approved.loaded() != (loaded != null) || !approved.settings().equals(settings)) {
+            ctx.warn("The world's load state or trim settings changed. Review a fresh preview.");
+            return;
+        }
+
+        if (loaded != null) {
+            var target = liveTarget(world,loaded);
+            if (!approved.target().equals(target) || !approved.candidates().equals(candidates(target,settings,now))) {
+                ctx.warn("The world or candidate list changed. Review a fresh preview. No players were moved.");
+                return;
             }
-            Path backups = directory("chunk-trim/backups");
-            Path backup = backups.resolve(world + "-" + UUID.randomUUID());
-            var retired = current.files().selectedChunks().stream()
-                .map(chunk -> new ChunkEditTracker.Chunk(chunk.x(),chunk.z())).toList();
-            // If the server stops after a region replacement, retired rows stay unknown rather
-            // than misleading a future preview into immediately trimming regenerated terrain.
-            var result = AnvilChunkTrimmer.apply(current.files(),backup,
-                () -> tracker.forgetTrimmed(target.uuid(),retired));
-            ctx.success("Trimmed " + result.chunks() + " chunks in " + world + ". Verified backup: " + result.backupDirectory());
-            logger.info("World trim by " + author.sender() + " removed " + result.chunks() + " chunks from " + world
-                + "; backup: " + result.backupDirectory());
-            pending.keySet().removeIf(key -> key.world().equals(world));
-            return null;
-        });
+            if (Bukkit.isTickingWorlds())
+                throw new IOException("Paper is ticking worlds. Confirm again from chat or the server console after a fresh preview.");
+            World fallback = fallback(loaded,target);
+            for (var player : List.copyOf(loaded.getPlayers())) {
+                if (!loaded.equals(player.getWorld())) continue;
+                if (!player.teleport(fallback.getSpawnLocation()) || !fallback.equals(player.getWorld()))
+                    throw new IOException("Could not move " + player.getName() + " to the default world. No chunks were trimmed.");
+                api.messages().info(player,"WORLD_EVICTED","world",world);
+            }
+            if (!loaded.getPlayers().isEmpty())
+                throw new IOException("Players are still in " + world + ". No chunks were trimmed.");
+            // WorldService asks Paper to save as part of a successful unload.
+            if (!worlds.unloadWorld(world,true))
+                throw new IOException("Paper refused to save and unload " + world + ". No chunks were trimmed.");
+        }
+
+        // Do not reload if a replacement failure might have left the region files partially changed.
+        boolean[] applying = {false};
+        try {
+            var target = offline(world);
+            OfflineTrimWorld.withLock(target,() -> {
+                var currentSettings = settings();
+                requireTracking(world);
+                Draft current = draft(target,currentSettings,clock.instant(),false);
+                boolean sameFiles = approved.loaded() ? approved.files().sameSelection(current.files())
+                    : approved.files().sameAs(current.files());
+                if (!approved.target().equals(current.target()) || !approved.settings().equals(currentSettings)
+                    || !approved.candidates().equals(current.candidates()) || !sameFiles) {
+                    ctx.warn("The world or candidate list changed. Run /world trim " + world + " for a fresh preview.");
+                    return null;
+                }
+                Path backup = directory("chunk-trim/backups").resolve(world + "-" + UUID.randomUUID());
+                var retired = current.files().selectedChunks().stream()
+                    .map(chunk -> new ChunkEditTracker.Chunk(chunk.x(),chunk.z())).toList();
+                // Crash recovery must not make regenerated chunks immediately eligible again.
+                applying[0] = true;
+                var result = AnvilChunkTrimmer.apply(current.files(),backup,
+                    () -> tracker.forgetTrimmed(target.uuid(),retired));
+                applying[0] = false;
+                ctx.success("Trimmed " + result.chunks() + " chunks in " + world + ". Verified backup: " + result.backupDirectory());
+                logger.info("World trim by " + author.sender() + " removed " + result.chunks() + " chunks from " + world
+                    + "; backup: " + result.backupDirectory());
+                pending.keySet().removeIf(key -> key.world().equals(world));
+                return null;
+            });
+        } finally {
+            if (loaded != null) {
+                if (applying[0]) {
+                    ctx.warn(world + " was left unloaded. Review the trim error and backup before loading it.");
+                } else if (worlds.loadWorld(world) == null) {
+                    ctx.warn(world + " could not be reloaded. Check the server log before loading it manually.");
+                } else {
+                    ctx.info(world + " is loaded again.");
+                }
+            }
+        }
     }
 
     private void showPreview(CommandContext ctx,Author author,Draft draft,Instant now) throws IOException {
@@ -238,9 +327,12 @@ public final class WorldTrimCommand {
             return;
         }
         pending.put(author,new Preview(now.plus(PREVIEW_LIFETIME),draft));
+        if (draft.loaded())
+            ctx.warn("Confirming moves anyone in this world to the default world's spawn and saves and unloads it before trimming.");
         ctx.info("A backup is verified before deletion. Confirm within five minutes with /world trim " + author.world() + " confirm.");
         if (ctx.isPlayer()) ((Audience)ctx.getSender()).sendMessage(ChatMenuUtil.actionButton("[Confirm trim]",ChatMenuStyle.ACTION_DELETE,
-            ClickEvent.runCommand("/world trim " + author.world() + " confirm"),"Delete only the chunks in this preview"));
+            ClickEvent.runCommand("/world trim " + author.world() + " confirm"),
+            draft.loaded() ? "Move players, save and unload, then delete the previewed chunks" : "Delete only the chunks in this preview"));
     }
 
     private Path directory(String relative) throws IOException {
