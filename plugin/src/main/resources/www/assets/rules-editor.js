@@ -3,7 +3,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
     const mounts = new Map();
     let observer, scratchTheme;
     const palette = {
-        event:['#ffbf00','#e6ac00','#cc9900'], variable:['#ff8c1a','#e1790d','#bd5c04'], control:['#ffab19','#ec9c12','#cf8b17'], list:['#d55489','#b84977','#9b365e'],
+        event:['#ffbf00','#e6ac00','#cc9900'], procedure:['#ff6680','#ff4d6a','#e6425c'], variable:['#ff8c1a','#e1790d','#bd5c04'], control:['#ffab19','#ec9c12','#cf8b17'], list:['#d55489','#b84977','#9b365e'],
         target:['#5cb1d6','#47a3ca','#2e8eb8'], condition:['#59c059','#46b946','#389438'],
         action:['#4c97ff','#4280d7','#3373cc'], reporter:['#5cb1d6','#47a3ca','#2e8eb8'],
         text:['#a644b8','#9436a5','#792987'], math:['#439b35','#37872c','#286a20'], inventory:['#d87924','#bf661c','#9e5014'],
@@ -75,13 +75,11 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 const selected = this.getSelectedItem();
                 if (selected) this.updateFlyout_(selected, selected);
             }
-            refreshCategoryContents(category, contents) {
+            refreshCategoryContents(category, contents, selectCategory=true) {
                 category.updateFlyoutContents(contents);
-                const flyout = this.getFlyout();
-                // A flyout context click can clear the category selection. Rebuild
-                // the continuous list and return to Variables even in that case.
-                flyout?.hide();
-                this.setSelectedItem(category);
+                this.getFlyout()?.hide();
+                if (selectCategory) this.setSelectedItem(category);
+                else this.refreshSelection();
             }
         });
     }
@@ -141,6 +139,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             const itemUseEditor = opts['item-use-editor'] === 'true';
             const extensionOnly = opts['extension-only'] === 'true';
             const editingContext = JSON.parse(opts['workspace-context'] || '{}');
+            const proceduresEnabled = editingContext.proceduresEnabled === true;
             if (editingContext.targetKind) host.dataset.scriptTarget = editingContext.targetKind;
             const specs = JSON.parse(opts.catalogue || '[]');
             const blockChoices = JSON.parse(opts['block-choices'] || '{}');
@@ -282,6 +281,117 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     );
                 };
             };
+            const defineProcedure = 'define-procedure';
+            const callProcedure = 'call-procedure';
+            const definitions = () => workspace.getTopBlocks(false)
+                .filter(block => block.type === name(defineProcedure));
+            const procedureName = (raw, except=null) => {
+                const title = String(raw ?? '').trim();
+                if (!title || title.length > 32 || /[\u0000-\u001f\u007f-\u009f]/.test(title))
+                    throw new Error('Enter a name of up to 32 characters.');
+                if (definitions().some(block => block !== except && block.getFieldValue('TITLE').toLowerCase() === title.toLowerCase()))
+                    throw new Error('A My Block already has that name.');
+                return title;
+            };
+            const nameProcedureDialog = (definition,onAccept) => {
+                if (root.querySelector('.stem-procedure-dialog')) return;
+                const dialog = document.createElement('dialog');
+                dialog.className = 'editor-dialog stem-procedure-dialog';
+                dialog.setAttribute('aria-labelledby',prefix+'procedure-title');
+                dialog.innerHTML = `<div class="stem-procedure-dialog-body">
+                    <header class="dialog-head"><h2 id="${prefix}procedure-title">${definition ? 'Rename My Block' : 'Make a Block'}</h2></header>
+                    <div class="stem-procedure-preview"><span></span></div>
+                    <label class="stem-procedure-name">Block name<input type="text" maxlength="32" autocomplete="off" required></label>
+                    <p class="stem-procedure-error" role="alert" hidden></p>
+                    <div class="dialog-actions">
+                        <button type="button" data-cancel>Cancel</button>
+                        <button type="button" class="primary" data-accept>${definition ? 'Rename' : 'Make a Block'}</button>
+                    </div>
+                </div>`;
+                const nameInput = dialog.querySelector('input');
+                const error = dialog.querySelector('[role=alert]');
+                const updatePreview = () => {
+                    dialog.querySelector('.stem-procedure-preview span').textContent = nameInput.value.trim() || 'block name';
+                    error.hidden = true;
+                    nameInput.removeAttribute('aria-invalid');
+                };
+                const accept = () => {
+                    try {
+                        onAccept(procedureName(nameInput.value,definition));
+                        dialog.close();
+                    } catch (e) {
+                        error.textContent = e.message;
+                        error.hidden = false;
+                        nameInput.setAttribute('aria-invalid','true');
+                        nameInput.focus();
+                    }
+                };
+                nameInput.value = definition?.getFieldValue('TITLE') || '';
+                updatePreview();
+                nameInput.addEventListener('input',updatePreview);
+                nameInput.addEventListener('keydown',event => {
+                    if (event.key !== 'Enter' || event.isComposing) return;
+                    event.preventDefault();
+                    accept();
+                });
+                dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
+                dialog.querySelector('[data-accept]').onclick = accept;
+                const previousFocus = document.activeElement;
+                dialog.addEventListener('close',() => {
+                    dialog.remove();
+                    if (previousFocus?.isConnected) previousFocus.focus({preventScroll:true});
+                },{once:true});
+                root.append(dialog);
+                dialog.showModal();
+                nameInput.focus();
+                nameInput.select();
+            };
+            const procedurePalette = () => [
+                {kind:'button',text:'Make a Block',callbackkey:'stem-procedure-make'},
+                ...definitions().map(block => ({kind:'block',type:name(callProcedure),fields:{TITLE:block.getFieldValue('TITLE')},
+                    extraState:{procedure:block.stemProcedure}}))
+            ];
+            let previousProcedurePalette = '';
+            const refreshProcedures = () => {
+                const category = workspace.getToolbox()?.getToolboxItems().find(item => item.getName() === 'My Blocks');
+                if (!category) return;
+                const titles = new Map(definitions().map(block => [block.stemProcedure, block.getFieldValue('TITLE')]));
+                const fingerprint = JSON.stringify([...titles]);
+                if (fingerprint === previousProcedurePalette) return;
+                previousProcedurePalette = fingerprint;
+                for (const block of workspace.getAllBlocks(false)) {
+                    if (block.type !== name(callProcedure)) continue;
+                    const title = titles.get(block.stemProcedure) || 'Missing My Block';
+                    if (block.getFieldValue('TITLE') !== title) block.setFieldValue(title, 'TITLE');
+                }
+                workspace.getToolbox().refreshCategoryContents(category,procedurePalette(),false);
+            };
+            if (proceduresEnabled) {
+                for (const type of [defineProcedure,callProcedure]) make(type,function() {
+                    const isDefinition = type === defineProcedure;
+                    this.setStyle(styleName('procedure'));
+                    const header = this.appendDummyInput();
+                    if (isDefinition) {
+                        this.hat = 'cap';
+                        header.appendField('define');
+                    }
+                    header.appendField(new B.FieldLabelSerializable('My Block'),'TITLE');
+                    if (isDefinition) {
+                        this.appendStatementInput('DO').setCheck('StemcraftStatement');
+                        this.setTooltip('Put the steps for this reusable block here. They run only when you call it.');
+                        if (!readOnly) this.customContextMenu = options => {
+                            options.push({text:'Rename My Block…',enabled:true,
+                                callback:() => nameProcedureDialog(this,title => this.setFieldValue(title,'TITLE'))});
+                        };
+                    } else {
+                        this.setPreviousStatement(true,'StemcraftStatement');
+                        this.setNextStatement(true,'StemcraftStatement');
+                        this.setTooltip('Runs the steps from this My Block’s definition.');
+                    }
+                    this.saveExtraState = () => ({procedure:this.stemProcedure});
+                    this.loadExtraState = state => { this.stemProcedure = state.procedure; };
+                });
+            }
             const registerVariableButton = () => workspace.registerButtonCallback('stem-variable-make', () => variableAction(() => {
                 const supplied = window.prompt('New variable name');
                 if (supplied === null) return;
@@ -925,7 +1035,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             })[spec.id] || (spec.fields.some(f=>f.kind==='action-npc') ? 'npcs' : spec.category);
             const toolOptions = Object.entries({event:'Events',control:'Control',condition:'Logic',math:'Maths',text:'Text',target:'Players',inventory:'Inventory',
                     items:'Items',blocks:'Blocks',drops:'Drops',mobs:'Mobs',npcs:'NPCs',world:'World',positions:'Locations',
-                    list:'Lists',variable:'Variables',values:'Values',action:'Actions'})
+                    list:'Lists',variable:'Variables',procedure:'My Blocks',values:'Values',action:'Actions'})
                 .map(([kind,label]) => {
                     let contents = registered.filter(s => categoryOf(s) === kind && !['multiply-drops','scale-entry-count'].includes(s.id)).map(spec => spec.id === 'tell'
                         ? toolBlock(spec.id,null,{MESSAGE:shadowLiteral('Hello!','text')})
@@ -937,6 +1047,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                             ? toolBlock(spec.id,null,{NUMBER:numberShadow(1)})
                             : toolBlock(spec.id));
                     if (kind === 'variable' && variablesEnabled) contents = variablePalette();
+                    if (kind === 'procedure' && proceduresEnabled) contents = [{kind:'button',text:'Make a Block',callbackkey:'stem-procedure-make'}];
                     if (kind === 'condition' && variablesEnabled) contents.push(toolBlock('boolean-value'));
                     if (kind === 'text' && variablesEnabled && extensionOnly)
                         contents.push(toolBlock('text',{TEXT:'Hello'}));
@@ -1058,6 +1169,21 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     textOpNumericInput(key) ? fromNumber(value[key]) : fromText(value[key])]))
             }});
             if (variablesEnabled && !readOnly) registerVariableButton();
+            if (proceduresEnabled && !readOnly) workspace.registerButtonCallback('stem-procedure-make', () => variableAction(() => {
+                if (definitions().length >= 6) throw new Error('Create at most 6 My Blocks.');
+                nameProcedureDialog(null,title => {
+                    const procedure = self.crypto.randomUUID?.()
+                        || Array.from(self.crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-');
+                    const metrics = workspace.getMetrics();
+                    const block = B.serialization.blocks.append({type:name(defineProcedure),
+                        x:(metrics.viewLeft+Math.min(260,metrics.viewWidth/2))/workspace.scale,
+                        y:(metrics.viewTop+60)/workspace.scale,
+                        fields:{TITLE:title},extraState:{procedure}},workspace);
+                    block.select();
+                    refreshProcedures();
+                });
+            }));
+
             const fromNumber = value => {
                 if (typeof value==='number') return numberShadow(value);
                 if (value.reporter==='variable') return variableConnection('get-variable',value.name);
@@ -1170,6 +1296,12 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             const fromList = (nodes,index=0) => {
                 const node = nodes[index];
                 if (!node) return null;
+                if (proceduresEnabled && node.type === callProcedure) {
+                    const title = lifetime.procedures?.find(procedure => procedure.id === node.procedure)?.name;
+                    const next = fromList(nodes,index+1);
+                    return {type:name(callProcedure),fields:{TITLE:title || 'Missing My Block'},
+                        extraState:{procedure:node.procedure},...(next ? {next:{block:next}} : {})};
+                }
                 const spec = byId.get(node.type);
                 if (!spec) throw new Error('An existing rule uses an unsupported block: ' + node.type + '.');
                 const out = {type:name(node.type),fields:{},inputs:{}};
@@ -1220,6 +1352,14 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     const top = B.serialization.blocks.append({...data,x:32,y},workspace);
                     y += top.getHeightWidth().height + 44;
                 }
+                if (proceduresEnabled) for (const procedure of lifetime.procedures || []) {
+                    const body = fromList(procedure.children || []);
+                    const top = B.serialization.blocks.append({type:name(defineProcedure),x:32,y,
+                        fields:{TITLE:procedure.name}, extraState:{procedure:procedure.id},
+                        ...(body ? {inputs:{DO:{block:body}}} : {})},workspace);
+                    y += top.getHeightWidth().height + 44;
+                }
+                if (proceduresEnabled && !readOnly) refreshProcedures();
                 workspace.clearUndo();
             } finally {
                 B.Events.enable();
@@ -1523,11 +1663,20 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         if (spec.id==='spawn-mob') events={...events,['spawn:'+block.stemSpawnResult]:true};
                     }
                 };
-                const toList = (first,context,depth) => {
+                const toList = (first,context,depth,procedureBody=false) => {
                     const out = [];
                     for (let block=first; block; block=block.getNextBlock()) {
                         const type = idOf(block.type);
+                        if (proceduresEnabled && type === callProcedure && context !== rootContext) {
+                            if (++count > Number(opts['max-blocks'] || 24) || depth > Number(opts['max-depth'] || 6))
+                                throw new Error('This script has reached its block limit.');
+                            if (!definitions().some(definition => definition.stemProcedure === block.stemProcedure))
+                                throw new Error('“' + block.getFieldValue('TITLE') + '” has no definition. Undo the deletion or remove its calls.');
+                            out.push({type,procedure:block.stemProcedure});
+                            continue;
+                        }
                         const spec = byId.get(type);
+                        if (procedureBody && type === 'spawn-mob') throw new Error('Put Spawn Mob in the event instead of inside a My Block.');
                         if (!spec || (context === rootContext && !hat(spec)))
                             throw new Error('“' + (spec?.label || 'This loose block') + '” needs to be inside an event.');
                         if (++count > Number(opts['max-blocks'] || 24) || depth > Number(opts['max-depth'] || 6))
@@ -1575,9 +1724,9 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         if (spec.children) {
                             const child = linked(block,'DO');
                             if (!child && !hat(spec)) throw new Error('Add at least one block inside “' + spec.label + '”.');
-                            node.children = toList(child,spec['inherits-context'] ? context : spec.children,depth+1);
+                            node.children = toList(child,spec['inherits-context'] ? context : spec.children,depth+1,procedureBody);
                         }
-                        if (spec['else-socket'] && linked(block,'ELSE')) node.otherwise = toList(linked(block,'ELSE'),context,depth+1);
+                        if (spec['else-socket'] && linked(block,'ELSE')) node.otherwise = toList(linked(block,'ELSE'),context,depth+1,procedureBody);
                         if (spec.id==='spawn-mob') node.result=block.stemSpawnResult;
                         if (block.stemLegacyCap != null) node['legacy-cap'] = block.stemLegacyCap;
                         out.push(node);
@@ -1588,8 +1737,35 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     const tops = workspace.getTopBlocks(true);
                     if (undo) undo.disabled = !workspace.getUndoStack().length;
                     tops.forEach(block => mark(block, rootContext));
-                    const children = tops.flatMap(block => toList(block,rootContext,2));
-                    input.value = JSON.stringify([{...lifetime,children}]);
+                    const children = tops.filter(block => idOf(block.type) !== defineProcedure)
+                        .flatMap(block => toList(block,rootContext,2));
+                    const savedRoot = {...lifetime,children};
+                    if (proceduresEnabled) {
+                        const seen = new Set();
+                        const procedures = definitions().map(block => {
+                            const id = block.stemProcedure;
+                            if (!id || seen.has(id)) throw new Error('Make each My Block from the toolbox instead of duplicating its definition.');
+                            seen.add(id);
+                            return {id,name:procedureName(block.getFieldValue('TITLE'),block),
+                                children:toList(linked(block,'DO'),'TIMER',3,true)};
+                        });
+                        const graph = new Map(procedures.map(procedure => [procedure.id,procedure.children]));
+                        const checkCalls = (nodes,path) => {
+                            for (const node of nodes || []) {
+                                if (node.type === callProcedure) {
+                                    if (path.has(node.procedure)) throw new Error('My Blocks cannot call themselves, even through another block.');
+                                    checkCalls(graph.get(node.procedure),new Set([...path,node.procedure]));
+                                } else {
+                                    checkCalls(node.children,path);
+                                    checkCalls(node.otherwise,path);
+                                }
+                            }
+                        };
+                        for (const procedure of procedures) checkCalls(procedure.children,new Set([procedure.id]));
+                        if (procedures.length) savedRoot.procedures = procedures;
+                        else delete savedRoot.procedures;
+                    }
+                    input.value = JSON.stringify([savedRoot]);
                     delete input.dataset.rulesError;
                     status.classList.remove('is-error');
                     status.textContent = warnings.length ? '⚠ ' + warnings[0] + ' The script won’t run until this is fixed.' : '';
@@ -1621,6 +1797,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             workspace.addChangeListener(event => {
                 if (event.type === B.Events.TOOLBOX_ITEM_SELECT) revealScript();
                 if (!readOnly && editingEvents.has(event.type)) {
+                    if (proceduresEnabled && (event.type === B.Events.BLOCK_DELETE || event.type === B.Events.BLOCK_CREATE
+                        || event.type === B.Events.BLOCK_CHANGE && event.name === 'TITLE')) refreshProcedures();
                     sync();
                     input.dispatchEvent(new Event('stemcraft:script-edit', {bubbles:true}));
                 }

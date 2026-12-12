@@ -220,7 +220,7 @@ final class ConsumableScriptBlocks {
         return RuleWorkspace.field("rule-script", editable(visibleRules(rawAbilities)), catalogue(consumeLabel),
             Map.of("root-type", ACTIVE, "root-context", Context.ACTIVE.name(),
                 "root-default", Map.of("type", ACTIVE, "seconds", 30),
-                "workspace-context", Map.of("targetKind", "consumable", "extensionsEnabled", false),
+                "workspace-context", Map.of("targetKind", "consumable", "extensionsEnabled", false, "proceduresEnabled", true),
                 "reporters", reporters(),
                 "max-blocks", MAX_BLOCKS, "max-depth", MAX_DEPTH,
                 "tool-choices", TOOL_CHOICES, "block-choices", Map.of(
@@ -256,7 +256,10 @@ final class ConsumableScriptBlocks {
     private static List<Map<String, Object>> editable(List<Map<String, Object>> rows) {
         if (rows.size() == 1 && ACTIVE.equals(rows.getFirst().get("type"))) {
             var root = rows.getFirst();
-            return List.of(withChildren(ACTIVE, Map.of("seconds", root.get("seconds")), migrateChildren(root)));
+            var fields = new LinkedHashMap<String, Object>();
+            fields.put("seconds", root.get("seconds"));
+            if (root.containsKey(ScriptProcedures.DEFINITIONS)) fields.put(ScriptProcedures.DEFINITIONS, root.get(ScriptProcedures.DEFINITIONS));
+            return List.of(withChildren(ACTIVE, fields, migrateChildren(root)));
         }
         List<Map<String, Object>> hats = new ArrayList<>();
         List<Map<String, Object>> immediate = new ArrayList<>();
@@ -481,7 +484,41 @@ final class ConsumableScriptBlocks {
     }
 
     private static List<RuleBlock> validate(Object raw, boolean checkContext) {
+        if (raw instanceof List<?> roots && roots.size() == 1 && roots.getFirst() instanceof Map<?, ?> root
+            && ACTIVE.equals(root.get("type")) && root.containsKey(ScriptProcedures.DEFINITIONS)) {
+            var definitions = ScriptProcedures.read(root.get(ScriptProcedures.DEFINITIONS));
+            var work = new int[1];
+            var savedDefinitions = new ArrayList<Map<String, Object>>();
+            for (var definition : definitions) {
+                var body = check(definition.body(), Context.TIMER, 3, work, false, false);
+                checkProcedureBody(body);
+                savedDefinitions.add(Map.of("id", definition.id(), "name", definition.name(),
+                    ScriptProcedures.CHILDREN, body.stream().map(RuleBlock::serialize).toList()));
+            }
+            var authored = check(raw, Context.CONSUME, 1, work, false, false).getFirst();
+            var expanded = validateProgram(ScriptProcedures.expand(roots, definitions, MAX_BLOCKS, MAX_DEPTH), checkContext);
+            if (checkContext) return expanded;
+            var args = new LinkedHashMap<>(authored.args());
+            if (!savedDefinitions.isEmpty()) args.put(ScriptProcedures.DEFINITIONS, List.copyOf(savedDefinitions));
+            return List.of(new RuleBlock(authored.type(), args, authored.children(), authored.otherwise()));
+        }
+        return validateProgram(raw, checkContext);
+    }
+
+    // Spawn-result reporters identify one exact lexical spawn block. Until they
+    // have per-call IDs, disallow defining that block in a reusable procedure.
+    private static void checkProcedureBody(List<RuleBlock> blocks) {
+        for (var block : blocks) {
+            if (Set.of("spawn-mob", "repeat", "on-mine").contains(block.type()))
+                throw new IllegalArgumentException("My Blocks cannot contain a spawn block or start another event.");
+            checkProcedureBody(block.children());
+            checkProcedureBody(block.otherwise());
+        }
+    }
+
+    private static List<RuleBlock> validateProgram(Object raw, boolean checkContext) {
         var program = check(raw, Context.CONSUME, 1, new int[] { 0 }, checkContext, false);
+        if (hasProcedureCalls(program)) throw new IllegalArgumentException("Choose a My Block that still exists.");
         if (program.stream().anyMatch(node -> ACTIVE.equals(node.type())) && program.size() != 1)
             throw new IllegalArgumentException("A consumable script can have only one duration.");
         if (program.size() == 1 && ACTIVE.equals(program.getFirst().type())) {
@@ -492,6 +529,11 @@ final class ConsumableScriptBlocks {
         }
         if (checkContext) checkTypes(program,Map.of("player","player"),new LinkedHashMap<>(),null);
         return program;
+    }
+
+    private static boolean hasProcedureCalls(List<RuleBlock> blocks) {
+        return blocks.stream().anyMatch(block -> ScriptProcedures.CALL.equals(block.type())
+            || hasProcedureCalls(block.children()) || hasProcedureCalls(block.otherwise()));
     }
 
     private static String listType(Map<?,?> value, Map<String,String> event, Map<String,String> locals) {
@@ -637,6 +679,13 @@ final class ConsumableScriptBlocks {
             if (++count[0] > MAX_BLOCKS) throw new IllegalArgumentException("Use at most " + MAX_BLOCKS + " blocks.");
             if (!(rawRow instanceof Map<?, ?> row) || !(row.get("type") instanceof String kind))
                 throw new IllegalArgumentException("Choose a block.");
+            if (ScriptProcedures.CALL.equals(kind)) {
+                if (checkContext || context == Context.ACTIVE || depth < 3
+                    || row.containsKey("children") || row.containsKey("otherwise"))
+                    throw new IllegalArgumentException("Put a My Block call inside an event or a definition.");
+                result.add(new RuleBlock(kind, Map.of(ScriptProcedures.ID, ScriptProcedures.identifier(row.get(ScriptProcedures.ID))), List.of()));
+                continue;
+            }
             if (extension != null && kind.indexOf(':') >= 0) {
                 var fields = new LinkedHashMap<String,Object>();
                 for (var field : row.entrySet()) {
@@ -814,7 +863,8 @@ final class ConsumableScriptBlocks {
     }
 
     static void save(Map<String, Object> item, Object raw) {
-        write(item, validate(raw));
+        validate(raw);
+        write(item, validate(raw, false));
     }
 
     private static void write(Map<String, Object> item, List<RuleBlock> nodes) {

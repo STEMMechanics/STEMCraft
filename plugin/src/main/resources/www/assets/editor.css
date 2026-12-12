@@ -583,3 +583,17 @@ button.crafting-recipe-ingredient { width: 100%; padding-right: 1.5rem; }
     pointer-events: none;
 }
 .module-tooltip[hidden], body:not(.sidebar-compact) .module-tooltip { display: none; }
+
+.stem-procedure-dialog-body { display: grid; gap: 1rem; padding: 1.15rem; }
+.stem-procedure-preview { display: grid; place-items: center; background: var(--surface-soft); min-height: 5rem; border-radius: .6rem; padding: .65rem; }
+.stem-procedure-preview span {
+    position: relative; display: inline-block; padding: .65rem 1rem; border: 1px solid #e6425c;
+    border-radius: .45rem; background: #ff6680; color: #27202c; font-weight: 700; overflow-wrap: anywhere;
+}
+.stem-procedure-preview span::before {
+    content: ""; position: absolute; top: -.25rem; left: .65rem; width: .95rem; height: .35rem;
+    background: #ff6680; border: 1px solid #e6425c; border-bottom: 0; border-radius: .15rem .15rem 0 0;
+}
+.stem-procedure-name { display: grid; gap: .35rem; font-weight: 700; }
+.stem-procedure-name input { font-weight: 400; }
+.stem-procedure-error { margin: 0; color: var(--danger); }
