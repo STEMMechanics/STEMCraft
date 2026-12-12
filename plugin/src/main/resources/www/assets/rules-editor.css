@@ -159,3 +159,38 @@
 
 /* Defaults stay in their sockets but can be dragged out as copies. */
 .blockly-studio .stem-event-output-chip.blocklyShadow { cursor: grab; }
+
+/* Search stays at the top while the blocks underneath it scroll. */
+.stem-palette-search {
+    position:absolute;
+    top:0;
+    z-index:5;
+    box-sizing:border-box;
+    padding:5px 8px;
+    background:#f5f5f5;
+    border-bottom:1px solid #ddd9e4;
+}
+.stem-palette-search[hidden] { display:none; }
+.stem-palette-search input[type="search"] {
+    box-sizing:border-box;
+    width:100%;
+    min-width:0;
+    height:32px;
+    padding:4px 8px;
+    border:1px solid #bbb6c6;
+    border-radius:6px;
+    background:#fff;
+    color:#29253e;
+    font:inherit;
+    font-size:.85rem;
+}
+.stem-palette-search input:focus-visible { outline:2px solid #855cd6; outline-offset:1px; }
+.stem-palette-search-status {
+    position:absolute;
+    width:1px;
+    height:1px;
+    clip-path:inset(50%);
+    overflow:hidden;
+    white-space:nowrap;
+}
+.stem-palette-search-space { visibility:hidden; }

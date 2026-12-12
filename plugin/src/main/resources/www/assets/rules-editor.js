@@ -65,12 +65,48 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             (supportsNotes(options) ? '<button type="button" class="button small" data-rule-add-note>Add note</button>' : '')) +
             '<button type="button" class="button small" data-rule-expand aria-pressed="false">Fullscreen</button></span></div>' +
             '<div class="blockly-stem-canvas"><div class="blockly-stem-mount" aria-label="Rules workspace"></div>' +
+            (disabled ? '' : '<div class="stem-palette-search" data-rule-search hidden><input type="search" ' +
+                'placeholder="Search blocks" aria-label="Search blocks" autocomplete="off" spellcheck="false">' +
+                '<span class="stem-palette-search-status" aria-live="polite"></span></div>') +
             '</div><p class="blockly-stem-status" data-rule-status role="status" aria-live="polite" hidden></p></section></div>';
     }
 
     // Keep one Blockly flyout. Category selection jumps to the corresponding
     // heading without disposing the blocks, so the palette can also be scrolled.
     const continuousToolbox = 'stemcraft_continuous_toolbox';
+    const blockHelp = {
+        'item-use':'Runs when a player uses this custom item, such as right-clicking with it in hand.',
+        'item-while-held':'Runs while the player holds this item. Put a cooldown around actions that should not repeat every tick.',
+        'item-while-carried':'Runs while the item is in the player’s inventory, even if it is not in their hand.',
+        'when-started':'Runs once when a player eats or drinks the item. Drag a copy of the player chip into a block to use it.',
+        'while-active':'Repeats while the item’s scripts are active. The number sets the wait between runs.',
+        'on-walk':'Runs when a player moves. Compare their old and new block locations if turning or moving within one block should not count.',
+        'on-explosion':'Runs when an explosion happens. The blocks and drops chips are lists.',
+        'if-expression':'Runs the first stack when the check is true. The else stack runs when it is false.',
+        'for-each-world':'Runs the blocks inside once for each entry in the list. An empty list does nothing.',
+        'get-variable':'Reads the value last saved in this variable. Set it before using it.',
+        'type-of-variable':'Reports what kind of value the variable holds, such as a number, location or mob.',
+        'has-item':'Checks whether the player has this item in their inventory.',
+        'item-count':'Counts how many of this item the player has in their inventory.',
+        'held-item-main':'Gets what the player is holding in their main hand.',
+        'held-item-off':'Gets what the player is holding in their offhand, such as a shield.',
+        'location-of':'Gets the X, Y and Z location of a player, placed block, mob, NPC or item in the world. A plain item ID has no location.',
+        'offset-position':'Makes a new location by moving X, Y and Z blocks from the starting location.',
+        'drop-item-at':'Drops the requested number of items at this location. The location must be air in a loaded chunk inside the world border.',
+        'mob-exists':'True if this mob is still in the world and alive. False if it died, despawned or failed to spawn.',
+        'mobs-in-range':'Makes a list of mobs within the given number of blocks from a location.',
+        'npc-name':'Gets the name shown for this NPC.',
+        'world-list':'Lists the worlds currently loaded on the server.',
+        'world-named':'Finds a loaded world by its name.',
+        'world-of-player':'Gets the world that the player is currently in.',
+        'stopwatch-seconds':'Reports seconds since the stopwatch started. Subtract two readings to measure elapsed time.',
+        'not':'Flips a check: true becomes false, and false becomes true.',
+        'and':'True only if both checks are true.',
+        'or':'True if at least one of the checks is true.'
+    };
+    const searchText = text => text.toLowerCase().replace(/[_-]/g,' ').trim();
+    const searchSpace = () => ({kind:'label',text:'Search blocks                       ',
+        'web-class':'stem-palette-search-space',gap:25});
     function registerContinuousToolbox(B) {
         if (B.registry.hasItem(B.registry.Type.TOOLBOX, continuousToolbox)) return;
         B.registry.register(B.registry.Type.TOOLBOX, continuousToolbox, class extends B.Toolbox {
@@ -81,21 +117,63 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 }
                 super.setSelectedItem(item);
             }
+            onTreeBlur(destination) {
+                // The search input is part of the flyout even though it lives outside Blockly's SVG.
+                queueMicrotask(() => {
+                    if (this.searchField && document.activeElement === this.searchField) return;
+                    if (this.getSelectedItem()) super.onTreeBlur(destination);
+                });
+            }
             updateFlyout_(previous, selected) {
                 const flyout = this.getFlyout();
                 if (!flyout) return;
-                if (!selected) { flyout.hide(); return; }
-                if (!flyout.isVisible()) {
-                    flyout.show(this.getToolboxItems().flatMap(category => [
-                        {kind:'label', text:category.getName(), 'web-class':'stem-palette-heading', gap:12},
-                        ...category.getContents()
-                    ]));
+                if (this.searchField?.value) this.searchField.value = '';
+                if (!selected) {
+                    flyout.hide();
+                    this.syncSearch?.(false);
+                    return;
                 }
+                if (!flyout.isVisible() || this.searching) this.showCategories();
                 const title = flyout.getContents().map(item => item.getElement())
                     .find(element => element.getButtonText?.() === selected.getName());
                 const palette = flyout.getWorkspace();
                 if (title) palette.scrollbar?.setY(Math.max(0,
-                    (title.getPosition().y - 6) * palette.scale - palette.getMetricsManager().getScrollMetrics().top));
+                    title.getPosition().y * palette.scale - palette.getMetricsManager().getScrollMetrics().top - 43));
+                this.syncSearch?.(true);
+            }
+            showCategories() {
+                const flyout = this.getFlyout();
+                flyout.show([searchSpace(), ...this.getToolboxItems().flatMap(category => [
+                    {kind:'label', text:category.getName(), 'web-class':'stem-palette-heading', gap:12},
+                    ...category.getContents()
+                ])]);
+                this.searching = false;
+                this.searchLabels = new Map(flyout.getContents().map(item => item.getElement())
+                    .filter(element => typeof element.type === 'string')
+                    .map(block => [block.type,searchText(block.toString(240))]));
+                if (this.searchStatus) this.searchStatus.textContent = '';
+            }
+            searchBlocks(value) {
+                const terms = searchText(value).split(/\s+/).filter(Boolean);
+                const flyout = this.getFlyout();
+                if (!flyout?.isVisible()) return;
+                if (!terms.length) {
+                    this.updateFlyout_(this.getSelectedItem(),this.getSelectedItem());
+                    return;
+                }
+                const results = this.getToolboxItems().flatMap(category => category.getContents()
+                    .filter(block => {
+                        if (block.kind !== 'block') return false;
+                        const text = searchText(category.getName()) + ' ' + (this.searchLabels.get(block.type) || '');
+                        return terms.every(term => text.includes(term));
+                    }));
+                flyout.show([searchSpace(), ...(results.length ? results :
+                    [{kind:'label',text:'No matching blocks', 'web-class':'stem-palette-heading'}])]);
+                const palette = flyout.getWorkspace();
+                palette.scrollbar?.setY(0);
+                this.searching = true;
+                this.searchStatus.textContent = results.length === 1 ? '1 matching block' : results.length + ' matching blocks';
+                this.syncSearch?.(true);
             }
             refreshSelection() {
                 const selected = this.getSelectedItem();
@@ -202,6 +280,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     init.call(this);
                     const category = categoryByType.get(type);
                     if (category) this.setStyle(styleName(category));
+                    if (blockHelp[id]) this.setTooltip(blockHelp[id]);
                 }};
                 return type;
             };
@@ -1517,6 +1596,29 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             }
             host.classList.add('has-blockly');
             const toolbox = workspace.getToolbox();
+            const searchPanel = root.querySelector('[data-rule-search]');
+            if (searchPanel && toolbox) {
+                const search = searchPanel.querySelector('input');
+                toolbox.searchField = search;
+                toolbox.searchStatus = searchPanel.querySelector('[aria-live]');
+                toolbox.syncSearch = visible => {
+                    searchPanel.hidden = !visible;
+                    if (!visible) return;
+                    searchPanel.style.left = toolbox.getWidth() + 'px';
+                    searchPanel.style.width = toolbox.getFlyout().getWidth() + 'px';
+                };
+                search.addEventListener('input', () => toolbox.searchBlocks(search.value));
+                search.addEventListener('keydown', event => {
+                    event.stopPropagation();
+                    if (event.key === 'Enter') event.preventDefault();
+                    if (event.key === 'Escape' && search.value) {
+                        event.preventDefault();
+                        search.value = '';
+                        toolbox.searchBlocks('');
+                    }
+                });
+                search.addEventListener('pointerdown', event => event.stopPropagation());
+            }
             toolbox?.getToolboxItems().forEach((item,index) => {
                 const row = item.getDiv();
                 const label = row?.querySelector('.blocklyToolboxCategoryLabel');
@@ -2389,6 +2491,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             resize = new ResizeObserver(() => {
                 if (!host.isConnected) return;
                 B.svgResize(workspace);
+                toolbox?.syncSearch?.(toolbox.getFlyout().isVisible());
                 revealScript();
             });
             resize.observe(host);
