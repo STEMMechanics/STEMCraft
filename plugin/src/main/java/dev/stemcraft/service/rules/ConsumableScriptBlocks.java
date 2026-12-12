@@ -1,0 +1,673 @@
+package dev.stemcraft.service.rules;
+
+import dev.stemcraft.api.service.editor.WebViewField;
+import dev.stemcraft.api.service.rules.RuleBlock;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/** The serialized block language and its editor metadata. It accepts data, never arbitrary code. */
+final class ConsumableScriptBlocks {
+    static final String PROGRAM = "rule-program";
+    static final String AURA = "healing-aura";
+    static final String ORE = "double-ore-drops";
+    private static final String MARK = "visual-rule";
+    private static final String LEGACY_MARK = "workshop-rule";
+    private static final String TRIGGER = "on-consume";
+    private static final int MAX_BLOCKS = 24;
+    static final int MAX_DEPTH = 6;
+    static final String ACTIVE = "active-for";
+    private static final Set<String> BLOCK_CATEGORIES = Set.of("#ore", "#logs", "#leaves", "#stone", "#sand", "#soil", "#wool");
+    private static final List<String> TOOL_CHOICES = List.of("#any", "#hand", "#pickaxe", "#shovel", "#axe", "#hoe", "#shears", "#sword");
+    private static final List<String> SPAWN_MOBS = List.of("chicken","pig","sheep","cow","rabbit");
+    private static final List<String> PLAYER_EFFECTS = List.of("speed","jump_boost","night_vision","slow_falling","water_breathing","fire_resistance");
+    private static final Set<String> LEGACY_PALETTE = Set.of("repeat", "on-mine", "if-ore", "if-block-matches", "if-player-hurt", "for-each-nearby-player", "when-block-break");
+
+    enum Context { CONSUME, ACTIVE, TIMER, TARGET, MINING, EXPLOSION, ITEM_DROPS, WALK, DAMAGE }
+    private record Field(String id, String label, int min, int max, Object initial) {
+        boolean isNumber() { return initial instanceof Number; }
+    }
+    private record Block(String id, String label, String category, Set<Context> contexts, Context children, List<Field> fields) { }
+
+    static int cap(RuleBlock event, int duration) {
+        return Math.min(duration, ((Number) event.args().getOrDefault("legacy-cap", duration)).intValue());
+    }
+
+    private static Field num(String id, String label, int min, int max, int initial) {
+        return new Field(id, label, min, max, initial);
+    }
+    private static final Set<Context> PEOPLE = Set.of(Context.CONSUME, Context.TIMER, Context.TARGET, Context.MINING, Context.EXPLOSION, Context.ITEM_DROPS, Context.WALK, Context.DAMAGE);
+    private static final List<Block> BLOCKS = List.of(
+        new Block(ACTIVE, "Script stays active for", "event", Set.of(Context.CONSUME), Context.ACTIVE,
+            List.of(num("seconds", "seconds", 1, 60, 30))),
+        new Block("when-started", "when you consume this item", "event", Set.of(Context.ACTIVE), Context.TIMER, List.of()),
+        new Block("when-ended", "when this script ends", "event", Set.of(Context.ACTIVE), Context.TIMER, List.of()),
+        new Block("while-active", "every", "event", Set.of(Context.ACTIVE), Context.TIMER,
+            List.of(num("every", "Every (seconds)", 1, 60, 1))),
+        new Block("when-block-break", "when you break a block", "event", Set.of(Context.ACTIVE), Context.MINING,
+            List.of()),
+        new Block("on-walk", "when you walk", "event", Set.of(Context.ACTIVE), Context.WALK, List.of()),
+        new Block("on-damage", "when you take damage", "event", Set.of(Context.ACTIVE), Context.DAMAGE, List.of()),
+        new Block("on-explosion", "when a nearby explosion breaks blocks", "event", Set.of(Context.ACTIVE), Context.EXPLOSION, List.of()),
+        new Block("on-item-drops", "when you break a block", "event", Set.of(Context.ACTIVE), Context.ITEM_DROPS, List.of()),
+        new Block("if-expression", "if", "control", PEOPLE, Context.TARGET,
+            List.of(new Field("test", "Condition", 0, 0, Map.of("op","is","source","block","value","gravel")))),
+        new Block("if-block-matches", "If the broken block matches", "condition", Set.of(Context.MINING), Context.MINING,
+            List.of(new Field("mode", "Match", 0, 4, "any"), new Field("matches", "Block types or categories", 1, 6, List.of("gravel")))),
+        new Block("repeat", "Repeat on a timer", "control", Set.of(Context.CONSUME), Context.TIMER,
+            List.of(num("seconds", "Run for (seconds)", 1, 60, 30), num("every", "Every (seconds)", 1, 60, 1))),
+        new Block("for-each-nearby-player", "for each other player within", "target", PEOPLE, Context.TARGET,
+            List.of(num("radius", "Within (blocks)", 1, 12, 5))),
+        // Keep the original saved IDs so existing scripts work without an on-disk rewrite.
+        new Block("set-player-list", "set list", "list", PEOPLE, null,
+            List.of(new Field("name","List",0,24,"nearby"), new Field("list","Player list",0,0,Map.of()))),
+        new Block("for-each-player", "for each entry in", "list", PEOPLE, Context.TARGET,
+            List.of(new Field("list","Player list",0,0,Map.of()))),
+        new Block("if-player-hurt", "if player is missing hearts", "condition", PEOPLE, Context.TARGET,
+            List.of()),
+        new Block("heal", "heal", "target", PEOPLE, null,
+            List.of(num("hearts", "Hearts", 1, 4, 1),new Field("who","Player",0,0,"current"))),
+        new Block("repeat-times", "repeat", "control", PEOPLE, Context.TARGET,
+            List.of(num("times","Times",1,12,6))),
+        new Block("spawn-mob", "spawn", "world", PEOPLE, null, List.of(
+            new Field("mob","Mob",1,40,"chicken"),new Field("position","Position",0,0,Map.of("kind","owner")))),
+        new Block("give-effect", "give", "target", PEOPLE, null, List.of(
+            new Field("effect","Effect",1,40,"speed"),num("level","Level",1,3,1),
+            num("duration","Duration",1,30,10))),
+        new Block("plant-flower", "plant", "world", Set.of(Context.WALK), null, List.of(
+            new Field("flower","Flower",1,40,"poppy"),new Field("position","Position",0,0,Map.of()))),
+        new Block("cancel-hit", "cancel incoming damage", "action", Set.of(Context.DAMAGE), null, List.of()),
+        new Block("deal-damage", "deal", "action", Set.of(Context.DAMAGE), null, List.of(
+            new Field("hearts","Damage",0,0,Map.of()),new Field("entity","Entity",0,0,Map.of()))),
+        new Block("scale-entry-count", "multiply this stack’s size by", "list", PEOPLE, null,
+            List.of(num("factor","Multiplier",2,3,2))),
+        new Block("say", "say", "action", PEOPLE, null,
+            List.of(new Field("message", "Message", 1, 80, "Power activated!"))),
+        new Block("on-mine", "Whenever you mine a block", "control", Set.of(Context.CONSUME), Context.MINING,
+            List.of(num("seconds", "For (seconds)", 1, 60, 30))),
+        new Block("if-ore", "If the block is ore", "condition", Set.of(Context.MINING), Context.MINING, List.of()),
+        new Block("multiply-drops", "multiply block drops by", "world", Set.of(Context.MINING,Context.ITEM_DROPS), null,
+            List.of(num("factor", "by", 2, 3, 2))));
+
+    private ConsumableScriptBlocks() { }
+
+    private static boolean inheritsContext(Block block) {
+        return Set.of("for-each-nearby-player", "for-each-player", "if-player-hurt", "if-expression",
+            "if-ore", "if-block-matches", "repeat-times").contains(block.id());
+    }
+
+    private static final Map<String,Map<String,String>> EVENT_VALUES = Map.of(
+        "on-explosion",Map.of("blocks","Blocks"),"on-item-drops",Map.of("block","Block","tool","Tool","items","Items"),
+        "on-walk",Map.of("from","Previous position","to","New position"),
+        "on-damage",Map.of("damager","Damager","damage","Damage"));
+    private static final String MINING_VALUE_WARNING = "This value needs ‘when you break a block’.";
+    private static final String NEARBY = "for-each-nearby-player";
+    private static boolean playerLoop(String kind) { return NEARBY.equals(kind) || "for-each-player".equals(kind); }
+    private static final String NEARBY_NESTING = "Put player loops side by side, not inside one another.";
+
+    private static String contextWarning(Block block) {
+        if (block.contexts().equals(Set.of(Context.DAMAGE))) return "This block needs ‘when you take damage’.";
+        if (block.contexts().equals(Set.of(Context.WALK))) return "Use this under ‘when you walk’.";
+        if ("multiply-drops".equals(block.id()))
+            return "There are no block drops here. Move this under ‘when you break a block’.";
+        if (block.contexts().equals(Set.of(Context.MINING)))
+            return "This needs the broken block or tool. Move it under ‘when you break a block’.";
+        return "“" + block.label() + "” does not work under this event.";
+    }
+
+    static final class InvalidContext extends IllegalArgumentException {
+        private static final long serialVersionUID = 1L;
+        InvalidContext(String message) { super(message); }
+    }
+
+    static boolean legacy(String id) { return AURA.equals(id) || ORE.equals(id); }
+
+    static WebViewField editor(Object rawAbilities) {
+        return editor(rawAbilities,"when you drink this item");
+    }
+
+    static WebViewField editor(Object rawAbilities,String consumeLabel) {
+        List<Map<String, Object>> catalogue = BLOCKS.stream().filter(block -> !LEGACY_PALETTE.contains(block.id())).<Map<String, Object>>map(block -> Map.of(
+            "id", block.id(), "label", "when-started".equals(block.id()) ? consumeLabel : block.label(), "category", block.category(),
+            "contexts", block.contexts().stream().map(Context::name).sorted().toList(),
+            "children", block.children() == null ? "" : block.children().name(),
+            "event-values", EVENT_VALUES.getOrDefault(block.id(),Map.of()),
+            "inherits-context", inheritsContext(block), "context-warning", contextWarning(block),
+            "nested-warning", playerLoop(block.id()) ? NEARBY_NESTING : "",
+            "fields", block.fields().stream().map(f -> Map.of("id", f.id(), "label", switch (f.id()) { case "level" -> "level"; case "duration" -> "for"; default -> ""; },
+                "suffix", switch (f.id()) { case "every","duration" -> "sec"; case "times" -> "times"; case "radius" -> "blocks"; case "hearts" -> "♥"; default -> ""; },
+                "min", f.min(), "max", f.max(), "kind", switch (f.id()) { case "mode" -> "logic"; case "matches" -> "matches";
+                    case "position" -> "position"; case "flower" -> "flower"; case "entity" -> "entity";
+                    case "mob","effect" -> "choice"; case "who" -> "heal-target"; case "hearts" -> "number-value"; case "message" -> "say-value";
+                    case "name" -> "list-name"; case "list" -> "player-list"; case "tool" -> "tool"; case "block" -> "block"; case "test" -> "expression"; default -> f.isNumber() ? "number" : "text"; }, "initial", f.initial(), "choices", switch(f.id()) { case "mob" -> SPAWN_MOBS; case "effect" -> PLAYER_EFFECTS; default -> List.of(); })).toList())).toList();
+        return RuleWorkspace.field("rule-script", editable(visibleRules(rawAbilities)), catalogue,
+            Map.of("root-type", ACTIVE, "root-context", Context.ACTIVE.name(),
+                "root-default", Map.of("type", ACTIVE, "seconds", 30),
+                "reporters", List.of(
+                    Map.of("id","entry-material","label","material of this block or item","kind","text","category","list","entry-types",List.of("block","item"),
+                        "tooltip","The Minecraft ID of the block or item stack you are looping over.",
+                        "warning","Use this inside a loop over blocks or items."),
+                    Map.of("id","entry-count","label","size of this item stack","kind","number","category","list","entry-types",List.of("item"),
+                        "tooltip","How many items are in the current stack, not how many stacks are in the list.",
+                        "warning","Use this inside a loop over items."),
+                    Map.of("id","player-health","label","player health","kind","number","category","target","tooltip","Current player’s health in hearts.","entry-types",List.of("player")),
+                    Map.of("id","player-max-health","label","player max health","kind","number","category","target","tooltip","Current player’s maximum health in hearts.","entry-types",List.of("player"))),
+                "max-blocks", MAX_BLOCKS, "max-depth", MAX_DEPTH,
+                "tool-choices", TOOL_CHOICES, "block-choices", Map.of(
+                    "categories", BLOCK_CATEGORIES.stream().sorted().toList(),
+                    "examples", List.of("gravel", "stone", "sand", "dirt", "diamond_ore", "iron_ore", "oak_log", "oak_leaves"))));
+    }
+
+    static List<Map<String, Object>> starter(String kind) {
+        var program = editable(legacyBlocks(kind, Map.of("seconds", 30, "radius", 5, "hearts", 1)));
+        if (ORE.equals(kind)) return List.of(withChildren(ACTIVE, Map.of("seconds", 30), List.of(
+            withChildren("on-item-drops", Map.of(), List.of(
+                withChildren("if-expression", Map.of("test", combine("or", List.of("gravel","#ore"))),
+                    List.of(Map.of("type", "multiply-drops", "factor", 2))))))));
+        if (AURA.equals(kind)) return List.of(withChildren(ACTIVE,Map.of("seconds",30),List.of(
+            withChildren("while-active",Map.of("every",1),List.of(
+                Map.of("type","set-player-list","name","nearby","list",Map.of("kind","players-in-range","radius",5,
+                    "position",Map.of("kind","owner"),"exclude-owner",true)),
+                withChildren("for-each-player",Map.of("list",Map.of("kind","list","name","nearby")),List.of(
+                    withChildren("if-expression",Map.of("test",missingHealth()),List.of(
+                        Map.of("type","heal","hearts",1))))))))));
+        return program;
+    }
+
+    private static Map<String,Object> missingHealth() {
+        return Map.of("op","number-compare","relation","lt",
+            "left",Map.of("reporter","player-health"),"right",Map.of("reporter","player-max-health"));
+    }
+
+    /** Displays old programs without changing their saved rules or runtime before the user saves. */
+    private static List<Map<String, Object>> editable(List<Map<String, Object>> rows) {
+        if (rows.size() == 1 && ACTIVE.equals(rows.getFirst().get("type"))) {
+            var root = rows.getFirst();
+            return List.of(withChildren(ACTIVE, Map.of("seconds", root.get("seconds")), migrateChildren(root)));
+        }
+        List<Map<String, Object>> hats = new ArrayList<>();
+        List<Map<String, Object>> immediate = new ArrayList<>();
+        int duration = rows.stream().map(row -> row.get("seconds")).filter(Number.class::isInstance)
+            .mapToInt(raw -> ((Number) raw).intValue()).max().orElse(30);
+        for (Map<String, Object> row : rows) {
+            String kind = String.valueOf(row.get("type"));
+            if ("repeat".equals(kind) || "on-mine".equals(kind)) {
+                if (!immediate.isEmpty()) {
+                    hats.add(withChildren("when-started", Map.of(), migrateChildren(Map.of("children",List.copyOf(immediate)))));
+                    immediate.clear();
+                }
+                int original = ((Number) row.get("seconds")).intValue();
+                Map<String, Object> args = new LinkedHashMap<>();
+                if (original < duration) args.put("legacy-cap", original);
+                if ("repeat".equals(kind)) args.put("every", row.get("every"));
+                hats.add(withChildren("repeat".equals(kind) ? "while-active" : "on-item-drops", args, migrateChildren(row)));
+            } else if (ACTIVE.equals(kind)) {
+                hats.addAll(migrateChildren(row));
+            } else immediate.add(row);
+        }
+        if (!immediate.isEmpty()) hats.add(withChildren("when-started", Map.of(), migrateChildren(Map.of("children",List.copyOf(immediate)))));
+        return List.of(withChildren(ACTIVE, Map.of("seconds", duration), hats));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> migrateChildren(Map<String, Object> row) {
+        return ((List<Map<String, Object>>) row.getOrDefault("children", List.of())).stream().map(child -> {
+            if (NEARBY.equals(child.get("type")))
+                return withChildren("for-each-player", Map.of("list",Map.of("kind","players-in-range","radius",child.get("radius"),
+                    "exclude-owner",true,"position",Map.of("kind","owner"))),migrateChildren(child));
+            if ("if-player-hurt".equals(child.get("type")))
+                return withChildren("if-expression", Map.of("test",missingHealth()), migrateChildren(child));
+            if ("if-ore".equals(child.get("type")))
+                return withChildren("if-expression", Map.of("test", compare("#ore")), migrateChildren(child));
+            if ("if-block-matches".equals(child.get("type"))) {
+                List<?> matches = (List<?>) child.get("matches");
+                return withChildren("if-expression", Map.of("test", combine("all".equals(child.get("mode")) ? "and" : "or",
+                    matches.stream().map(String::valueOf).toList())), migrateChildren(child));
+            }
+            var copy = new LinkedHashMap<>(child);
+            if (child.containsKey("children")) copy.put("children", migrateChildren(child));
+            if ("when-block-break".equals(copy.get("type")) || "on-item-drops".equals(copy.get("type"))) {
+                copy.put("type","on-item-drops");
+                var conditions = new ArrayList<Map<String, Object>>();
+                for (String source : List.of("block", "tool")) {
+                    Object selector = copy.remove(source);
+                    if (selector instanceof String value && !value.equals("#any"))
+                        conditions.add(compare(source, value));
+                }
+                if (!conditions.isEmpty()) {
+                    Map<String, Object> test = conditions.size() == 1 ? conditions.getFirst()
+                        : Map.of("op", "and", "left", conditions.getFirst(), "right", conditions.getLast());
+                    var body = (List<Map<String, Object>>) copy.getOrDefault("children", List.of());
+                    // Fuse with an existing single guard when it fits the expression bound.
+                    if (body.size() == 1 && "if-expression".equals(body.getFirst().get("type"))
+                        && expressionDepth(body.getFirst().get("test")) < 7) {
+                        var guard = new LinkedHashMap<>(body.getFirst());
+                        guard.put("test", Map.of("op", "and", "left", test, "right", guard.get("test")));
+                        copy.put("children", List.of(guard));
+                    } else copy.put("children", List.of(withChildren("if-expression", Map.of("test", test), body)));
+                }
+            }
+            return (Map<String, Object>) copy;
+        }).toList();
+    }
+
+    static String duration(Object abilities) {
+        return String.valueOf(editable(visibleRules(abilities)).getFirst().get("seconds"));
+    }
+
+    static void saveEditor(Map<String, Object> item, Object blocks, Object duration) {
+        Object program = blocks == null ? editable(visibleRules(item.get("abilities"))) : blocks;
+        if (duration != null) {
+            if (!(program instanceof List<?> rows) || rows.size() != 1 || !(rows.getFirst() instanceof Map<?, ?> root)
+                || !ACTIVE.equals(root.get("type"))) throw new IllegalArgumentException("Reload the item before setting its script duration.");
+            Map<String,Object> updated = new LinkedHashMap<>();
+            root.forEach((key,value) -> updated.put(String.valueOf(key), value));
+            updated.put("seconds", whole(duration, "Duration", 1, 60));
+            // Once a user explicitly chooses the lifetime, all event hats share it.
+            if (updated.get("children") instanceof List<?> hats) updated.put("children", hats.stream().map(hat -> {
+                if (!(hat instanceof Map<?,?> map)) return hat;
+                Map<Object,Object> copy = new LinkedHashMap<>(map);
+                copy.remove("legacy-cap");
+                return copy;
+            }).toList());
+            program = List.of(updated);
+        }
+        write(item, validate(program, false));
+    }
+
+    private static Map<String,Object> compare(String value) { return compare("block", value); }
+
+    private static Map<String,Object> compare(String source, String value) {
+        return Map.of("op",value.startsWith("#") ? "category":"is","source",source,"value",value);
+    }
+
+    private static int expressionDepth(Object expression) {
+        if (!(expression instanceof Map<?,?> expr)) return 0;
+        return 1 + Math.max(expressionDepth(expr.get("left")), expressionDepth(expr.get("right")));
+    }
+
+    private static Map<String,Object> combine(String op, List<String> values) {
+        Map<String,Object> result = compare(values.getFirst());
+        for (int i=1; i<values.size(); i++) result = Map.of("op",op,"left",result,"right",compare(values.get(i)));
+        return result;
+    }
+
+    private static Map<String,Object> expression(Object raw, Context context, boolean checkContext) {
+        return RuleExpressions.normalize(raw, (op,source,value) -> {
+            if ("number-compare".equals(op)) {
+                if (!Set.of("player-health","player-max-health","entry-count","damage","applied-damage","world-time").contains(source))
+                    throw new IllegalArgumentException("Choose a number value.");
+                return source;
+            }
+            if (checkContext && ((Set.of("event-block","event-tool").contains(source) && context != Context.ITEM_DROPS)
+                || (context != Context.MINING && context != Context.ITEM_DROPS && Set.of("block","tool").contains(source))))
+                throw new InvalidContext(MINING_VALUE_WARNING);
+            Set<String> categories = switch (source) {
+                case "block", "event-block", "entry-material" -> BLOCK_CATEGORIES;
+                case "tool", "event-tool" -> Set.copyOf(TOOL_CHOICES);
+                default -> throw new IllegalArgumentException("Choose block broken or tool used.");
+            };
+            String material = selector(value, categories, source);
+            if (material.startsWith("#") != "category".equals(op)) throw new IllegalArgumentException(
+                "Use “is” for a specific material and “in category” for a category.");
+            return material;
+        });
+    }
+
+    private static Object normalizeMessage(Object raw, Context context, boolean checkContext) {
+        if (raw instanceof String text && !text.isBlank() && text.length() <= 100) return text;
+        if (!(raw instanceof Map<?,?> message)) throw new IllegalArgumentException("Type a message or connect a value to say.");
+        String kind = String.valueOf(message.get("kind"));
+        Object input = message.get("value");
+        Object value = switch (kind) {
+            case "number" -> RuleExpressions.numberOperand(input, (op,reporter,ignored) -> {
+                if (!Set.of("damage","applied-damage","entry-count","player-health","player-max-health","world-time").contains(reporter))
+                    throw new IllegalArgumentException("Choose a number value.");
+                return reporter;
+            });
+            case "position" -> RulePositions.normalize(input);
+            case "condition" -> expression(input,context,checkContext);
+            case "list-value" -> RuleListValues.normalize(input);
+            case "text" -> RuleExpressions.textOperand(input);
+            case "object" -> {
+                Object source = input instanceof Map<?,?> object ? object.get("kind") : input;
+                if (!(source instanceof String id) || !Set.of("block","tool","player","damager").contains(id))
+                    throw new IllegalArgumentException("Choose an object to say.");
+                yield Map.of("kind",id,"property","name");
+            }
+            case "entry-material" -> Map.of("reporter","entry-material");
+            case "category", "literal" -> {
+                if (!(input instanceof String text) || text.isBlank() || text.length() > 80)
+                    throw new IllegalArgumentException("Choose a short Minecraft ID or category.");
+                yield text;
+            }
+            default -> throw new IllegalArgumentException("Choose a value to say.");
+        };
+        return Map.of("kind",kind,"value",value);
+    }
+
+    static boolean test(Map<?,?> expr, String broken, String held) {
+        return test(expr,broken,held,ignored -> Double.NaN);
+    }
+
+    static boolean test(Map<?,?> expr, String broken, String held, RuleExpressions.NumberLookup numbers) {
+        return test(expr,broken,held,"",numbers);
+    }
+
+    static boolean test(Map<?,?> expr, String broken, String held, String entryMaterial, RuleExpressions.NumberLookup numbers) {
+        return test(expr,broken,held,entryMaterial,"",numbers);
+    }
+
+    static boolean test(Map<?,?> expr,String broken,String held,String entryMaterial,String damager,RuleExpressions.NumberLookup numbers) {
+        return test(expr,broken,held,entryMaterial,damager,numbers,(property,object) -> null,position -> null);
+    }
+
+    static boolean test(Map<?,?> expr,String broken,String held,String entryMaterial,String damager,
+                        RuleExpressions.NumberLookup numbers, RuleExpressions.ObjectTextLookup objects,
+                        java.util.function.Function<Map<?,?>,RulePositions.Point> positions) {
+        return RuleExpressions.test(expr, (op,source,value) -> "entity-kind".equals(op) ? damager.equals(value)
+            : matches(String.valueOf(value), switch (source) {
+                case "tool", "event-tool" -> held;
+                case "entry-material" -> entryMaterial;
+                default -> broken;
+            }), numbers, objects, positions);
+    }
+
+    private static Map<String, Object> withChildren(String type, Map<String, Object> fields, List<Map<String, Object>> children) {
+        var node = new LinkedHashMap<>(fields);
+        node.put("type", type);
+        node.put("children", children);
+        return node;
+    }
+
+    private static List<Map<String, Object>> legacyBlocks(String kind, Map<?, ?> row) {
+        int seconds = whole(row.get("seconds"), "Time", 1, 60);
+        return switch (kind) {
+            case AURA -> {
+                int radius = whole(row.get("radius"), "Radius", 1, 10);
+                int hearts = whole(row.get("hearts"), "Hearts", 1, 4);
+                yield List.of(withChildren("repeat", Map.of("seconds", seconds, "every", 1),
+                    List.of(withChildren("for-each-nearby-player", Map.of("radius", radius),
+                        List.of(Map.of("type", "heal", "hearts", hearts))))));
+            }
+            case ORE -> List.of(withChildren("on-mine", Map.of("seconds", seconds), List.of(
+                withChildren("if-ore", Map.of(), List.of(Map.of("type", "multiply-drops", "factor", 2))))));
+            default -> throw new IllegalArgumentException("Unknown legacy rule.");
+        };
+    }
+
+    static List<RuleBlock> actionProgram(String kind, Map<?, ?> action) {
+        return validate(PROGRAM.equals(kind) ? action.get("blocks") : legacyBlocks(kind, action));
+    }
+
+    static List<RuleBlock> validate(Object raw) {
+        return validate(raw, true);
+    }
+
+    private static List<RuleBlock> validate(Object raw, boolean checkContext) {
+        var program = check(raw, Context.CONSUME, 1, new int[] { 0 }, checkContext, false);
+        if (program.stream().anyMatch(node -> ACTIVE.equals(node.type())) && program.size() != 1)
+            throw new IllegalArgumentException("A consumable script can have only one duration.");
+        if (program.size() == 1 && ACTIVE.equals(program.getFirst().type())) {
+            var lifetime = program.getFirst();
+            for (RuleBlock hat : lifetime.children())
+                if ("while-active".equals(hat.type()) && hat.number("every") > cap(hat,lifetime.number("seconds")))
+                    throw new IllegalArgumentException("The repeat interval must fit inside the script duration.");
+        }
+        if (checkContext) checkTypes(program,Map.of(),new LinkedHashMap<>(),null);
+        return program;
+    }
+
+    private static String listType(Map<?,?> value, Map<String,String> event, Map<String,String> locals) {
+        String name = String.valueOf(value.get("name"));
+        return switch (String.valueOf(value.get("kind"))) {
+            case "list" -> locals.getOrDefault(name,"unknown");
+            case "event-list" -> {
+                String type = event.get(name);
+                if (type == null) throw new InvalidContext("“" + name + "” is not available from this event.");
+                yield type;
+            }
+            default -> "player";
+        };
+    }
+
+    private static void checkTypes(List<RuleBlock> blocks, Map<String,String> event, Map<String,String> locals, String entry) {
+        for (RuleBlock block : blocks) {
+            String kind = block.type(), childEntry = entry;
+            Map<String,String> childEvent = event;
+            if (EVENT_VALUES.containsKey(kind)) {
+                childEvent = new LinkedHashMap<>();
+                for (String name : EVENT_VALUES.get(kind).keySet()) childEvent.put(name,switch(name) {
+                    case "items" -> "item"; case "blocks" -> "block"; default -> name;
+                });
+                // Previously saved loops over this event can still read their one-entry list.
+                if ("on-item-drops".equals(kind)) childEvent.put("blocks","block");
+            }
+            if ("set-player-list".equals(kind) || "for-each-player".equals(kind)) {
+                String type = listType((Map<?,?>)block.args().get("list"),event,locals);
+                if ("set-player-list".equals(kind)) locals.put(block.text("name"),type);
+                else childEntry = type;
+            } else if (NEARBY.equals(kind)) childEntry = "player";
+            if ("scale-entry-count".equals(kind) && !"item".equals(entry))
+                throw new InvalidContext("Item count needs a loop over items.");
+            for (Object input : block.args().values()) checkEventValues(input,event);
+            for (Object input : block.args().values()) checkEntryValues(input,entry);
+            if ("say".equals(kind) && block.args().get("message") instanceof Map<?,?> message) {
+                if ("list-value".equals(message.get("kind"))) listType((Map<?,?>)message.get("value"),event,locals);
+            }
+            // A declaration inside a conditional or loop is not guaranteed to run.
+            checkTypes(block.children(),childEvent,new LinkedHashMap<>(locals),childEntry);
+        }
+    }
+
+    private static void checkEventValues(Object raw,Map<String,String> event) {
+        if (!(raw instanceof Map<?,?> value)) return;
+        String kind=String.valueOf(value.get("kind"));
+        if ((Set.of("from","to","damager").contains(kind) && !event.containsKey(kind))
+            || (Set.of("block","tool").contains(kind) && value.containsKey("property") && !event.containsKey(kind))
+            || ("event".equals(value.get("property")) && "cause".equals(kind) && !event.containsKey("cause"))
+            || (Set.of("damage","applied-damage").contains(String.valueOf(value.get("reporter"))) && !event.containsKey(value.get("reporter"))))
+            throw new InvalidContext("That value is only available under the event it came from.");
+        for (Object child : value.values()) checkEventValues(child,event);
+    }
+
+    private static void checkEntryValues(Object tree, String entry) {
+        if (!(tree instanceof Map<?,?> node)) return;
+        String reporter = String.valueOf(node.containsKey("reporter") ? node.get("reporter") : node.get("source"));
+        if ("entry-material".equals(reporter) && !"block".equals(entry) && !"item".equals(entry))
+            throw new InvalidContext("Entry material needs a loop over blocks or items.");
+        if ("entry-count".equals(reporter) && !"item".equals(entry))
+            throw new InvalidContext("Item count needs a loop over items.");
+        if (Set.of("player-health","player-max-health").contains(reporter) && entry != null && !"player".equals(entry) && !"unknown".equals(entry))
+            throw new InvalidContext("Player health needs a player, not a block or item.");
+        for (Object child : node.values()) checkEntryValues(child,entry);
+    }
+
+    static void checkAttachmentValues(List<RuleBlock> blocks, Map<String,String> eventValues) {
+        checkTypes(blocks,eventValues,new LinkedHashMap<>(),null);
+    }
+
+    static List<RuleBlock> checkAttachmentBody(Object raw, boolean damage, int[] count) {
+        return check(raw, damage ? Context.DAMAGE : Context.TIMER, 3, count, true, false);
+    }
+
+    private static List<RuleBlock> check(Object raw, Context context, int depth, int[] count, boolean checkContext, boolean nearbyAncestor) {
+        if (!(raw instanceof List<?> rows))
+            throw new IllegalArgumentException("Add blocks using the Rules editor.");
+        if (rows.isEmpty()) return List.of();
+        if (depth > MAX_DEPTH) throw new IllegalArgumentException("There are too many layers of blocks.");
+        List<RuleBlock> result = new ArrayList<>();
+        for (Object rawRow : rows) {
+            if (++count[0] > MAX_BLOCKS) throw new IllegalArgumentException("Use at most " + MAX_BLOCKS + " blocks.");
+            if (!(rawRow instanceof Map<?, ?> row) || !(row.get("type") instanceof String kind))
+                throw new IllegalArgumentException("Choose a block.");
+            Block block = BLOCKS.stream().filter(b -> b.id().equals(kind)).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Unknown block: " + kind));
+            boolean event = block.contexts().contains(Context.ACTIVE);
+            if (event != (context == Context.ACTIVE))
+                throw new IllegalArgumentException("Event blocks go at the top of their own stack.");
+            if ((checkContext || depth == 1) && !block.contexts().contains(context))
+                throw new InvalidContext(contextWarning(block));
+            if (checkContext && nearbyAncestor && playerLoop(kind))
+                throw new InvalidContext(NEARBY_NESTING);
+            Map<String, Object> args = new LinkedHashMap<>();
+            for (Field field : block.fields()) {
+                Object value = row.get(field.id());
+                if ("list".equals(field.id())) args.put(field.id(),RuleListValues.normalize(value));
+                else if ("name".equals(field.id())) args.put(field.id(),RuleListValues.name(value));
+                else if ("matches".equals(field.id())) {
+                    if (!(value instanceof List<?> list) || list.isEmpty() || list.size() > 6)
+                        throw new IllegalArgumentException("Choose one to six block types or categories.");
+                    args.put(field.id(), list.stream().map(v -> selector(v, BLOCK_CATEGORIES, "block")).toList());
+                } else if ("who".equals(field.id())) {
+                    if (value == null) value = "current";
+                    if (!Set.of("owner","current").contains(value))
+                        throw new IllegalArgumentException("Choose me or the current target.");
+                    args.put("who",value);
+                } else if ("mob".equals(field.id()) || "effect".equals(field.id())) {
+                    var choices = "mob".equals(field.id()) ? SPAWN_MOBS : PLAYER_EFFECTS;
+                    if (!choices.contains(value)) throw new IllegalArgumentException("Choose a " + field.id() + " from the list.");
+                    args.put(field.id(), value);
+                } else if ("flower".equals(field.id())) {
+                    String flower=selector(value,Set.of(),"flower");
+                    if (!Set.of("dandelion","poppy","blue_orchid","allium","azure_bluet","red_tulip","orange_tulip",
+                        "white_tulip","pink_tulip","oxeye_daisy","cornflower","lily_of_the_valley","torchflower").contains(flower))
+                        throw new IllegalArgumentException("Choose a small flower.");
+                    args.put(field.id(),flower);
+                } else if ("position".equals(field.id())) {
+                    args.put(field.id(),RulePositions.normalize(value));
+                } else if ("entity".equals(field.id())) {
+                    if (!(value instanceof Map<?,?> entity) || !"damager".equals(entity.get("kind")))
+                        throw new IllegalArgumentException("Connect an entity, such as Damager.");
+                    args.put(field.id(),Map.of("kind","damager"));
+                } else if ("hearts".equals(field.id()) && Set.of("heal","deal-damage").contains(kind)) {
+                    var amount = RuleExpressions.numberOperand(value,(op,reporter,input) -> {
+                        if (!Set.of("damage","applied-damage","entry-count","player-health","player-max-health","world-time").contains(reporter))
+                            throw new IllegalArgumentException("Connect a number, such as Damage.");
+                        return reporter;
+                    });
+                    if (amount instanceof Number n && n.doubleValue() <= 0)
+                        throw new IllegalArgumentException("Use more than zero hearts.");
+                    args.put("hearts",amount);
+                } else if ("message".equals(field.id())) {
+                    args.put(field.id(), normalizeMessage(value,context,checkContext));
+                } else if ("test".equals(field.id())) {
+                    args.put(field.id(), expression(value,context,checkContext));
+                } else if ("block".equals(field.id())) {
+                    var allowed = new java.util.HashSet<>(BLOCK_CATEGORIES);
+                    allowed.add("#any");
+                    args.put(field.id(), selector(value == null ? "#any" : value, allowed, "block"));
+                } else if ("tool".equals(field.id())) {
+                    args.put(field.id(), selector(value, Set.copyOf(TOOL_CHOICES), "tool"));
+                } else if ("mode".equals(field.id())) {
+                    if (!"any".equals(value) && !"all".equals(value))
+                        throw new IllegalArgumentException("Choose AND or OR for the block check.");
+                    args.put(field.id(), value);
+                } else if (field.isNumber()) args.put(field.id(), whole(value, field.label(), field.min(), field.max()));
+                else if (value instanceof String str && !str.isBlank() && str.length() <= field.max())
+                    args.put(field.id(), str);
+                else throw new IllegalArgumentException(field.label() + " must have 1 to " + field.max() + " characters.");
+            }
+            // Older packs can still execute without being saved through the editor first.
+            if ("when-block-break".equals(kind) || "on-item-drops".equals(kind)) {
+                var blocks = new java.util.HashSet<>(BLOCK_CATEGORIES);
+                blocks.add("#any");
+                if (row.containsKey("block")) args.put("block", selector(row.get("block"), blocks, "block"));
+                if (row.containsKey("tool")) args.put("tool", selector(row.get("tool"), Set.copyOf(TOOL_CHOICES), "tool"));
+            }
+            if (row.containsKey("legacy-cap") && ("while-active".equals(kind) || "when-block-break".equals(kind) || "on-item-drops".equals(kind)))
+                args.put("legacy-cap", whole(row.get("legacy-cap"), "Original script duration", 1, 60));
+            if ("repeat".equals(kind) && ((int) args.get("every")) > ((int) args.get("seconds")))
+                throw new IllegalArgumentException("The timer must run for at least one full repeat.");
+            Object children = row.containsKey("children") ? row.get("children") : List.of();
+            List<RuleBlock> nested = List.of();
+            if (block.children() != null) {
+                nested = check(children, inheritsContext(block) ? context : block.children(), depth + 1, count, checkContext, nearbyAncestor || playerLoop(kind));
+                if (nested.isEmpty() && !event && !ACTIVE.equals(kind)) throw new IllegalArgumentException("Add at least one block inside “" + block.label() + "”.");
+            } else if (!(children instanceof List<?> list) || !list.isEmpty()) {
+                throw new IllegalArgumentException("“" + block.label() + "” does not take blocks inside it.");
+            }
+            result.add(new RuleBlock(kind, Map.copyOf(args), nested));
+        }
+        return List.copyOf(result);
+    }
+
+    private static String selector(Object raw, Set<String> categories, String noun) {
+        if (!(raw instanceof String input)) throw new IllegalArgumentException("Choose a " + noun + " or category.");
+        String value = input.strip().toLowerCase(java.util.Locale.ROOT).replaceFirst("^minecraft:", "")
+            .replace(' ', '_');
+        if (categories.contains(value)) return value;
+        try { return org.bukkit.Material.valueOf(value.toUpperCase(java.util.Locale.ROOT)).name().toLowerCase(java.util.Locale.ROOT); }
+        catch (IllegalArgumentException bad) { throw new IllegalArgumentException("Unknown " + noun + ": " + value); }
+    }
+
+    static boolean matches(String selector, String material) {
+        if ("#any".equals(selector)) return true;
+        String id = material.toLowerCase(java.util.Locale.ROOT);
+        return switch (selector) {
+            case "#ore" -> id.endsWith("_ore") || id.equals("ancient_debris");
+            case "#logs" -> id.endsWith("_log") || id.endsWith("_wood") || id.endsWith("_stem") || id.endsWith("_hyphae");
+            case "#leaves" -> id.endsWith("_leaves");
+            case "#stone" -> Set.of("stone", "deepslate", "cobblestone", "cobbled_deepslate", "granite", "diorite", "andesite", "tuff", "calcite", "basalt", "blackstone").contains(id);
+            case "#sand" -> id.equals("sand") || id.equals("red_sand") || id.equals("soul_sand");
+            case "#soil" -> Set.of("dirt", "grass_block", "coarse_dirt", "rooted_dirt", "podzol", "mud", "mycelium", "farmland").contains(id);
+            case "#wool" -> id.endsWith("_wool");
+            case "#hand" -> id.equals("air");
+            case "#shears" -> id.equals("shears");
+            case "#pickaxe", "#axe", "#hoe", "#shovel", "#sword" -> id.endsWith("_" + selector.substring(1));
+            default -> selector.equals(id);
+        };
+    }
+
+    private static int whole(Object raw, String label, int min, int max) {
+        if (!(raw instanceof Number number) || number.doubleValue() != number.intValue()
+            || number.intValue() < min || number.intValue() > max) {
+            throw new IllegalArgumentException(label + " must be a whole number between " + min + " and " + max + ".");
+        }
+        return number.intValue();
+    }
+
+    static void save(Map<String, Object> item, Object raw) {
+        write(item, validate(raw));
+    }
+
+    private static void write(Map<String, Object> item, List<RuleBlock> nodes) {
+        Map<String, Object> abilities = new LinkedHashMap<>();
+        if (item.get("abilities") instanceof Map<?, ?> existing)
+            existing.forEach((key, value) -> abilities.put(String.valueOf(key), value));
+        List<Object> consume = new ArrayList<>(entries(abilities.get(TRIGGER)));
+        consume.removeIf(ConsumableScriptBlocks::managed);
+        if (!nodes.isEmpty()) consume.add(Map.of(MARK, true, "actions", List.of(Map.of(
+            "type", PROGRAM, "blocks", nodes.stream().map(RuleBlock::serialize).toList()))));
+        if (consume.isEmpty()) abilities.remove(TRIGGER); else abilities.put(TRIGGER, consume);
+        if (abilities.isEmpty()) item.remove("abilities"); else item.put("abilities", abilities);
+    }
+
+    private static List<Map<String, Object>> visibleRules(Object raw) {
+        if (!(raw instanceof Map<?, ?> abilities)) return List.of();
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (Object entry : entries(abilities.get(TRIGGER))) {
+            if (!managed(entry) || !(entry instanceof Map<?, ?> rule)) continue;
+            for (Object action : entries(rule.get("actions"))) {
+                if (action instanceof Map<?, ?> row && row.get("type") instanceof String kind) {
+                    var nodes = PROGRAM.equals(kind) ? validate(row.get("blocks"), false) : actionProgram(kind, row);
+                    nodes.forEach(node -> result.add(node.serialize()));
+                }
+            }
+        }
+        return result;
+    }
+
+    private static boolean managed(Object raw) {
+        if (!(raw instanceof Map<?, ?> row) || !(Boolean.TRUE.equals(row.get(MARK)) || Boolean.TRUE.equals(row.get(LEGACY_MARK)))) return false;
+        return row.get("actions") instanceof List<?> actions && actions.size() == 1
+            && actions.getFirst() instanceof Map<?, ?> action && action.get("type") instanceof String id
+            && (legacy(id) || PROGRAM.equals(id));
+    }
+
+    private static List<?> entries(Object raw) {
+        return raw instanceof List<?> list ? list : raw == null ? List.of() : List.of(raw);
+    }
+}

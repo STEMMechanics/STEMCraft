@@ -73,6 +73,8 @@ public class DistanceDifficulty extends BaseFeature implements DistanceDifficult
     /**
      * Registers event listeners to adjust mob difficulty based on distance from world spawn.
      */
+    @Override public boolean supportsLiveSettings() { return true; }
+
     @Override
     public void onEnable() {
         key = new NamespacedKey(STEMCraft.getPlugin(), "distance_multiplier");

@@ -1,0 +1,211 @@
+custom-items:
+  lab-healing-aura:
+    material: POTION
+    name: Lab Healing Aura
+    lore:
+      - Heal other players within 5 blocks once a second for 30 seconds.
+    abilities:
+      on-consume:
+        - visual-rule: true
+          actions:
+            - type: rule-program
+              blocks:
+                - type: active-for
+                  seconds: 30
+                  children:
+                    - type: while-active
+                      every: 1
+                      children:
+                        - type: for-each-nearby-player
+                          radius: 5
+                          children:
+                            - type: heal
+                              hearts: 1
+  lab-miners-luck:
+    material: POTION
+    name: Lab Miner's Luck
+    lore:
+      - Double ordinary item drops from gravel or ore for 30 seconds.
+    abilities:
+      on-consume:
+        - visual-rule: true
+          actions:
+            - type: rule-program
+              blocks:
+                - type: active-for
+                  seconds: 30
+                  children:
+                    - type: when-block-break
+                      children:
+                        - type: if-block-matches
+                          mode: any
+                          matches:
+                            - gravel
+                            - "#ore"
+                          children:
+                            - type: multiply-drops
+                              factor: 2
+  lab-flower-trail:
+    material: APPLE
+    name: Lab Flower Trail
+    lore:
+      - Walk on grass after eating this apple to leave a poppy trail.
+    abilities:
+      on-consume:
+        - visual-rule: true
+          actions:
+            - type: rule-program
+              blocks:
+                - type: active-for
+                  seconds: 30
+                  children:
+                    - type: on-walk
+                      children:
+                        - type: plant-flower
+                          flower: poppy
+                          position:
+                            kind: from
+  lab-chicken-rain:
+    material: APPLE
+    name: Lab Chicken Rain
+    lore:
+      - Eat outdoors to spawn six chickens above you.
+    abilities:
+      on-consume:
+        - visual-rule: true
+          actions:
+            - type: rule-program
+              blocks:
+                - type: active-for
+                  seconds: 30
+                  children:
+                    - type: when-started
+                      children:
+                        - type: repeat-times
+                          times: 6
+                          children:
+                            - type: spawn-mob
+                              mob: chicken
+                              position:
+                                kind: offset
+                                base:
+                                  kind: owner
+                                x: 0
+                                y: 4
+                                z: 0
+  lab-super-powers:
+    material: APPLE
+    name: Lab Super Powers
+    lore:
+      - Eat to boost your speed and jump for 20 seconds.
+    abilities:
+      on-consume:
+        - visual-rule: true
+          actions:
+            - type: rule-program
+              blocks:
+                - type: active-for
+                  seconds: 20
+                  children:
+                    - type: when-started
+                      children:
+                        - type: give-effect
+                          effect: speed
+                          level: 1
+                          duration: 20
+                        - type: give-effect
+                          effect: jump_boost
+                          level: 1
+                          duration: 20
+  lab-diving-helmet:
+    material: IRON_HELMET
+    name: Lab Diving Helmet
+    lore:
+      - Gives its wearer Water Breathing.
+    abilities:
+      on-hurt:
+        - gear-script: true
+          slot: armor
+          actions:
+            - type: rule-attachment
+              blocks:
+                - type: attached-events
+                  children:
+                    - type: armour-worn
+                      children:
+                        - type: give-effect
+                          effect: water_breathing
+                          level: 1
+                          duration: 2
+  lab-soft-landing-boots:
+    material: LEATHER_BOOTS
+    name: Lab Soft Landing Boots
+    lore:
+      - Cancel fall damage, not other damage.
+    abilities:
+      on-hurt:
+        - gear-script: true
+          slot: armor
+          actions:
+            - type: rule-attachment
+              blocks:
+                - type: attached-events
+                  children:
+                    - type: armour-hurt
+                      children:
+                        - type: if-expression
+                          test:
+                            op: text-equals
+                            relation: eq
+                            left:
+                              property: event
+                              kind: cause
+                            right: fall
+                          children:
+                            - type: cancel-hit
+  lab-lifesteal-sword:
+    material: IRON_SWORD
+    name: Lab Lifesteal Sword
+    lore:
+      - Heals you by the health your hit actually removes.
+    abilities:
+      on-hit:
+        - gear-script: true
+          slot: hand
+          actions:
+            - type: rule-attachment
+              blocks:
+                - type: attached-events
+                  children:
+                    - type: sword-damaged
+                      children:
+                        - type: heal
+                          hearts:
+                            reporter: applied-damage
+                          who: owner
+  lab-healing-boots:
+    material: LEATHER_BOOTS
+    name: Lab Healing Boots
+    lore:
+      - Slowly heal other players within five blocks.
+    abilities:
+      on-hurt:
+        - gear-script: true
+          slot: armor
+          actions:
+            - type: rule-attachment
+              blocks:
+                - type: attached-events
+                  children:
+                    - type: armour-worn
+                      children:
+                        - type: for-each-player
+                          list:
+                            kind: players-in-range
+                            position:
+                              kind: owner
+                            radius: 5
+                            exclude-owner: true
+                          children:
+                            - type: heal
+                              hearts: 0.5

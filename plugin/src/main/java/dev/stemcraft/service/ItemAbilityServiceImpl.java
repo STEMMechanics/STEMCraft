@@ -15,6 +15,10 @@ import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.config.ConfigSection;
 import dev.stemcraft.api.service.ability.ItemAbilityService;
 import dev.stemcraft.api.service.condition.ConditionContext;
+import dev.stemcraft.api.service.rules.ConsumableScripts;
+import dev.stemcraft.api.service.rules.RuleProfile;
+import dev.stemcraft.service.rules.AttachedScripts;
+import org.bukkit.event.entity.EntityDamageEvent;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
 import org.bukkit.Bukkit;
@@ -59,7 +63,6 @@ import org.jetbrains.annotations.NotNull;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -72,6 +75,7 @@ import java.util.concurrent.ThreadLocalRandom;
 public final class ItemAbilityServiceImpl extends BaseService implements ItemAbilityService {
     private static final int MAX_PARTICLES = 64;
     private static final int MAX_FLOWERS_PER_TRIGGER = 1;
+    private AttachedMobScripts mobScripts;
     private final Map<String, List<Ability>> abilities = new LinkedHashMap<>();
     private final Map<String, List<Ability>> previewAbilities = new HashMap<>();
     private final Map<String, Set<String>> ownedItems = new HashMap<>();
@@ -110,6 +114,10 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
             if (event.getWhoClicked() instanceof Player player) scheduleRefresh(player);
         });
         api.events().register(EntityDamageByEntityEvent.class, this::handleDamage, EventPriority.MONITOR, true);
+        api.events().register(EntityDamageEvent.class, this::handleAttachedDamage, EventPriority.HIGHEST, true);
+        api.events().register(EntityDamageByEntityEvent.class, this::handleConfirmedSwordDamage, EventPriority.MONITOR, true);
+        mobScripts = new AttachedMobScripts(plugin, api);
+        mobScripts.enable();
         api.events().register(ProjectileLaunchEvent.class, this::handleProjectileLaunch, EventPriority.MONITOR, true);
         api.events().register(ProjectileHitEvent.class, this::handleProjectileHit, EventPriority.MONITOR, true);
         api.events().register(EntityRemoveFromWorldEvent.class,
@@ -118,12 +126,15 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
         api.events().register(PlayerMoveEvent.class, this::handleWalk, EventPriority.MONITOR, true);
         api.tasks().repeating("workshop:item-abilities:refresh", 40L, 40L,
             () -> Bukkit.getOnlinePlayers().forEach(this::refresh));
+        api.tasks().repeating("workshop:item-abilities:worn", 20L, 20L,
+            () -> Bukkit.getOnlinePlayers().forEach(this::handleWornArmour));
         reloadAll();
     }
 
     @Override
     public void onDisable() {
         api.tasks().cancel("workshop:item-abilities:refresh");
+        api.tasks().cancel("workshop:item-abilities:worn");
         for (Player player : Bukkit.getOnlinePlayers()) removeOwnedEffects(player);
         abilities.clear();
         ownedItems.clear();
@@ -132,25 +143,29 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
         walkAnchors.clear();
         projectileSnapshots.clear();
         previewAbilities.clear();
+        if (mobScripts != null) mobScripts.disable();
     }
 
     @Override
     public boolean reloadContentPack(@NotNull String packId) {
-        unloadContentPack(packId);
         if (plugin.contentPacks() == null) return true;
         var info = plugin.contentPacks().find(packId);
-        if (info == null || !info.enabled()) return true;
-        List<String> errors = new ArrayList<>();
-        Set<String> ids = new HashSet<>();
-        for (ContentPackDocument document : plugin.contentPacks().documents(packId)) {
-            parseDocument(document, ids, errors, false);
+        if (info == null || !info.enabled()) {
+            unloadContentPack(packId);
+            return true;
         }
+        List<String> errors = new ArrayList<>();
+        Map<String, List<Ability>> parsed = new LinkedHashMap<>();
+        for (ContentPackDocument document : plugin.contentPacks().documents(packId))
+            parseDocument(document, parsed, errors);
         if (!errors.isEmpty()) {
             plugin.getLogger().warning("[item-abilities] Refusing to activate '" + packId + "': "
                 + String.join(" | ", errors));
             return false;
         }
-        ownedItems.put(packId, ids);
+        unloadContentPack(packId);
+        abilities.putAll(parsed);
+        ownedItems.put(packId, Set.copyOf(parsed.keySet()));
         walkAnchors.clear();
         refreshOnlinePlayers();
         return true;
@@ -184,10 +199,9 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
     public List<String> validateContentPack(@NotNull String packId) {
         if (plugin.contentPacks() == null) return List.of();
         List<String> errors = new ArrayList<>();
-        Set<String> ids = new HashSet<>();
-        for (ContentPackDocument document : plugin.contentPacks().documents(packId)) {
-            parseDocument(document, ids, errors);
-        }
+        Map<String, List<Ability>> parsed = new LinkedHashMap<>();
+        for (ContentPackDocument document : plugin.contentPacks().documents(packId))
+            parseDocument(document, parsed, errors);
         return List.copyOf(errors);
     }
 
@@ -212,12 +226,7 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
         walkAnchors.clear();
     }
 
-    private void parseDocument(ContentPackDocument document, Set<String> itemIds, List<String> errors) {
-        parseDocument(document, itemIds, errors, true);
-    }
-
-    private void parseDocument(ContentPackDocument document, Set<String> itemIds, List<String> errors,
-                               boolean register) {
+    private void parseDocument(ContentPackDocument document, Map<String, List<Ability>> staging, List<String> errors) {
         ConfigSection items = document.config().getSection("custom-items", false);
         if (items == null) return;
         for (String itemId : items.getKeys(false)) {
@@ -226,10 +235,7 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
             String normalizedId = normalize(itemId);
             List<Ability> parsed = parseAbilities(item.getSection("abilities", false), normalizedId,
                 document.packId() + "/" + document.file().getName() + ":custom-items." + itemId + ".abilities", errors);
-            if (!parsed.isEmpty()) {
-                if (register) abilities.put(normalizedId, parsed);
-                itemIds.add(normalizedId);
-            }
+            if (!parsed.isEmpty()) staging.put(normalizedId, parsed);
         }
     }
 
@@ -264,7 +270,7 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
                     continue;
                 }
                 String abilityId = itemId + ":" + normalize(trigger) + ":" + index;
-                List<ActionDefinition> actions = parseActions(map.get("actions"), map, path + "." + trigger + "[" + index + "]", errors);
+                List<ActionDefinition> actions = parseActions(map.get("actions"), map, normalize(trigger), abilityId, path + "." + trigger + "[" + index + "]", errors);
                 double chance = number(map.get("chance"), 1D);
                 long cooldown = Math.max(0L, Math.round(number(map.get("cooldown-seconds"),
                     number(map.get("cooldown"), 0D)) * 20D));
@@ -282,25 +288,123 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
         return List.copyOf(result);
     }
 
-    private List<ActionDefinition> parseActions(Object rawActions, Map<?, ?> ability, String path, List<String> errors) {
+    private List<ActionDefinition> parseActions(Object rawActions, Map<?, ?> ability, String trigger, String abilityId, String path, List<String> errors) {
         Collection<?> values = rawActions instanceof Collection<?> collection ? collection
             : List.of(ability);
         List<ActionDefinition> result = new ArrayList<>();
+        int actionIndex = 0;
         for (Object raw : values) {
+            String sourceIdentity = abilityId + ":actions:" + actionIndex++;
             if (!(raw instanceof Map<?, ?> map)) {
                 errors.add(path + ".actions must contain mappings.");
                 continue;
             }
             String type = normalize(text(map.get("type"), ""));
-            if (!Set.of("effect", "particles", "title", "sound", "plant-flower").contains(type)) {
+            var rules = api.rules().consumables().orElse(null);
+            RuleProfile.Program<Player> program = null;
+            AttachedScripts.Program attached = null;
+            if (AttachedScripts.ACTION.equals(type)) {
+                AttachedScripts.Profile profile = AttachedScripts.Profile.forTrigger(trigger);
+                if (profile == null) { errors.add(path + ": Use a sword or armour trigger for ScriptBlocks."); continue; }
+                try {
+                    attached = AttachedScripts.compile(map.get("blocks"), profile);
+                } catch (IllegalArgumentException invalid) {
+                    errors.add(path + ": " + invalid.getMessage());
+                    continue;
+                }
+            } else if (rules != null && rules.supports(type)) {
+                if (!"on-consume".equals(trigger)) {
+                    errors.add(path + ": ScriptBlocks require the eat or drink trigger.");
+                    continue;
+                }
+                try {
+                    program = rules.compile(new ConsumableScripts.Source(type, map, sourceIdentity));
+                } catch (IllegalArgumentException invalid) {
+                    errors.add(path + ": " + invalid.getMessage());
+                    continue;
+                }
+            } else if (!Set.of("effect", "particles", "title", "sound", "plant-flower").contains(type)) {
                 errors.add(path + ".actions.type '" + type + "' is unsupported.");
                 continue;
             }
             double chance = number(map.get("chance"), 1D);
             if (chance < 0D || chance > 1D) errors.add(path + ".actions.chance must be between 0 and 1.");
-            result.add(new ActionDefinition(type, stringMap(map)));
+            result.add(new ActionDefinition(type, stringMap(map), program, attached));
         }
         return List.copyOf(result);
+    }
+
+    private void handleAttachedDamage(EntityDamageEvent event) {
+        if (AttachedScripts.running() || event.isCancelled()) return;
+        Entity source = event instanceof EntityDamageByEntityEvent attack ? attack.getDamager() : null;
+        Entity attacker = source instanceof Projectile projectile && projectile.getShooter() instanceof Entity shooter ? shooter : source;
+        if (source instanceof Player player && melee(event) && event.getEntity() instanceof LivingEntity) {
+            var sword = player.getInventory().getItemInMainHand();
+            if (AttachedScripts.gearProfile(sword.getType()) == AttachedScripts.Profile.SWORD)
+                runAttachment(player, sword, EquipmentSlot.HAND, "on-hit", AttachedScripts.Hat.SWORD_HIT, event.getEntity(), event);
+        }
+        if (!event.isCancelled() && event.getEntity() instanceof Player wearer) {
+            for (Equipped gear : equipped(wearer)) {
+                if (event.isCancelled()) break;
+                if (wornArmour(gear))
+                    runAttachment(wearer, gear.item(), gear.slot(), "on-hurt", AttachedScripts.Hat.ARMOUR_HURT, attacker, event);
+            }
+        }
+        if (!event.isCancelled() && mobScripts != null) mobScripts.damage(event, attacker);
+    }
+
+    private static boolean melee(EntityDamageEvent event) {
+        return event.getCause() == EntityDamageEvent.DamageCause.ENTITY_ATTACK ||
+            event.getCause() == EntityDamageEvent.DamageCause.ENTITY_SWEEP_ATTACK;
+    }
+
+    private void handleConfirmedSwordDamage(EntityDamageByEntityEvent event) {
+        if (AttachedScripts.running() || event.isCancelled() || !melee(event) || event.getFinalDamage() <= 0 ||
+            !(event.getDamager() instanceof Player player) || !(event.getEntity() instanceof LivingEntity victim) ||
+            victim.getHealth() <= 0) return;
+        var sword = player.getInventory().getItemInMainHand();
+        if (AttachedScripts.gearProfile(sword.getType()) == AttachedScripts.Profile.SWORD)
+            runAttachment(player, sword, EquipmentSlot.HAND, "on-hit", AttachedScripts.Hat.SWORD_DAMAGED, victim, event);
+    }
+
+    private static boolean wornArmour(Equipped gear) {
+        return gear.item() != null && gear.slot().isArmor() &&
+            AttachedScripts.gearProfile(gear.item().getType()) == AttachedScripts.Profile.ARMOUR &&
+            gear.item().getType().getEquipmentSlot() == gear.slot();
+    }
+
+    private void handleWornArmour(Player player) {
+        if (player.isDead() || !player.isValid()) return;
+        for (Equipped gear : equipped(player))
+            if (wornArmour(gear))
+                runAttachment(player, gear.item(), gear.slot(), "on-hurt", AttachedScripts.Hat.ARMOUR_WORN, null, null);
+    }
+
+    private static boolean relevantAttachment(ActionDefinition action, AttachedScripts.Hat hat, boolean fire) {
+        return action.attachment() != null && (action.attachment().has(hat) ||
+            fire && action.attachment().has(AttachedScripts.Hat.ARMOUR_FIRE));
+    }
+
+    private void runAttachment(Player wearer, ItemStack item, EquipmentSlot slot, String trigger,
+                               AttachedScripts.Hat hat, Entity other, EntityDamageEvent event) {
+        boolean fire = hat == AttachedScripts.Hat.ARMOUR_HURT && event != null && switch (event.getCause()) {
+            case FIRE, FIRE_TICK, LAVA, HOT_FLOOR -> true;
+            default -> false;
+        };
+        for (Ability ability : abilitiesFor(item)) {
+            if (!trigger.equals(ability.trigger()) || !slotMatches(ability.slot(), slot) ||
+                ability.actions().stream().noneMatch(action -> relevantAttachment(action, hat, fire)) ||
+                !ready(wearer, ability) || !roll(ability.chance(), 1D) ||
+                !api.conditions().matches(ability.conditions(), conditionContext(wearer, other)) ||
+                !targetAllowed(ability.targetFilter(), other)) continue;
+            markCooldown(wearer, ability);
+            for (ActionDefinition action : ability.actions()) {
+                if (!relevantAttachment(action, hat, fire) || !roll(action.values().get("chance"), 1D) ||
+                    event != null && event.isCancelled()) continue;
+                if (fire) action.attachment().run(AttachedScripts.Hat.ARMOUR_FIRE, wearer, other, wearer, event);
+                if (event == null || !event.isCancelled()) action.attachment().run(hat, wearer, other, wearer, event);
+            }
+        }
     }
 
     private void handleDamage(EntityDamageByEntityEvent event) {
@@ -399,7 +503,7 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
         markCooldown(player, ability);
         int[] flowerCount = {0};
         for (ActionDefinition action : ability.actions()) {
-            if (!roll(action.values().get("chance"), 1D)) continue;
+            if (action.attachment() != null || !roll(action.values().get("chance"), 1D)) continue;
             String target = normalize(text(action.values().get("target"), ability.defaultTarget()));
             Object resolved = resolveTarget(target, player, struck, previous);
             executeAction(action, resolved, player, previous, effectTarget, flowerCount);
@@ -420,6 +524,10 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
 
     private void executeAction(ActionDefinition action, Object target, Player owner, Location previous,
                                Map<PotionEffectType, AppliedEffect> effectTarget, int[] flowerCount) {
+        if (action.program() != null) {
+            action.program().run(owner);
+            return;
+        }
         switch (action.type()) {
             case "effect" -> {
                 if (!(target instanceof LivingEntity living)) return;
@@ -466,6 +574,16 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
             }
             default -> { }
         }
+    }
+
+    @Override
+    public int blockDropMultiplier(@NotNull Player player, @NotNull Material block) {
+        return blockDropMultiplier(player, block, player.getInventory().getItemInMainHand().getType());
+    }
+
+    @Override
+    public int blockDropMultiplier(@NotNull Player player, @NotNull Material block, @NotNull Material tool) {
+        return api.rules().consumables().map(rules -> rules.blockDropMultiplier(player, block, tool)).orElse(1);
     }
 
     private boolean plantFlower(Player player, ActionDefinition action, Location previous) {
@@ -606,7 +724,8 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
                            String defaultTarget, Map<String, Object> conditions, Map<String, Object> targetFilter,
                            List<ActionDefinition> actions) { }
 
-    private record ActionDefinition(String type, Map<String, Object> values) { }
+    private record ActionDefinition(String type, Map<String, Object> values, RuleProfile.Program<Player> program,
+                                    AttachedScripts.Program attachment) { }
 
     private record Equipped(EquipmentSlot slot, ItemStack item) { }
 

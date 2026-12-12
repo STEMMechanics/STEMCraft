@@ -1,5 +1,7 @@
 package dev.stemcraft.minigame.mobarena;
 
+import dev.stemcraft.minigame.MinigameEditorDefinition.Setting;
+import dev.stemcraft.minigame.MinigameEditorDefinition;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.minigame.ArenaValidationResult;
 import dev.stemcraft.api.minigame.MiniGame;
@@ -89,6 +91,7 @@ public class MobArenaMiniGame extends BaseMiniGame {
         MiniGameHudConfigSupport.apply(minigame, config.config(), defaultHudDefinitions());
 
         loadArenas();
+        watchConfigWhenSafe(config.config(), minigame, this::reloadFromConfig);
     }
 
     /**
@@ -365,5 +368,13 @@ public class MobArenaMiniGame extends BaseMiniGame {
      */
     public int endingSeconds(final @NotNull MiniGameArena arena) {
         return Math.max(1, arena.get("endingSeconds", Integer.class, DEFAULT_ENDING_SECONDS));
+    }
+
+    @Override public MinigameEditorDefinition editorDefinition() {
+        return new MinigameEditorDefinition("mobarena", "Mob Arena", config.config(), java.util.List.of(
+            Setting.text("name", "Arena name", "Arena details", 80),
+            Setting.integer("min-players", "Minimum players to start", "Arena details", 1, 64),
+            Setting.choice("entity-death-messages-mode", "Mob death messages", "Advanced", "UNION", java.util.Arrays.stream(MobArenaDeathMessageMode.values()).map(Enum::name).toArray(String[]::new)),
+            Setting.choice("player-death-messages-mode", "Player death messages", "Advanced", "UNION", java.util.Arrays.stream(MobArenaDeathMessageMode.values()).map(Enum::name).toArray(String[]::new))), java.util.List.of());
     }
 }

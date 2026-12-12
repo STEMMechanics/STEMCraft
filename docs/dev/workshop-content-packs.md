@@ -214,6 +214,49 @@ data, or provide a more specialised set of WebView forms when the values need
 more guidance. Services return component definitions and state; the shared
 WebService renderer owns the page markup and controls.
 
+### Shared web editing
+
+Items, Loot and Quests use the same editor layout for all ages. Pick a starter or
+**Create blank**, name it, and adjust the basics. Item creation offers a new
+pack by default when the link permits creating packs. The new pack is named
+automatically from the item and enabled. Existing packs are selectable
+in the second step. For Loot, choose an enabled, valid content pack. Item and loot changes reload their content pack.
+Quests start as drafts and only appear in Minecraft once turned on. A quest or
+NPC editor saves one record at a time and rejects a stale draft instead of
+overwriting a newer edit.
+
+Services can render starter cards with `WebViewStarters`, add popup sections
+with `WebViewAdvanced`, and use `WebViewField.visibleWhen` to hide fields
+that do not apply to the chosen option. Content inside an Advanced popup is
+saved with the main form; **Done** alone does not publish anything. Advanced
+is a presentation choice, not a permission boundary.
+
+### Local facilitator testing
+
+For a standalone development server, keep the web server bound to
+`127.0.0.1` with a blank `web-server.public-url`. Generate a test code
+with `openssl rand -hex 16` and set it as a quoted string:
+
+```yaml
+web-server:
+  editor:
+    auth-type: code
+    code: "<your generated code>"
+```
+
+Restart, then open `http://127.0.0.1:8950/editor` on the server machine
+(use the configured port if different). Use the code to start a one-hour
+facilitator session. This mode grants write access to the built-in workshop
+editors, including Quests; use an isolated test server, never a classroom or
+production server. It does not accept LAN clients or a public/proxied URL,
+and does not replace the normal private links. Use `auth-type: link` (the
+default) to disable local access. `auth-type: open` opens a local, read-only
+preview of Quests, Items, Loot and Components without a code. It never grants
+anonymous access to raw pack data, configuration event streams, or writes.
+Older `editor-web.local-test` settings are read only when the new
+`web-server.editor.auth-type` is absent. Move the existing code if you want
+to retain it. Do not share the facilitator code with students.
+
 The shared web editor is opened in-game with `/editor`. The first private link
 contains the bootstrap key, then exchanges it for an HttpOnly cookie and
 redirects to the clean `/editor` URL. It provides common controls for Quests,

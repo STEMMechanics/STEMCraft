@@ -54,6 +54,13 @@ public interface ConfigService {
      */
     default void watch(@NotNull String name) { }
 
+    /** Observe direct YAML children of a feature-owned directory beneath the plugin data folder.
+     * The owner decides whether and when to parse and apply changes. No initial replay. */
+    default ConfigSubscription watchDirectory(@NotNull File directory,
+                                              @NotNull Consumer<ConfigDirectoryChange> listener) {
+        return ConfigSubscription.noop();
+    }
+
     default void watch(@NotNull File file) { watch(file.getPath()); }
 
     default void watch(@NotNull ConfigFile file) { watch(file.getName()); }

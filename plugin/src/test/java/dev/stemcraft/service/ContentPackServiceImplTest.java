@@ -13,9 +13,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.logging.Logger;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -121,6 +125,42 @@ class ContentPackServiceImplTest {
         } catch (IOException exception) {
             throw new AssertionError(exception);
         }
+    }
+
+    @Test
+    void editorReadsReloadedDropTableWithoutLosingNestedRules() throws IOException {
+        when(api.conditions()).thenReturn(mock(dev.stemcraft.api.service.condition.ConditionService.class));
+        writePack("draft", "pack:\n  enabled: false\n");
+        Path directory = Files.createDirectories(packs.resolve("draft/configs"));
+        Files.writeString(directory.resolve("loot.yml"), """
+            loot:
+              tables:
+                zombie-bonus:
+                  target: MOB_DEATH
+                  rules:
+                  - operation: APPEND
+                    conditions:
+                      entity-type: ZOMBIE
+                    entries:
+                    - item: EMERALD
+                      min: 3
+                      max: 3
+                  - operation: APPEND
+                    conditions:
+                      entity-type: HUSK
+                    entries:
+                    - item: GOLD_NUGGET
+            """);
+        ContentPackServiceImpl service = new ContentPackServiceImpl(plugin, api);
+        service.onEnable();
+
+        var table = assertInstanceOf(Map.class, service.editorValue("draft", "configs/loot.yml", "loot.tables.zombie-bonus"));
+        assertEquals("MOB_DEATH", table.get("target"));
+        var rules = assertInstanceOf(List.class, table.get("rules"));
+        assertEquals(2, rules.size());
+        assertEquals(Map.of("entity-type", "ZOMBIE"), assertInstanceOf(Map.class, rules.getFirst()).get("conditions"));
+        assertEquals("MOB_DEATH", service.editorValue("draft", "configs/loot.yml", "loot.tables.zombie-bonus.target"));
+        assertNull(service.editorValue("draft", "configs/loot.yml", "loot.tables.not-found"));
     }
 
     private void writePack(String id, String content) throws IOException {

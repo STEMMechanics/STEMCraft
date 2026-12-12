@@ -39,6 +39,41 @@ public record WebViewField(@NotNull String type, @NotNull String name, @NotNull 
         if (help == null) help = "";
     }
 
+    /** Hide this field unless the named control in the same form has an allowed value. */
+    public WebViewField visibleWhen(String control, String... values) {
+        Map<String, String> settings = new LinkedHashMap<>(attributes);
+        settings.put("$when-field", control);
+        settings.put("$when-values", String.join("|", values).toLowerCase(java.util.Locale.ROOT));
+        return new WebViewField(type, name, label, value, placeholder, required, pattern,
+            options, settings, wide, help, link);
+    }
+
+    /** When one field in a save group changes, send all applicable members of the group. */
+    public WebViewField saveWith(String group) {
+        Map<String, String> settings = new LinkedHashMap<>(attributes);
+        settings.put("data-save-group", group);
+        return new WebViewField(type, name, label, value, placeholder, required, pattern, options, settings, wide, help, link);
+    }
+
+    public WebViewField inStep(int step) {
+        Map<String, String> settings = new LinkedHashMap<>(attributes);
+        settings.put("$step", String.valueOf(step));
+        return new WebViewField(type, name, label, value, placeholder, required, pattern, options, settings, wide, help, link);
+    }
+
+    /** Put a dialog field behind its Advanced options button. */
+    public WebViewField advanced() {
+        Map<String, String> settings = new LinkedHashMap<>(attributes);
+        settings.put("$advanced", "true");
+        return new WebViewField(type, name, label, value, placeholder, required, pattern,
+            options, settings, wide, help, link);
+    }
+
+    public WebViewField withValue(String initialValue) {
+        return new WebViewField(type, name, label, initialValue, placeholder, required, pattern,
+            options, attributes, wide, help, link);
+    }
+
     /** Add a short explanation shown directly below the field. */
     public WebViewField withHelp(String value) {
         return new WebViewField(type, name, label, this.value, placeholder, required, pattern,
@@ -53,6 +88,10 @@ public record WebViewField(@NotNull String type, @NotNull String name, @NotNull 
 
     public static WebViewField text(String name, String label, String placeholder, boolean required, String pattern) {
         return new WebViewField("text", name, label, "", placeholder, required, pattern, List.of());
+    }
+    /** Selectable text that never enters a form submission. */
+    public static WebViewField readOnlyText(String key, String label, String value) {
+        return new WebViewField("read-only-text", key, label, value, "", false, null, List.of());
     }
     public static WebViewField select(String name, String label, List<WebViewOption> options) {
         return new WebViewField("select", name, label, "", "", false, null, options);

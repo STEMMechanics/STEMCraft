@@ -22,6 +22,9 @@ package dev.stemcraft.minigame;
 
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.config.ConfigSection;
+import dev.stemcraft.api.config.ConfigFile;
+import org.jetbrains.annotations.Nullable;
+import java.io.File;
 import dev.stemcraft.api.minigame.ArenaValidationResult;
 import dev.stemcraft.api.minigame.MiniGameArena;
 import org.bukkit.Location;
@@ -36,6 +39,21 @@ import org.jetbrains.annotations.NotNull;
 public final class MiniGameConfigSupport {
     public static final int DEFAULT_START_DELAY_SECONDS = 15;
     private MiniGameConfigSupport() {
+    }
+
+    /**
+     * A legacy file keeps ownership until the operator deliberately moves it with the
+     * server stopped. New games/installations use the dedicated minigames folder.
+     */
+    public static @Nullable ConfigFile loadFile(STEMCraftAPI api, String game, boolean create) {
+        if (!game.matches("[a-z0-9_-]+")) throw new IllegalArgumentException("Invalid minigame id.");
+        return api.config().load(configPath(api.getDataFolder(), game), create);
+    }
+
+    static File configPath(File dataFolder, String game) {
+        File legacy = new File(dataFolder, game + ".yml");
+        if (legacy.isFile()) return legacy;
+        return new File(new File(dataFolder, "minigames"), game + ".yml");
     }
 
     /** Upgrade the original ten-second default to the standard thirty-second countdown. */

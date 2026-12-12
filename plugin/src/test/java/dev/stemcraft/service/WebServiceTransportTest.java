@@ -6,6 +6,7 @@ import dev.stemcraft.api.command.Command;
 import dev.stemcraft.api.command.CommandBuilder;
 import dev.stemcraft.api.command.CommandContext;
 import dev.stemcraft.api.command.CommandExecutor;
+import dev.stemcraft.api.config.ConfigFile;
 import dev.stemcraft.api.config.ConfigSection;
 import dev.stemcraft.api.service.editor.EditorWebModule;
 import dev.stemcraft.api.service.editor.EditorWebResponse;
@@ -43,6 +44,7 @@ import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -52,6 +54,7 @@ class WebServiceTransportTest {
     private STEMCraft plugin;
     private STEMCraftAPI api;
     private WebServiceImpl service;
+    private ConfigSection settings;
 
     @BeforeEach
     void setUp() {
@@ -60,7 +63,7 @@ class WebServiceTransportTest {
         api = mock(STEMCraftAPI.class, RETURNS_DEEP_STUBS);
         when(plugin.getServer()).thenReturn(server);
         when(plugin.getDataFolder()).thenReturn(dataFolder.toFile());
-        ConfigSection settings = mock(ConfigSection.class);
+        settings = mock(ConfigSection.class);
         when(settings.getString("path", "www")).thenReturn("www");
         when(settings.getString("ip", "127.0.0.1")).thenReturn("127.0.0.1");
         when(settings.getString("public-url", "")).thenReturn("");
@@ -99,6 +102,20 @@ class WebServiceTransportTest {
         callback.getValue().execute(api, mock(Command.class), context);
         assertFalse(service.isRunning());
         verify(api.messages()).success(player, "WEB_SERVER_STOPPED");
+    }
+
+    @Test
+    void requestLoggingIsOffByDefaultAndCanBeEnabledWithoutRestart() throws Exception {
+        service.start();
+        assertEquals(200, get("/").statusCode());
+        verify(api.messages(), never()).info(eq("WEB_SERVER_REQUEST"),
+            eq("method"), eq("GET"), eq("path"), eq("/"), eq("ip"), anyString());
+
+        when(settings.getBoolean("log-requests", false)).thenReturn(true);
+        service.loadSettings();
+        assertEquals(200, get("/").statusCode());
+        verify(api.messages()).info(eq("WEB_SERVER_REQUEST"),
+            eq("method"), eq("GET"), eq("path"), eq("/"), eq("ip"), anyString());
     }
 
     @Test
@@ -325,6 +342,88 @@ class WebServiceTransportTest {
         assertEquals(404, client.send(tokenApi, HttpResponse.BodyHandlers.ofString()).statusCode());
 
         editor.onDisable();
+    }
+
+    @Test
+    void localEditorRequiresCodeAndUsesExpiringCookieWithoutAConsoleLink() throws Exception {
+        String code = "0123456789abcdef0123456789abcdef";
+        when(api.web()).thenReturn(service);
+        when(plugin.web()).thenReturn(service);
+        when(plugin.getLogger()).thenReturn(Logger.getLogger("web-service-test"));
+        ConfigSection editorSettings = mock(ConfigSection.class);
+        when(editorSettings.getBoolean("local-test.enabled", false)).thenReturn(true);
+        when(editorSettings.getString("local-test.code", "")).thenReturn(code);
+        ConfigFile root = mock(ConfigFile.class);
+        when(api.config().load("config.yml")).thenReturn(root);
+        when(root.isSection("editor-web")).thenReturn(true);
+        when(root.getSection("editor-web", false)).thenReturn(editorSettings);
+        EditorWebServiceImpl editor = new EditorWebServiceImpl(plugin, api);
+        editor.onEnable();
+        service.start();
+
+        try {
+            assertEquals(200, get("/editor").statusCode());
+            assertTrue(get("/editor").body().contains("Local editor code"));
+            assertEquals(403, get("/editor/api/modules").statusCode());
+            HttpClient client = HttpClient.newHttpClient();
+            String origin = service.getPublicUrl();
+            java.util.function.Function<String, HttpRequest> login = value ->
+                HttpRequest.newBuilder(URI.create(origin + "/editor/local-login"))
+                    .timeout(Duration.ofSeconds(3))
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .header("Origin", origin)
+                    .POST(HttpRequest.BodyPublishers.ofString("code=" + value)).build();
+
+            assertEquals(403, client.send(login.apply("incorrect"), HttpResponse.BodyHandlers.ofString()).statusCode());
+            HttpResponse<String> result = client.send(login.apply(code), HttpResponse.BodyHandlers.ofString());
+            assertEquals(303, result.statusCode());
+            assertEquals("/editor", result.headers().firstValue("Location").orElseThrow());
+            String session = result.headers().firstValue("Set-Cookie").orElseThrow();
+            assertTrue(session.contains("Max-Age=3600"));
+            assertTrue(session.contains("HttpOnly"));
+            assertTrue(session.contains("SameSite=Strict"));
+            HttpRequest modules = HttpRequest.newBuilder(URI.create(origin + "/editor/api/modules"))
+                .header("Cookie", session.split(";", 2)[0]).timeout(Duration.ofSeconds(3)).GET().build();
+            assertEquals(200, client.send(modules, HttpResponse.BodyHandlers.ofString()).statusCode());
+
+            when(editorSettings.getBoolean("local-test.enabled", false)).thenReturn(false);
+            editor.onReload();
+            assertEquals(403, client.send(modules, HttpResponse.BodyHandlers.ofString()).statusCode());
+            assertEquals(403, get("/editor").statusCode());
+        } finally {
+            editor.onDisable();
+        }
+    }
+
+    @Test
+    void openEditorIsLocalReadOnlyAndDoesNotExposeRawApi() throws Exception {
+        when(api.web()).thenReturn(service);
+        when(plugin.web()).thenReturn(service);
+        ConfigFile root = mock(ConfigFile.class);
+        when(api.config().load("config.yml")).thenReturn(root);
+        when(root.getString("web-server.editor.auth-type", "")).thenReturn("open");
+        EditorWebServiceImpl editor = new EditorWebServiceImpl(plugin, api);
+        editor.onEnable();
+        service.start();
+        try {
+            HttpResponse<String> page = get("/editor");
+            assertEquals(200, page.statusCode());
+            assertTrue(page.body().contains("Changes cannot be saved"));
+            assertTrue(page.headers().firstValue("Set-Cookie").isEmpty());
+            assertTrue(get("/editor/api/modules").body().contains("\"writable\":false"));
+            assertEquals(403, get("/editor/api/components/data").statusCode());
+            assertEquals(403, get("/editor/api/packs/view").statusCode());
+            assertEquals(403, get("/editor/api/events").statusCode());
+            HttpRequest save = HttpRequest.newBuilder(URI.create(service.getPublicUrl() + "/editor/api/components/view"))
+                .header("Origin", service.getPublicUrl()).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+            assertEquals(403, HttpClient.newHttpClient().send(save, HttpResponse.BodyHandlers.ofString()).statusCode());
+
+            when(root.getString("web-server.editor.auth-type", "")).thenReturn("link");
+            editor.onReload();
+            assertEquals(403, get("/editor").statusCode());
+        } finally {
+            editor.onDisable();
+        }
     }
 
     @Test

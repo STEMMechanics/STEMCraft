@@ -12,6 +12,10 @@ package dev.stemcraft.service.web;
 
 import org.jetbrains.annotations.NotNull;
 
+import java.io.IOException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +29,33 @@ import java.util.Map;
  */
 public final class WebPageComponents {
     private WebPageComponents() { }
+
+    public static final List<String> VERSIONED_EDITOR_ASSETS = List.of("editor.js", "editor.css", "site.css", "rules-editor.js",
+        "rules-editor.css", "console.js", "console.css", "vendor/blockly/blockly_compressed.js", "vendor/blockly/en.js");
+    private static final String EDITOR_VERSION = hashEditorAssets();
+
+    public static String editorVersion() {
+        return EDITOR_VERSION;
+    }
+
+    private static String hashEditorAssets() {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            for (String name : VERSIONED_EDITOR_ASSETS) {
+                try (var asset = WebPageComponents.class.getResourceAsStream("/www/assets/" + name)) {
+                    if (asset == null) throw new IOException("Missing editor asset: " + name);
+                    digest.update(asset.readAllBytes());
+                }
+            }
+            return HexFormat.of().formatHex(digest.digest()).substring(0, 20);
+        } catch (IOException | NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("Could not version the bundled editor assets", exception);
+        }
+    }
+
+    private static String editorAsset(String name) {
+        return "/assets/" + name + "?v=" + EDITOR_VERSION;
+    }
 
     public static @NotNull String landingPage(@NotNull String javaAddress,
                                                @NotNull String bedrockAddress,
@@ -86,39 +117,77 @@ public final class WebPageComponents {
         return "<!doctype html>\n" + document.render();
     }
 
+    public static @NotNull String consolePage() {
+        return """
+            <!doctype html><html lang="en"><head><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <title>STEMCraft server console</title>
+            <link rel="stylesheet" href="%s">
+            <script src="%s" defer></script></head>
+            <body><main><a href="/editor">Back to the editor</a><h1>STEMCraft server console</h1>
+            <p id="status" role="status">Connecting…</p>
+            <section id="console" hidden>
+            <h2>Recent server output</h2>
+            <pre id="log" tabindex="0" aria-label="Recent server output"></pre>
+            <form id="run"><label for="command">Minecraft command</label>
+            <div class="row"><input id="command" type="text" maxlength="1024" autocomplete="off" spellcheck="false" required>
+            <button>Send</button></div></form></section></main></body></html>
+            """.formatted(editorAsset("console.css"),editorAsset("console.js"));
+    }
+
     public static @NotNull String editorPage() {
-        Node sidebar = node("aside").attr("class", "sidebar").attr("aria-label", "Editor navigation")
+        return editorPage(false);
+    }
+
+    public static @NotNull String editorPage(boolean preview) {
+        return editorPage(preview, false);
+    }
+
+    public static @NotNull String editorPage(boolean preview, boolean noAuth) {
+        return editorPage(preview, noAuth, false);
+    }
+
+    public static @NotNull String editorPage(boolean preview, boolean noAuth, boolean console) {
+        Node sidebar = node("aside").attr("id", "editorSidebar").attr("class", "sidebar")
             .child(node("div").attr("class", "sidebar-brand")
                 .child(node("a").attr("class", "sidebar-logo-link").attr("href", "/")
                     .attr("aria-label", "STEMCraft home")
                     .child(node("img").attr("class", "sidebar-logo").attr("src", "/assets/logo.png").attr("alt", "STEMCraft")))
                 .child(iconButton("sidebarClose", "Close navigation", "M6 6l12 12M18 6 6 18", "sidebar-close")))
-            .child(node("nav").attr("id", "moduleNav").attr("class", "module-nav"));
+            .child(node("nav").attr("id", "moduleNav").attr("class", "module-nav").attr("aria-label", "Editor pages"));
+        if (console) sidebar.child(node("a").attr("class", "button").attr("href", "/editor/console")
+            .attr("target", "_blank").attr("rel", "noopener noreferrer").text("Server console"));
         Node workspace = node("section").attr("id", "workspace").attr("class", "workspace")
             .child(node("div").attr("class", "loading").attr("role", "status")
                 .child(node("span").attr("class", "loading-spinner").attr("aria-hidden", "true"))
                 .child(node("span").text("Loading editor…")));
         Node main = node("main").attr("class", "main")
             .child(node("header").attr("class", "topbar")
-                .child(iconButton("sidebarToggle", "Open navigation", "M4 6h16M4 12h16M4 18h16", ""))
+                .child(iconButton("sidebarToggle", "Show editor menu", "M4 6h16M4 12h16M4 18h16", "sidebar-toggle"))
                 .child(node("div").attr("class", "topbar-content")
                     .child(node("h1").attr("id", "pageTitle").text("STEMCraft Editor")))
                 .child(node("div").attr("id", "topbarActions").attr("class", "topbar-actions")))
-            .child(node("div").attr("id", "notice").attr("class", "notice").attr("role", "status"))
-            .child(workspace);
-        Node app = node("div").attr("class", "app")
+            .child(node("div").attr("id", "notice").attr("class", "notice").attr("role", "status"));
+        if (preview) main.child(node("p").attr("class", "notice show").text("Local preview. Changes cannot be saved."));
+        main.child(workspace);
+        Node app = node("div").attr("class", "app editor-shell")
             .child(sidebar)
-            .child(node("div").attr("id", "sidebarBackdrop").attr("class", "backdrop"))
+            .child(node("div").attr("id", "sidebarBackdrop").attr("class", "backdrop").attr("aria-hidden", "true"))
             .child(main);
         Node document = node("html").attr("lang", "en")
             .child(head("STEMCraft Editor", false, false)
-                .child(node("link").attr("rel", "stylesheet").attr("href", "/assets/editor.css"))
-                .child(node("link").attr("rel", "stylesheet").attr("href", "/assets/site.css")))
-            .child(node("body").attr("class", "editor-page sidebar-open")
+                .child(node("link").attr("rel", "stylesheet").attr("href", editorAsset("editor.css")))
+                .child(node("link").attr("rel", "stylesheet").attr("href", editorAsset("site.css")))
+                .child(node("link").attr("rel", "stylesheet").attr("href", editorAsset("rules-editor.css"))))
+            .child(node("body").attr("class", "editor-page").attr("data-editor-version", EDITOR_VERSION)
+                .attr("data-editor-preview", preview ? "true" : null)
                 .child(app)
                 .child(node("dialog").attr("id", "editor-dialog").attr("class", "editor-dialog")
                     .attr("aria-labelledby", "editor-dialog-title"))
-                .child(node("script").attr("src", "/assets/editor.js").attr("defer", "defer")));
+                .child(node("script").attr("src", editorAsset("vendor/blockly/blockly_compressed.js")).attr("defer", "defer"))
+                .child(node("script").attr("src", editorAsset("vendor/blockly/en.js")).attr("defer", "defer"))
+                .child(node("script").attr("src", editorAsset("rules-editor.js")).attr("defer", "defer"))
+                .child(node("script").attr("src", editorAsset("editor.js")).attr("defer", "defer")));
         return "<!doctype html>\n" + document.render();
     }
 
@@ -152,11 +221,15 @@ public final class WebPageComponents {
     private static @NotNull Node iconButton(@NotNull String id, @NotNull String label, @NotNull String path,
                                              @NotNull String extraClass) {
         String classes = "icon-button" + (extraClass.isBlank() ? "" : " " + extraClass);
-        return node("button").attr("id", id).attr("class", classes).attr("type", "button")
-            .attr("aria-label", label).attr("aria-expanded", id.equals("sidebarToggle") ? "true" : null)
+        boolean toggle = id.equals("sidebarToggle");
+        Node button = node("button").attr("id", id).attr("class", classes).attr("type", "button")
+            .attr("aria-label", label).attr("aria-expanded", toggle ? "false" : null)
+            .attr("aria-controls", "editorSidebar")
             .child(node("svg").attr("class", "icon-button-svg").attr("viewBox", "0 0 24 24")
                 .attr("focusable", "false").attr("aria-hidden", "true")
                 .child(node("path").attr("d", path)));
+        if (toggle) button.child(node("span").text("Menu"));
+        return button;
     }
 
     private static @NotNull Node link(@NotNull String href, @NotNull String text) {

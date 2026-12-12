@@ -26,6 +26,9 @@ public class BaseMiniGame {
 
     public void onLoad() { }
 
+    /** The owner declares browser controls, bounds and validation next to its runtime settings. */
+    public @Nullable MinigameEditorDefinition editorDefinition() { return null; }
+
 
     @SuppressWarnings("SameReturnValue")
     public ConfigSection getConfig() { return null; }
@@ -53,16 +56,17 @@ public class BaseMiniGame {
                                                             @NotNull Supplier<Boolean> reload) {
         if (configFile == null || api.config() == null) return ConfigSubscription.noop();
 
-        api.config().watch(configFile);
+        ConfigFile root = api.config().load("config.yml", false);
+        if (root != null && !root.getBoolean("live-config.minigames", true)) return ConfigSubscription.noop();
         AtomicBoolean pending = new AtomicBoolean();
         return api.config().onChange(configFile, event -> {
-            if (event.origin() != ConfigChangeOrigin.EXTERNAL || !pending.compareAndSet(false, true)) return;
+            if ((event.origin() != ConfigChangeOrigin.EXTERNAL && event.origin() != ConfigChangeOrigin.EDITOR)
+                    || !pending.compareAndSet(false, true)) return;
             Runnable[] attempt = new Runnable[1];
             attempt[0] = () -> {
-                boolean occupied = minigame.arenas().stream()
-                    .anyMatch(arena -> !arena.getOccupants().isEmpty());
-                if (occupied) {
+                if (minigame.arenas().stream().anyMatch(arena -> !canReloadArena(arena)) || configFile.isDirty()) {
                     if (api.tasks() != null) api.tasks().runLater(20L, attempt[0]);
+                    else pending.set(false);
                     return;
                 }
                 try {
@@ -74,6 +78,13 @@ public class BaseMiniGame {
             if (api.tasks() != null) api.tasks().nextTick(attempt[0]);
             else attempt[0].run();
         });
+    }
+
+    public static boolean canReloadArena(MiniGameArena arena) {
+        var phase = arena.getStatus();
+        return (phase == MiniGameArena.ArenaStatus.IDLE || phase == MiniGameArena.ArenaStatus.WAITING
+                || phase == MiniGameArena.ArenaStatus.DISABLED)
+            && arena.getOccupants().isEmpty();
     }
 
     protected final void configureRewards(@NotNull MiniGame minigame, @Nullable ConfigFile configFile) {

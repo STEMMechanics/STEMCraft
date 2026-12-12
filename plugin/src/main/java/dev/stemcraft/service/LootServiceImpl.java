@@ -18,6 +18,9 @@ import dev.stemcraft.STEMCraft;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.config.ConfigSection;
 import dev.stemcraft.api.service.condition.ConditionContext;
+import dev.stemcraft.api.service.editor.WebViewAdvanced;
+import dev.stemcraft.api.service.editor.WebViewFields;
+import dev.stemcraft.api.service.editor.WebViewStarters;
 import dev.stemcraft.api.service.editor.EditorWebContext;
 import dev.stemcraft.api.service.editor.EditorWebModule;
 import dev.stemcraft.api.service.editor.EditorWebResponse;
@@ -30,6 +33,7 @@ import dev.stemcraft.api.service.editor.WebViewDialog;
 import dev.stemcraft.api.service.editor.WebViewDataEditor;
 import dev.stemcraft.api.service.editor.WebViewDocumentPicker;
 import dev.stemcraft.api.service.editor.WebViewEmpty;
+import dev.stemcraft.api.service.editor.WebViewList;
 import dev.stemcraft.api.service.editor.WebViewField;
 import dev.stemcraft.api.service.editor.WebViewForm;
 import dev.stemcraft.api.service.editor.WebViewItem;
@@ -53,6 +57,7 @@ import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.block.BlockDropItemEvent;
+import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.inventory.ItemStack;
@@ -83,6 +88,14 @@ import java.util.logging.Level;
  * REPLACE roll never removes its source stack.</p>
  */
 public final class LootServiceImpl extends BaseService implements LootService {
+    private record BrokenTool(Location location, int tick, Material tool) { }
+    private final Map<java.util.UUID, BrokenTool> brokenTools = new java.util.HashMap<>();
+    private record BreakKey(java.util.UUID player, Location location) { }
+    private record ScriptBreak(BlockBreakEvent event, Material before, BrokenTool held) {
+        boolean succeeded() { return !event.isCancelled() && event.getBlock().getType() != before; }
+    }
+    private final Map<BreakKey, ScriptBreak> pendingScriptBreaks = new HashMap<>();
+
     private static final String MOB_DEATH = "mob-death";
     private static final String BLOCK_BREAK = "block-break";
     private static final String SPAWN_REASON = "workshop_spawn_reason";
@@ -111,6 +124,12 @@ public final class LootServiceImpl extends BaseService implements LootService {
         // Apply before feature/minigame listeners so their existing clear/restrict
         // rules can remove workshop drops in the same way they remove vanilla drops.
         api.events().register(EntityDeathEvent.class, this::handleDeath, EventPriority.LOWEST, true);
+        api.events().register(BlockBreakEvent.class, this::captureBlockBreak, EventPriority.MONITOR, true);
+        api.events().register(org.bukkit.event.player.PlayerQuitEvent.class, event -> {
+            var player = event.getPlayer().getUniqueId();
+            brokenTools.remove(player);
+            pendingScriptBreaks.keySet().removeIf(key -> key.player().equals(player));
+        });
         api.events().register(BlockDropItemEvent.class, this::handleBlockDrops, EventPriority.HIGHEST, true);
         reloadAll();
     }
@@ -124,6 +143,8 @@ public final class LootServiceImpl extends BaseService implements LootService {
 
     @Override
     public void onDisable() {
+        pendingScriptBreaks.clear();
+        brokenTools.clear();
         tables.clear();
         ownedTables.clear();
     }
@@ -204,9 +225,9 @@ public final class LootServiceImpl extends BaseService implements LootService {
 
     private final class LootEditorModule implements EditorWebModule {
         @Override public @NotNull String id() { return "loot"; }
-        @Override public @NotNull String title() { return "Loot"; }
+        @Override public @NotNull String title() { return "Drops"; }
         @Override public @NotNull String icon() { return "boxes"; }
-        @Override public @NotNull String description() { return "Define drops for mobs and block breaks."; }
+        @Override public @NotNull String description() { return "Choose what falls out when a block breaks or a mob is defeated."; }
         @Override public @NotNull String readPermission() { return "stemcraft.command.stemcraft.loot"; }
         @Override public @NotNull String writePermission() { return "stemcraft.command.stemcraft.loot"; }
 
@@ -232,12 +253,12 @@ public final class LootServiceImpl extends BaseService implements LootService {
         if (packs != null && selectedFile != null && !selectedFile.isBlank()) {
             String packId = request.queryParam("pack");
             ContentPackServiceImpl.EditorDataSnapshot snapshot = packs.editorData(packId, selectedFile);
-            if (snapshot == null) return new WebView("loot", "Loot", "", context.writable(), List.of(
+            if (snapshot == null) return new WebView("loot", "Drops", "", context.writable(), List.of(
                 new WebViewSubview(selectedFile, WebViewButton.navigate("back-to-loot", "Back", Map.of())),
                 new WebViewEmpty("That configuration file could not be opened.")));
             String table = request.queryParam("table");
             Map<String, String> backQuery = table == null || table.isBlank()
-                ? Map.of() : Map.of("table", table);
+                ? Map.of("pack", packId) : Map.of("table", table, "pack", packId);
             WebViewButton save = new WebViewButton("request", "save-config", "Save changes", "primary",
                 "data", "PUT", Map.of(), Map.of(), null, Map.of());
             WebViewForm form = new WebViewForm("loot-config-editor", List.of(),
@@ -254,33 +275,42 @@ public final class LootServiceImpl extends BaseService implements LootService {
             LootEditorDefinition selected = definitions.stream().filter(definition -> definition.key().equals(selectedKey))
                 .findFirst().orElse(null);
             if (selected == null) {
-                return new WebView("loot", "Loot", "", context.writable(), List.of(
+                return new WebView("loot", "Drops", "", context.writable(), List.of(
                     new WebViewSubview(selectedKey, WebViewButton.navigate("back", "Back", Map.of())),
                     new WebViewEmpty("Loot table not found.")));
             }
-            WebViewButton addDrop = context.writable() && packs != null
+            WebViewButton addDrop = context.writable() && packs != null && editableTableId(selected.id())
                 ? typedCreateLootAction(packs, selected.pack(), selected.file(), selected.id(),
                     normalize(text(selected.table().get("target")))) : null;
             List<WebViewButton> actions = addDrop == null ? List.of() : List.of(addDrop);
-            return new WebView("loot", selected.id(), "", context.writable(), List.of(
-                new WebViewSubview(selected.id(), WebViewButton.navigate("back", "Back", Map.of())),
-                new WebViewPanel("Loot table", selected.pack() + " / " + selected.file(), 1, List.of(
+            String title = EditorLabels.title(selected.id());
+            return new WebView("loot", title, "", context.writable(), List.of(
+                new WebViewSubview(title, WebViewButton.navigate("back", "All drops", packQuery(packFilter))),
+                new WebViewPanel("What drops?", displayTarget(selected.table()) + " · " + EditorLabels.title(selected.pack()), 1,
+                    List.of(new WebViewList("", dropCards(selected, context.writable()), false, "",
+                        "Nothing drops yet. Add an item to get started.")), actions, ""),
+                new WebViewAdvanced("Advanced drop rules and files", List.of(
                     new WebViewRules(typedEditorRules(selected.table())),
-                    new WebViewDocumentPicker("loot", selected.pack(), typedLootEditorDocuments(packs, selected.pack()))
-                ), actions, "Add or review drops for this Minecraft trigger.")
+                    new WebViewDocumentPicker("loot", selected.pack(), typedLootEditorDocuments(packs, selected.pack()))))
             ));
         }
 
-        List<WebViewItem> items = definitions.stream().map(definition -> new WebViewItem(
-            definition.key(), definition.id(), definition.pack() + " / " + definition.file(),
-            List.of(new WebViewBadge(displayTarget(definition.table()), "default")),
-            WebViewButton.navigate("open-" + definition.key(), "Open", Map.of("table", definition.key())))).toList();
-        List<WebViewButton> createActions = context.writable() && packs != null
-            ? List.of(typedCreateLootAction(packs, null, null, null, null)) : List.of();
+        List<WebViewItem> items = definitions.stream().map(definition -> {
+            Map<String,String> query = new LinkedHashMap<>(packQuery(packFilter));
+            query.put("table", definition.key());
+            return new WebViewItem(definition.key(), EditorLabels.title(definition.id()), EditorLabels.title(definition.pack()),
+                List.of(new WebViewBadge(displayTarget(definition.table()), "default")),
+                WebViewButton.navigate("open-" + definition.key(), "Open drop", query));
+        }).toList();
+        boolean canCreate = context.writable() && packs != null;
+        boolean hasPacks = packs != null && packs.packs().stream().anyMatch(info -> info.valid());
+        if (canCreate && packFilter != null && !packFilter.isBlank())
+            canCreate = packs.packs().stream().anyMatch(info -> info.id().equals(packFilter) && info.valid());
+        String chosenPack = packQuery(packFilter).get("pack");
         List<WebViewField> simulationFields = List.of(
-            new WebViewField("select", "table", "Table", definitions.isEmpty() ? "" : definitions.getFirst().id(), "", true, null,
-                definitions.stream().map(definition -> new WebViewOption(definition.id(), definition.id())).toList()),
-            WebViewField.number("rolls", "Rolls", "10", "", true, "1", "100000", "1"),
+            new WebViewField("select", "table", "What drop are you testing?", definitions.isEmpty() ? "" : definitions.getFirst().id(), "", true, null,
+                definitions.stream().map(definition -> new WebViewOption(definition.id(), EditorLabels.title(definition.id()))).toList()),
+            WebViewField.number("rolls", "How many times?", "10", "", true, "1", "100000", "1"),
             WebViewField.suggestion("entity", "Mob (optional)", "ZOMBIE", lootEntityOptions(), false),
             WebViewField.suggestion("block", "Block (optional)", "OAK_LOG", lootBlockOptions(), false),
             WebViewField.suggestion("biome", "Biome (optional)", "Search biomes", lootBiomeOptions(), false)
@@ -291,64 +321,164 @@ public final class LootServiceImpl extends BaseService implements LootService {
         WebViewButton simulate = new WebViewButton("request", "simulate", "Run test", "default", "simulate", "POST",
             Map.of(), Map.of(), null, Map.of("target", "loot-simulation-result", "items", "drops", "label", "item",
                 "value", "amount", "empty", "No drops.", "refresh", false));
-        WebViewForm simulation = new WebViewForm("loot-simulation", simulationFields, List.of(),
+        WebViewForm simulation = new WebViewForm("loot-simulation", simulationFields.subList(0, 2),
+            List.of(new WebViewAdvanced("Test specific conditions",
+                List.of(new WebViewFields(simulationFields.subList(2, simulationFields.size()), 2)))),
             List.of(simulate), 2, "", false, "loot-simulation-result");
-        List<WebViewComponent> components = List.of(
-            new WebViewPanel("Loot tables", 1, List.of(new WebViewCards(items, 3, "No loot tables found.")),
-                createActions, definitions.size() + " table" + (definitions.size() == 1 ? "" : "s")),
-            new WebViewPanel("Test drops", 1, List.of(simulation))
-        );
-        return new WebView("loot", "Loot", "", context.writable(), components);
+        List<WebViewComponent> components = new ArrayList<>();
+        if (chosenPack != null) components.add(new WebViewSubview(EditorLabels.title(chosenPack),
+            WebViewButton.navigate("all-drops", "All packs’ drops", Map.of())));
+        if (canCreate && hasPacks) components.add(new WebViewPanel("Make a drop",
+            "Pick an example or choose your own block, mob and reward.", 1,
+            List.of(new WebViewStarters(List.of(
+                new WebViewStarters.Starter("Zombie bonus", "Give players 3 emeralds when they defeat a zombie.", "mob",
+                    typedCreateLootAction(packs, chosenPack, null, null, MOB_DEATH, true)),
+                new WebViewStarters.Starter("Create blank", "Choose what happens and what item players get.", "cube",
+                    typedCreateLootAction(packs, chosenPack, null, null, null))))), List.of(), ""));
+        else if (context.writable() && !hasPacks) components.add(new WebViewPanel("First, make a pack",
+            "A pack keeps your drops and other creations together.", 1, List.of(),
+            List.of(WebViewButton.moduleNavigate("create-a-pack", "Go to packs", "packs", Map.of())), ""));
+        components.add(new WebViewPanel("Find a drop", 1,
+            List.of(new WebViewCards(items, 3, "No saved drops yet.", "Search drops"))));
+        if (!definitions.isEmpty()) components.add(new WebViewPanel("Try it out",
+            "Test drops here without changing your Minecraft world.", 1, List.of(simulation), List.of(), ""));
+        return new WebView("loot", "Drops", "", context.writable(), components);
+    }
+
+    private static Map<String,String> packQuery(String pack) {
+        return pack == null || pack.isBlank() ? Map.of() : Map.of("pack", pack);
+    }
+
+    private static boolean editableTableId(String id) {
+        return id.matches("[a-zA-Z0-9_-]+");
+    }
+
+    private static boolean ordinaryRule(Map<?,?> rule) {
+        String operation = text(rule.get("operation"));
+        return operation == null || operation.isBlank() || Set.of("APPEND","REPLACE").contains(operation.toUpperCase(Locale.ROOT));
+    }
+
+    private List<WebViewItem> dropCards(LootEditorDefinition definition, boolean writable) {
+        Object raw = definition.table().get("rules");
+        if (!(raw instanceof List<?> rules)) return List.of();
+        List<WebViewItem> cards = new ArrayList<>();
+        for (int r = 0; r < rules.size(); r++) {
+            if (!(rules.get(r) instanceof Map<?,?> rule) || !(rule.get("entries") instanceof List<?> entries)) continue;
+            for (int e = 0; e < entries.size(); e++) {
+                if (!(entries.get(e) instanceof Map<?,?> entry)) continue;
+                String item = text(entry.get("item"));
+                if (item == null || item.isBlank()) continue;
+                int min = integer(entry.get("min"), 1);
+                int max = integer(entry.get("max"), min);
+                double chance = number(entry.get("chance"), 1D) * 100;
+                String key = "drop-" + r + "-" + e;
+                var action = writable && ordinaryRule(rule) && editableTableId(definition.id()) && !definition.revision().isBlank()
+                    ? WebViewButton.dialog(key, "Edit drop", "default", "entry",
+                        Map.of("pack", definition.pack(), "file", definition.file(), "table", definition.id(),
+                            "rule", r, "entry", e, "revision", definition.revision()),
+                        new WebViewDialog("Edit " + EditorLabels.title(item), "Save drop", List.of(
+                            itemField(item),
+                            WebViewField.number("min", "How many at least?", String.valueOf(min), "", true, "1", null, "1"),
+                            WebViewField.number("max", "How many at most?", String.valueOf(max), "", true, "1", null, "1"),
+                            WebViewField.number("chancePercent", "Chance to drop (%)", percent(chance), "", true, "0", "100", "any")
+                                .withHelp("25 means about one time in four.")), 2))
+                    : null;
+                cards.add(new WebViewItem(key, EditorLabels.title(item), describeConditions(rule),
+                    List.of(new WebViewBadge((min == max ? String.valueOf(min) : min + " to " + max) + " items", "default"),
+                        new WebViewBadge(chance == 100 ? "Every time" : percent(chance) + "% chance", "default")), action));
+            }
+        }
+        return List.copyOf(cards);
+    }
+
+    private WebViewField itemField(String selected) {
+        return WebViewField.suggestion("item", "Item to drop", "Search items", lootItemOptions(), true)
+            .withHelp("Choose a Minecraft item or one of your custom items.")
+            .withLink(new WebViewLink("items", "item", "Open custom item", Map.of(), "*:"))
+            .withValue(selected);
+    }
+
+    private static String percent(double value) {
+        return Double.isFinite(value) ? java.math.BigDecimal.valueOf(value).round(new java.math.MathContext(10))
+            .stripTrailingZeros().toPlainString() : "0";
+    }
+
+    private static String describeConditions(Map<?,?> rule) {
+        Map<String,Object> conditions = stringMap(rule.get("conditions"));
+        if (conditions.isEmpty()) return "Any matching block or mob";
+        return conditions.entrySet().stream().map(entry -> {
+            String title = switch (entry.getKey()) {
+                case "entity-type" -> "Mob";
+                case "player-kill" -> "Defeated by a player";
+                default -> EditorLabels.title(entry.getKey());
+            };
+            String values = entry.getValue() instanceof Collection<?> list
+                ? list.stream().map(String::valueOf).map(EditorLabels::title).collect(java.util.stream.Collectors.joining(", "))
+                : EditorLabels.title(String.valueOf(entry.getValue()));
+            return title + ": " + values;
+        }).collect(java.util.stream.Collectors.joining(" · "));
     }
 
     private @NotNull WebViewButton typedCreateLootAction(@NotNull ContentPackServiceImpl packs,
                                                           String presetPack, String presetFile,
                                                           String presetTable, String presetTarget) {
+        return typedCreateLootAction(packs, presetPack, presetFile, presetTable, presetTarget, false);
+    }
+
+    private @NotNull WebViewButton typedCreateLootAction(@NotNull ContentPackServiceImpl packs,
+                                                         String presetPack, String presetFile,
+                                                         String presetTable, String presetTarget, boolean zombieStarter) {
         List<WebViewField> fields = new ArrayList<>();
         Map<String, Object> payload = new LinkedHashMap<>();
         if (presetPack == null || presetPack.isBlank()) {
-            fields.add(WebViewField.select("pack", "Content pack", packs.packs().stream()
-                .filter(info -> info.enabled())
-                .map(info -> new WebViewOption(info.id(), info.id())).toList())
-                .withHelp("Choose the pack that should contain this loot table."));
+            List<WebViewOption> choices = new ArrayList<>();
+            choices.add(new WebViewOption("", "Choose a content pack"));
+            packs.packs().stream().filter(info -> info.valid())
+                .map(info -> new WebViewOption(info.id(), EditorLabels.title(info.id()) + (info.enabled() ? "" : " (off)")))
+                .forEach(choices::add);
+            fields.add(WebViewField.select("pack", "Save to pack", choices)
+                .withHelp("A pack keeps your creations together. Drops in an off pack won’t work until you turn it on.")
+                .inStep(0));
         } else payload.put("pack", presetPack);
         if (presetFile != null && !presetFile.isBlank()) payload.put("file", presetFile);
         if (presetTable != null && !presetTable.isBlank()) payload.put("table", presetTable);
+        else payload.put("newTable", true);
         if (presetTarget != null && !presetTarget.isBlank()) payload.put("target", presetTarget);
         if (presetTable == null || presetTable.isBlank()) {
-            fields.add(WebViewField.text("table", "Loot table name", "For example: forest-drops", true, "[a-z0-9][a-z0-9-]*")
-                .withHelp("Give this group of drops a short name."));
-            fields.add(WebViewField.select("target", "When should it drop?", List.of(
+            fields.add(WebViewField.text("table", "Give your drop a name", "For example: Forest treasure", true, null)
+                .withValue(zombieStarter ? "Zombie bonus" : "").inStep(0));
+            if (presetTarget == null || presetTarget.isBlank()) fields.add(WebViewField.select("target", "When should it drop?", List.of(
                 new WebViewOption(BLOCK_BREAK, "When a block is broken"),
                 new WebViewOption(MOB_DEATH, "When a mob is defeated")))
-                .withHelp("Choose whether players get this drop from breaking a block or defeating a mob."));
+                .withHelp("Choose whether players get this drop from breaking a block or defeating a mob.").inStep(0));
         }
         if (presetTarget == null || presetTarget.isBlank() || BLOCK_BREAK.equals(presetTarget)) {
-            fields.add(new WebViewField("multiselect", "Blocks that can drop this item", "", "", "", false, null,
+            fields.add(new WebViewField("multiselect", "blocks", "Blocks that can drop this item", "", "", false, null,
                 lootBlockOptions(), Map.of(), true)
-                .withHelp("Choose the blocks players break to get this drop. Search the list to find a block."));
+                .withHelp("Choose the blocks players break to get this drop. Search the list to find a block.")
+                .visibleWhen("target", BLOCK_BREAK).inStep(0));
         }
         if (presetTarget == null || presetTarget.isBlank() || MOB_DEATH.equals(presetTarget)) {
             fields.add(WebViewField.suggestion("entity", "Mob that can drop this item", "Search mobs", lootEntityOptions(), false)
-                .withHelp("Choose a creature, or leave blank to match any mob."));
+                .withHelp("Choose a creature, or leave blank to match any mob.")
+                .withValue(zombieStarter ? "ZOMBIE" : "").visibleWhen("target", MOB_DEATH).inStep(0));
         }
-        fields.add(WebViewField.suggestion("item", "Item to drop", "Search Minecraft items or custom items", lootItemOptions(), true)
-            .withHelp("Choose a Minecraft item or one of this server's custom items. The … button opens a custom item in another tab.")
-            .withLink(new WebViewLink("items", "item", "Open custom item", Map.of(), "*:")));
+        fields.add(itemField(zombieStarter ? "EMERALD" : "").inStep(1));
+        fields.add(WebViewField.number("min", "How many items?", zombieStarter ? "3" : "1", "", true, "1", null, "1")
+            .withHelp("This many items drop unless you set a larger amount in Advanced options.").inStep(1));
         fields.add(WebViewField.number("chancePercent", "Chance to drop (%)", "100", "0 to 100", true, "0", "100", "1")
-            .withHelp("For example, 25 means this item has a 25% chance to drop."));
-        fields.add(WebViewField.number("min", "Smallest amount", "1", "", true, "1", null, "1")
-            .withHelp("Minimum number of items dropped at once."));
-        fields.add(WebViewField.number("max", "Largest amount", "1", "", true, "1", null, "1")
-            .withHelp("Maximum number of items dropped at once."));
+            .withHelp("For example, 25 means this item drops about one time in four.").advanced().inStep(1));
+        fields.add(WebViewField.number("max", "Largest amount (optional)", "", "", false, "1", null, "1")
+            .withHelp("Leave blank to always drop the same amount.").advanced().inStep(1));
         fields.add(WebViewField.suggestion("world", "World (optional)", "Search loaded worlds", worldOptions(), false)
-            .withHelp("Leave blank to allow this drop in every world."));
+            .withHelp("Leave blank to allow this drop in every world.").advanced().inStep(1));
         fields.add(WebViewField.suggestion("biome", "Biome (optional)", "Search biomes", lootBiomeOptions(), false)
-            .withHelp("Leave blank to allow this drop in every biome."));
-        String label = presetTable == null || presetTable.isBlank() ? "New loot table" : "Add drop";
-        String title = presetTable == null || presetTable.isBlank() ? "Create loot table" : "Add a drop to " + presetTable;
-        return WebViewButton.dialog("create", label, "primary", "create", payload,
-            new WebViewDialog(title, presetTable == null || presetTable.isBlank() ? "Create table" : "Add drop", fields, 2));
+            .withHelp("Leave blank to allow this drop in every biome.").advanced().inStep(1));
+        boolean isNew = presetTable == null || presetTable.isBlank();
+        String title = isNew ? (zombieStarter ? "Make a zombie bonus" : "Make a drop")
+            : "Add a drop to " + EditorLabels.title(presetTable);
+        return WebViewButton.dialog("create", isNew ? "Start here" : "Add drop", "primary", "create", payload,
+            new WebViewDialog(title, isNew ? "Create drop" : "Add drop", fields, 2, List.of("When it drops", "What drops")));
     }
 
     private @NotNull List<WebViewRules.Rule> typedEditorRules(@NotNull Map<String, Object> table) {
@@ -431,17 +561,17 @@ public final class LootServiceImpl extends BaseService implements LootService {
         values.addAll(api.items().customItemDefinitions().stream().map(definition ->
             namespaces.getOrDefault(definition.id().toLowerCase(Locale.ROOT), "stemcraft") + ":" + definition.id()).toList());
         return values.stream().distinct().sorted(String.CASE_INSENSITIVE_ORDER)
-            .map(value -> new WebViewOption(value, value)).toList();
+            .map(value -> new WebViewOption(value, EditorLabels.title(value))).toList();
     }
 
     private @NotNull List<WebViewOption> lootBlockOptions() {
         return java.util.Arrays.stream(Material.values()).filter(material -> material.isBlock() && !material.isAir())
-            .map(Material::name).sorted().map(value -> new WebViewOption(value, value)).toList();
+            .map(Material::name).sorted().map(value -> new WebViewOption(value, EditorLabels.title(value))).toList();
     }
 
     private @NotNull List<WebViewOption> lootEntityOptions() {
         return java.util.Arrays.stream(EntityType.values()).map(EntityType::name).sorted()
-            .map(value -> new WebViewOption(value, value)).toList();
+            .map(value -> new WebViewOption(value, EditorLabels.title(value))).toList();
     }
 
     private @NotNull List<WebViewOption> lootBiomeOptions() {
@@ -454,7 +584,7 @@ public final class LootServiceImpl extends BaseService implements LootService {
     }
 
     private static @NotNull String displayTarget(@NotNull Map<String, Object> table) {
-        return String.valueOf(table.getOrDefault("target", MOB_DEATH)).toLowerCase(Locale.ROOT).replace('_', ' ');
+        return BLOCK_BREAK.equals(normalize(text(table.get("target")))) ? "When a block breaks" : "When a mob is defeated";
     }
 
     private EditorWebResponse handleEditorRequest(EditorWebContext context, String path, WebServiceRequest request) {
@@ -515,6 +645,48 @@ public final class LootServiceImpl extends BaseService implements LootService {
                 ContentPackServiceImpl.DocumentSaveResult result = packs.saveEditorData(pack, file, data, revision);
                 return json(result.success() ? 200 : 409, result);
             }
+            if ("/entry".equals(path) && "POST".equalsIgnoreCase(request.method())) {
+                if (!context.writable()) return textResponse(403, "This link is read-only.");
+                if (packs == null) return textResponse(503, "Content packs are unavailable.");
+                Map<?, ?> body = EDITOR_GSON.fromJson(request.bodyAsString(), Map.class);
+                if (body == null) return textResponse(400, "The drop form was empty.");
+                String pack = requiredText(body.get("pack"), "Open a pack first.");
+                String file = requiredText(body.get("file"), "Reopen the drop to find its file.");
+                String tableId = requiredText(body.get("table"), "Open the drop again.");
+                if (!editableTableId(tableId)) return textResponse(400, "Use Advanced to edit this drop.");
+                String revision = requiredText(body.get("revision"), "Refresh the drop before saving.");
+                var snapshot = packs.editorDocument(pack, file);
+                if (snapshot == null || !snapshot.revision().equals(revision))
+                    return textResponse(409, "This drop has changed. Refresh the page before editing it.");
+                Object original = packs.editorValue(pack, file, "loot.tables." + tableId);
+                if (!(original instanceof Map<?,?> rawTable)) return textResponse(404, "That drop no longer exists.");
+                Map<String,Object> table = copyMap(rawTable);
+                int r = integer(body.get("rule"), -1), e = integer(body.get("entry"), -1);
+                if (!(table.get("rules") instanceof List<?> rules) || r < 0 || r >= rules.size()
+                    || !(rules.get(r) instanceof Map<?,?> rule) || !ordinaryRule(rule)
+                    || !(rule.get("entries") instanceof List<?> entries) || e < 0 || e >= entries.size()
+                    || !(entries.get(e) instanceof Map<?,?> item))
+                    return textResponse(404, "That item is not available for simple editing.");
+                int min = integer(body.get("min"), 0), max = integer(body.get("max"), 0);
+                double chance = number(body.get("chancePercent"), Double.NaN) / 100D;
+                if (min < 1 || max < min || !Double.isFinite(chance) || chance < 0D || chance > 1D)
+                    return textResponse(400, "Chance must be 0–100%, and the largest amount must be at least the smallest.");
+                Map<String,Object> newItem = copyMap(item);
+                newItem.put("item", requiredText(body.get("item"), "Choose an item to drop."));
+                newItem.put("min", min);
+                newItem.put("max", max);
+                newItem.put("chance", chance);
+                List<Object> newEntries = new ArrayList<>(entries);
+                newEntries.set(e, newItem);
+                Map<String,Object> newRule = copyMap(rule);
+                newRule.put("entries", newEntries);
+                List<Object> newRules = new ArrayList<>(rules);
+                newRules.set(r, newRule);
+                table.put("rules", newRules);
+                var result = packs.saveEditorValue(pack, file, "loot.tables." + tableId, table, revision);
+                return json(result.success() ? 200 : 409, Map.of("success", result.success(),
+                    "message", result.success() ? "Drop saved." : result.message()));
+            }
             if ("/create".equals(path) && "POST".equalsIgnoreCase(request.method())) {
                 if (!context.writable()) return textResponse(403, "This link is read-only.");
                 if (packs == null) return textResponse(503, "Content packs are unavailable.");
@@ -523,8 +695,10 @@ public final class LootServiceImpl extends BaseService implements LootService {
                 String file = text(body.get("file"));
                 if (file == null || file.isBlank()) file = "configs/loot.yml";
                 if (!file.contains("/")) file = "configs/" + file;
-                String tableId = normalize(requiredText(body.get("table"), "Enter a table ID."));
-                if (!tableId.matches("[a-z0-9][a-z0-9-]*")) return textResponse(400, "Table IDs must use lowercase letters, numbers, and hyphens.");
+                String rawTitle = requiredText(body.get("table"), "Give your drop a name.");
+                boolean newTable = Boolean.TRUE.equals(body.get("newTable"));
+                String tableId = newTable ? EditorSlugs.itemId(rawTitle) : rawTitle;
+                if (!editableTableId(tableId)) return textResponse(400, "Use Advanced to edit this drop.");
                 String target = normalize(requiredText(body.get("target"), "Choose what causes the drop."));
                 if (!Set.of(MOB_DEATH, BLOCK_BREAK).contains(target)) return textResponse(400, "Choose mob-death or block-break.");
                 String item = requiredText(body.get("item"), "Enter an item or material to drop.");
@@ -534,7 +708,7 @@ public final class LootServiceImpl extends BaseService implements LootService {
                 int minimum = integer(body.get("min"), 1);
                 int maximum = integer(body.get("max"), minimum);
                 if (!Double.isFinite(chance) || chance < 0D || chance > 1D || minimum < 1 || maximum < minimum)
-                    return textResponse(400, "Use a chance from 0 to 1 and a valid amount range.");
+                    return textResponse(400, "The drop chance must be 0–100%, and the largest amount cannot be smaller than the starting amount.");
 
                 ContentPackServiceImpl.DocumentSnapshot snapshot = packs.editorDocument(pack, file);
                 if (snapshot == null) {
@@ -542,6 +716,8 @@ public final class LootServiceImpl extends BaseService implements LootService {
                     if (snapshot == null) return textResponse(400, "The loot file could not be created in that pack.");
                 }
                 Object existing = packs.editorValue(pack, file, "loot.tables." + tableId);
+                if (existing != null && newTable)
+                    return textResponse(409, "A drop with that name already exists. Choose a different name, or open that drop to edit it.");
                 Map<String, Object> table = existing instanceof Map<?, ?> raw
                     ? copyMap(raw) : new LinkedHashMap<>();
                 String existingTarget = normalize(text(table.get("target")));
@@ -587,6 +763,7 @@ public final class LootServiceImpl extends BaseService implements LootService {
                 response.put("message", result.message());
                 response.put("revision", result.revision());
                 response.put("table", tableId);
+                response.put("editorQuery", Map.of("pack", pack, "table", pack + "|" + file + "|" + tableId));
                 return json(result.success() ? 200 : 409, response);
             }
             if ("/simulate".equals(path) && "POST".equalsIgnoreCase(request.method())) {
@@ -666,7 +843,28 @@ public final class LootServiceImpl extends BaseService implements LootService {
         }
     }
 
-    private void handleBlockDrops(BlockDropItemEvent event) {
+    // Paper's drop event is synchronous when emitted, but certain breaks skip it entirely.
+    // Wait one tick only for an active script, and dispatch once, with an empty Items list.
+    void captureBlockBreak(BlockBreakEvent event) {
+        Player player = event.getPlayer();
+        var scripts = api.rules().consumables().orElse(null);
+        boolean track = scripts != null && scripts.tracksBlockBreak(player);
+        if (!event.isDropItems() && !track) return;
+        Location location = event.getBlock().getLocation();
+        var held = new BrokenTool(location,org.bukkit.Bukkit.getCurrentTick(),player.getInventory().getItemInMainHand().getType());
+        if (event.isDropItems()) brokenTools.put(player.getUniqueId(),held);
+        if (!track) return;
+        var key = new BreakKey(player.getUniqueId(),location);
+        var pending = new ScriptBreak(event,event.getBlock().getType(),held);
+        pendingScriptBreaks.put(key,pending);
+        api.tasks().nextTick(() -> {
+            brokenTools.remove(player.getUniqueId(),held);
+            if (pendingScriptBreaks.remove(key,pending) && pending.succeeded())
+                scripts.blockBrokenWithoutDrops(player,pending.before(),pending.held().tool());
+        });
+    }
+
+    void handleBlockDrops(BlockDropItemEvent event) {
         if (event.isCancelled()) return;
         BlockState state = event.getBlockState();
         String blockType = state.getType().name();
@@ -687,6 +885,20 @@ public final class LootServiceImpl extends BaseService implements LootService {
                 "breaker", player.getName()
             )
         );
+        List<ItemStack> bonus = new ArrayList<>();
+        ScriptBreak pending = pendingScriptBreaks.remove(new BreakKey(player.getUniqueId(),location));
+        BrokenTool fromPlayer = brokenTools.remove(player.getUniqueId());
+        BrokenTool captured = pending != null ? pending.held() : fromPlayer;
+        Material tool = captured != null && captured.tick() == org.bukkit.Bukkit.getCurrentTick() && captured.location().equals(location)
+            ? captured.tool() : player.getInventory().getItemInMainHand().getType();
+        int multiplier = Math.clamp(api.rules().consumables().map(rules -> rules.blockDrops(event, tool)).orElse(1), 1, 3);
+        if (multiplier > 1) {
+            for (Item original : event.getItems()) {
+                ItemStack stack = original.getItemStack();
+                if (stack.getType().isAir() || (blockType.endsWith("_ORE") || state.getType() == Material.ANCIENT_DEBRIS) && stack.getType() == state.getType()) continue;
+                for (int copy = 1; copy < multiplier; copy++) bonus.add(stack.clone());
+            }
+        }
         for (LootTable table : tables.values()) {
             if (!BLOCK_BREAK.equals(table.target())) continue;
             List<ItemStack> extraDrops = new ArrayList<>();
@@ -695,6 +907,12 @@ public final class LootServiceImpl extends BaseService implements LootService {
             for (ItemStack drop : extraDrops) {
                 if (drop == null || drop.getType().isAir() || drop.getAmount() <= 0) continue;
                 Item item = location.getWorld().dropItemNaturally(location.clone().add(0.5, 0.5, 0.5), drop);
+                event.getItems().add(item);
+            }
+        }
+        if (location.getWorld() != null) {
+            for (ItemStack extra : bonus) {
+                Item item = location.getWorld().dropItemNaturally(location.clone().add(0.5, 0.5, 0.5), extra);
                 event.getItems().add(item);
             }
         }
@@ -869,7 +1087,7 @@ public final class LootServiceImpl extends BaseService implements LootService {
             String operationName = normalize(value(map, "operation", "APPEND"));
             Operation operation;
             try {
-                operation = Operation.valueOf(operationName.replace('-', '_'));
+                operation = Operation.valueOf(operationName.toUpperCase(Locale.ROOT).replace('-', '_'));
             } catch (IllegalArgumentException exception) {
                 errors.add(path + ".operation must be APPEND, REMOVE, REPLACE, or REPLACE_ALL.");
                 order++;

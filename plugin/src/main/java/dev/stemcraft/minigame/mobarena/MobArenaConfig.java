@@ -86,7 +86,7 @@ final class MobArenaConfig {
 
         configEnabled = false;
 
-        config = api.config().load("mobarena.yml", true);
+        config = MiniGameConfigSupport.loadFile(api, "mobarena", true);
         if (config == null) {
             api.messages().warn("Mob Arena config could not be loaded (saving disabled!)");
         } else {

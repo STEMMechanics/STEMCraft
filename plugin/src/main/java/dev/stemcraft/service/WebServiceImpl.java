@@ -165,7 +165,7 @@ public class WebServiceImpl extends BaseService implements WebService {
         "stemcraft.voting.closed"
     );
     private File wwwRoot;
-    private HttpServer httpServer;
+    private volatile HttpServer httpServer;
     private ExecutorService httpExecutor;
     private volatile Map<String, WebServiceEndpointHandler> endpointHandlers = Map.of();
     private volatile Map<String, WebServiceStreamingEndpointHandler> streamingEndpointHandlers = Map.of();
@@ -175,6 +175,7 @@ public class WebServiceImpl extends BaseService implements WebService {
     private String ip;
     private int port;
     private volatile boolean publicPlayersEnabled;
+    private volatile boolean logRequests;
     private volatile boolean mailApiEnabled;
     private volatile String mailApiKey = "";
     private volatile String mailApiSender = "Discord Rewards";
@@ -274,6 +275,15 @@ public class WebServiceImpl extends BaseService implements WebService {
             .register(plugin);
     }
 
+    /** Return the direct, IPv4-loopback editor origin, never a proxy or LAN origin. */
+    String localEditorOrigin() {
+        HttpServer server = httpServer;
+        if (server == null || !getConfigSection().getString("public-url", "").isBlank()) return "";
+        InetSocketAddress address = server.getAddress();
+        if (address.getAddress() == null || !"127.0.0.1".equals(address.getAddress().getHostAddress())) return "";
+        return "http://127.0.0.1:" + address.getPort();
+    }
+
     /**
      * Check if the web server is currently running.
      *
@@ -324,7 +334,7 @@ public class WebServiceImpl extends BaseService implements WebService {
         plugin.exportBundledDirectory("www/assets", wwwPath + "/assets");
         // Keep the shared renderer and its styles in step with the server API.
         // Branding assets such as logo.png and background images remain operator-owned.
-        for (String asset : List.of("editor.js", "editor.css", "site.css")) {
+        for (String asset : WebPageComponents.VERSIONED_EDITOR_ASSETS) {
             plugin.refreshBundledFile("www/assets/" + asset, wwwPath + "/assets/" + asset);
         }
         ensureDefaultWebFile(DEFAULT_ROBOTS_RESOURCE, "robots.txt");
@@ -1524,6 +1534,7 @@ public class WebServiceImpl extends BaseService implements WebService {
     void loadSettings() {
         port = getConfigSection().getInt("port", 8950);
         ip = getConfigSection().getString("ip", "127.0.0.1");
+        logRequests = getConfigSection().getBoolean("log-requests", false);
         publicPlayersEnabled = getConfigSection().getBoolean("status.players.enabled", false);
         mailApiEnabled = getConfigSection().getBoolean("mail-api.enabled", false);
         String configuredMailApiKey = Objects.requireNonNullElse(
@@ -1645,10 +1656,12 @@ public class WebServiceImpl extends BaseService implements WebService {
         public void handle(HttpExchange exchange) throws IOException {
             String path = exchange.getRequestURI().getPath();
             try {
-                api.messages().info("WEB_SERVER_REQUEST",
-                    "method", exchange.getRequestMethod(),
-                    "path", redactSensitivePath(path),
-                    "ip", exchange.getRemoteAddress().toString());
+                if (logRequests) {
+                    api.messages().info("WEB_SERVER_REQUEST",
+                        "method", exchange.getRequestMethod(),
+                        "path", redactSensitivePath(path),
+                        "ip", exchange.getRemoteAddress().toString());
+                }
                 handleRequest(exchange, path);
             } catch (IOException | RuntimeException | LinkageError failure) {
                 api.messages().error("WEB_SERVER_REQUEST_FAILED", failure,

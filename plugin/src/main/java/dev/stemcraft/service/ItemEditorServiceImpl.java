@@ -14,9 +14,13 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import dev.stemcraft.STEMCraft;
 import dev.stemcraft.api.STEMCraftAPI;
+import dev.stemcraft.api.service.rules.ConsumableScripts;
+import dev.stemcraft.service.rules.AttachedScripts;
 import dev.stemcraft.api.config.ConfigFile;
 import dev.stemcraft.api.config.ConfigSection;
 import dev.stemcraft.api.service.dialog.DialogResponse;
+import dev.stemcraft.api.service.editor.WebViewAdvanced;
+import dev.stemcraft.api.service.editor.WebViewStarters;
 import dev.stemcraft.api.service.editor.EditorWebContext;
 import dev.stemcraft.api.service.editor.EditorWebModule;
 import dev.stemcraft.api.service.editor.EditorWebResponse;
@@ -85,6 +89,10 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
     private static final long DRAFT_TIMEOUT_MILLIS = 30L * 60L * 1_000L;
     private static final Gson EDITOR_GSON = new GsonBuilder().serializeNulls().create();
     private final Map<UUID, Draft> drafts = new HashMap<>();
+    private final ItemEditLeases editLeases = new ItemEditLeases();
+    private static final String ITEM_LEASE_HEADER = "X-STEMCraft-Item-Lease";
+    private static final String ITEM_HELD = "Someone else is editing this item. You can still view it or make a copy.";
+    private static final String LEASE_ENDED = "Your edit lock ended. Choose Edit item again before saving.";
 
     public ItemEditorServiceImpl(STEMCraft plugin, STEMCraftAPI api) {
         super(plugin, api, "item-editor");
@@ -92,7 +100,10 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
 
     @Override
     public void onEnable() {
-        api.tasks().repeating("workshop:item-editor:cleanup", 1_200L, 1_200L, this::expireDrafts);
+        api.tasks().repeating("workshop:item-editor:cleanup", 1_200L, 1_200L, () -> {
+            expireDrafts();
+            editLeases.expire();
+        });
         if (api.editorWeb() != null) api.editorWeb().registerModule(new EditorWebModule() {
             @Override public @NotNull String id() { return "items"; }
             @Override public @NotNull String title() { return "Items"; }
@@ -121,6 +132,7 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
         api.tasks().cancel("workshop:item-editor:cleanup");
         drafts.values().forEach(draft -> api.itemAbilities().unregisterPreview(draft.token));
         drafts.clear();
+        editLeases.clear();
     }
 
     @Override
@@ -233,6 +245,8 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
         Draft draft = drafts.get(player.getUniqueId());
         if (draft == null) return false;
         touch(draft);
+        if ("held".equals(editLeases.status(normalizeItemId(draft.itemId), "", null)))
+            return reportError(player, "someone is editing this item in the web editor.");
         long currentModified = lastModified(draft.file);
         if (currentModified != draft.baseModified) {
             return reportError(player, "the definition changed elsewhere; reload it before saving.");
@@ -305,12 +319,14 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
 
     private EditorWebResponse handleEditorRequest(EditorWebContext context, String path, WebServiceRequest request) {
         try {
+            if ("/lease".equals(path)) return handleEditLease(context, request);
             if ("/data".equals(path) && "GET".equalsIgnoreCase(request.method())) {
                 List<Map<String, Object>> items = new ArrayList<>();
+                Map<String, Located> locations = itemLocations();
                 api.items().customItemDefinitions().stream()
                     .sorted(java.util.Comparator.comparing(CustomItemDefinition::id, String.CASE_INSENSITIVE_ORDER))
                     .forEach(definition -> {
-                        Located located = locate(normalizeItemId(definition.id()));
+                        Located located = locations.get(normalizeItemId(definition.id()));
                         if (located == null) return;
                         Map<String, Object> value = new LinkedHashMap<>();
                         value.put("id", definition.id());
@@ -334,28 +350,89 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
                 if (!context.writable()) return textResponse(403, "This link is read-only.");
                 if (plugin.contentPacks() == null) return textResponse(503, "Content packs are unavailable.");
                 Map<?, ?> body = EDITOR_GSON.fromJson(request.bodyAsString(), Map.class);
-                String pack = requiredText(body.get("pack"), "Choose a content pack.");
+                if (body == null) return textResponse(400, "Enter a name for your item.");
+                boolean makeProject = "new".equals(body.get("project"));
+                if (makeProject && !context.canWriteModule("packs"))
+                    return textResponse(403, "This editor link does not allow creating a pack. Choose an existing one.");
+                String pack = makeProject ? "" : requiredText(body.get("pack"), "Choose an existing pack.");
                 String file = body.get("file") == null ? "configs/custom-items.yml" : String.valueOf(body.get("file")).trim();
                 if (file.isBlank()) file = "configs/custom-items.yml";
                 if (!file.contains("/")) file = "configs/" + file;
-                String id = normalizeItemId(requiredText(body.get("id"), "Enter an item ID."));
-                String material = requiredText(body.get("material"), "Choose an item material").toUpperCase(Locale.ROOT);
-                Material parsed = Material.matchMaterial(material);
-                if (parsed == null || !parsed.isItem()) return textResponse(400, "Choose a valid item material.");
-                ContentPackServiceImpl.DocumentSnapshot snapshot = plugin.contentPacks().editorDocument(pack, file);
-                if (snapshot == null) {
-                    snapshot = plugin.contentPacks().createEditorDocument(pack, file, "custom-items: {}\n");
-                    if (snapshot == null) return textResponse(400, "The item file could not be created in that pack.");
-                }
-                if (plugin.contentPacks().editorValue(pack, file, "custom-items." + id) != null)
-                    return textResponse(409, "That item ID already exists in this file.");
-                Map<String, Object> item = new LinkedHashMap<>();
-                item.put("material", material);
                 String name = body.get("name") == null ? "" : String.valueOf(body.get("name")).trim();
-                if (!name.isBlank()) item.put("name", name);
-                ContentPackServiceImpl.DocumentSaveResult result = plugin.contentPacks().saveEditorValue(
-                    pack, file, "custom-items." + id, item, snapshot.revision());
-                return json(result.success() ? 200 : 409, result);
+                String manualId = body.get("id") == null ? "" : String.valueOf(body.get("id")).trim();
+                if (manualId.isBlank()) requiredText(name, "Give your item a name.");
+                String id = manualId.isBlank() ? EditorSlugs.itemId(name) : normalizeItemId(manualId);
+                Located copy = body.get("copy-from") instanceof String source ? locate(normalizeItemId(source)) : null;
+                if (body.containsKey("copy-from") && copy == null) return textResponse(404, "The original item is no longer available.");
+                ItemStarter starter = copy == null && body.get("starter") instanceof String key ? STARTERS.get(key) : null;
+                String material = (copy != null ? requiredText(copy.values().get("material"), "The original item needs a material.") :
+                    starter == null ? requiredText(body.get("material"), "Choose an item material.") :
+                    starter.material()).toUpperCase(Locale.ROOT);
+                Material parsed = Material.matchMaterial(material);
+                if (parsed == null || !parsed.isItem() || parsed.isAir()) return textResponse(400, "Choose a Minecraft item from the material list.");
+                if (locate(id) != null && makeProject && manualId.isBlank())
+                    id = id.substring(0, Math.min(id.length(), 50)) + "-" + java.util.UUID.randomUUID().toString().substring(0, 8);
+                if (locate(id) != null)
+                    return textResponse(409, "An item with that name already exists. Try a different name.");
+                if (makeProject) {
+                    String packName = requiredText(body.get("pack-name"), "Give your new pack a name.");
+                    pack = EditorSlugs.packId(packName);
+                    final String newPack = pack;
+                    if (plugin.contentPacks().packs().stream().anyMatch(p -> p.id().equals(newPack)))
+                        return textResponse(409, "That pack name is already taken. Try a different name or use the existing pack.");
+                    if (!plugin.contentPacks().create(pack, null))
+                        return textResponse(409, "Could not create that pack. Try a different name or choose an existing pack.");
+                    file = "configs/custom-items.yml";
+                } else {
+                    final String existingPack = pack;
+                    if (plugin.contentPacks().packs().stream().noneMatch(p -> p.id().equals(existingPack) && p.enabled() && p.valid()))
+                        return textResponse(400, "Choose an enabled pack from the list.");
+                }
+                boolean completed = false;
+                try {
+                    ContentPackServiceImpl.DocumentSnapshot snapshot = plugin.contentPacks().editorDocument(pack, file);
+                    if (snapshot == null) {
+                        snapshot = plugin.contentPacks().createEditorDocument(pack, file, "custom-items: {}\n");
+                        if (snapshot == null) return textResponse(400, "The item file could not be created in that pack.");
+                    }
+                    if (plugin.contentPacks().editorValue(pack, file, "custom-items." + id) != null)
+                        return textResponse(409, "You already have an item with that name. Try a different name.");
+                    Map<String, Object> item = copy == null ? new LinkedHashMap<>() : deepCopy(copy.values());
+                    boolean textureOmitted = copy != null && !pack.equals(copy.packId()) && item.remove("texture") != null;
+                    item.put("material", material);
+                    if (!name.isBlank()) item.put("name", name);
+                    if (starter != null && starter.effect() != null) setPotionEffects(item, starter.effect());
+                    if (starter != null && starter.rule() != null)
+                        consumableScripts().applyStarter(item, starter.rule());
+                    ContentPackServiceImpl.DocumentSaveResult result = plugin.contentPacks().saveEditorValue(
+                        pack, file, "custom-items." + id, item, snapshot.revision());
+                    if (!result.success()) return json(409, result);
+                    if (makeProject && !plugin.contentPacks().enable(pack))
+                        return textResponse(409, "The new pack could not be enabled. Try again.");
+                    completed = true;
+                    return json(200, Map.of("message", (copy == null ? "Created " : "Copied as ") + (name.isBlank() ? id : name) +
+                        (makeProject ? " in a new pack." : ".") +
+                        (textureOmitted ? " The original pack’s custom texture was not copied." : ""),
+                        "editorQuery", Map.of("pack", pack, "item", id)));
+                } finally {
+                    if (makeProject && !completed) plugin.contentPacks().delete(pack);
+                }
+            }
+            if ("/potion-effect".equals(path) && "POST".equalsIgnoreCase(request.method())) {
+                if (!context.writable()) return textResponse(403, "This link is read-only.");
+                Map<?, ?> body = EDITOR_GSON.fromJson(request.bodyAsString(), Map.class);
+                String id = normalizeItemId(requiredText(body.get("id"), "Choose an item."));
+                Located item = locate(id);
+                if (item == null || !potionMaterial(item.values().get("material")))
+                    return textResponse(400, "Choose a potion or a tipped arrow.");
+                String revision = requiredText(body.get("revision"), "Reopen this item before saving.");
+                String effect = requiredText(body.get("effect"), "Choose a potion effect.");
+                if (!List.of("speed", "jump_boost", "slowness", "fire_resistance", "night_vision", "slow_falling").contains(effect))
+                    return textResponse(400, "Choose an effect from the list.");
+                int seconds = workshopAmount(body.get("seconds"), 1, 120, "Seconds");
+                int level = workshopAmount(body.get("level"), 1, 3, "Strength");
+                return withEditLease(context, request, id, () -> saveWebItem(id, revision,
+                    Map.of("potion-effects", effect + "=" + seconds + "=" + level)));
             }
             if ("/save".equals(path) && "POST".equalsIgnoreCase(request.method())) {
                 if (!context.writable()) return textResponse(403, "This link is read-only.");
@@ -363,16 +440,14 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
                 String id = body.get("id") == null ? "" : String.valueOf(body.get("id"));
                 String revision = body.get("revision") == null ? "" : String.valueOf(body.get("revision"));
                 Map<String, Object> fields = body.get("fields") instanceof Map<?, ?> raw ? stringMap(raw) : Map.of();
-                WebItemSaveResult result = saveWebItem(id, revision, fields);
-                return json(result.success() ? 200 : 409, result);
+                return withEditLease(context, request, id, () -> saveWebItem(id, revision, fields));
             }
             if ("/delete".equals(path) && "POST".equalsIgnoreCase(request.method())) {
                 if (!context.writable()) return textResponse(403, "This link is read-only.");
                 Map<?, ?> body = EDITOR_GSON.fromJson(request.bodyAsString(), Map.class);
-                WebItemSaveResult result = deleteWebItem(
-                    body.get("id") == null ? "" : String.valueOf(body.get("id")),
-                    body.get("revision") == null ? "" : String.valueOf(body.get("revision")));
-                return json(result.success() ? 200 : 409, result);
+                String id = body.get("id") == null ? "" : String.valueOf(body.get("id"));
+                String revision = body.get("revision") == null ? "" : String.valueOf(body.get("revision"));
+                return withEditLease(context, request, id, () -> deleteWebItem(id, revision));
             }
             return textResponse(405, "Method not allowed.");
         } catch (IllegalArgumentException exception) {
@@ -383,30 +458,77 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
         }
     }
 
+    private EditorWebResponse handleEditLease(EditorWebContext context, WebServiceRequest request) {
+        if (!context.writable()) return textResponse(403, "This link is read-only.");
+        String id = normalizeItemId(request.queryParam("item"));
+        String token = request.firstHeader(ITEM_LEASE_HEADER);
+        String method = request.method();
+        if ("GET".equalsIgnoreCase(method))
+            return json(200, Map.of("status", editLeases.status(id, context.token(), token)));
+        if (!"POST".equalsIgnoreCase(method)) return textResponse(405, "Method not allowed.");
+        String operation = request.queryParam("op");
+        if ("release".equals(operation)) {
+            editLeases.release(id, context.token(), token);
+            return json(200, Map.of("released", true));
+        }
+        if ("renew".equals(operation)) return editLeases.renew(id, context.token(), token)
+            ? json(200, Map.of("status", "owned")) : textResponse(409, LEASE_ENDED);
+        if (!"acquire".equals(operation)) return textResponse(400, "Choose an editing action.");
+        if (locate(id) == null) return textResponse(404, "This item is no longer available.");
+        String key = editLeases.acquire(id, context.token(), token);
+        return key == null ? textResponse(409, ITEM_HELD) : json(200, Map.of("status", "owned", "token", key));
+    }
+
+    private EditorWebResponse withEditLease(EditorWebContext context, WebServiceRequest request, String item,
+                                             java.util.function.Supplier<WebItemSaveResult> save) {
+        String id = normalizeItemId(item);
+        String token = request.firstHeader(ITEM_LEASE_HEADER);
+        String status = editLeases.status(id, context.token(), token);
+        if (!"owned".equals(status)) return textResponse(409, "held".equals(status) ? ITEM_HELD : LEASE_ENDED);
+        WebItemSaveResult result = save.get();
+        if (result.success()) editLeases.release(id, context.token(), token);
+        return json(result.success() ? 200 : 409, result);
+    }
+
     private @NotNull WebView itemEditorView(@NotNull EditorWebContext context,
                                             @NotNull WebServiceRequest request) {
         String selectedId = request.queryParam("item");
         String packFilter = request.queryParam("pack");
         if (selectedId == null || selectedId.isBlank()) {
+            Map<String, Located> locations = itemLocations();
             List<WebViewItem> items = api.items().customItemDefinitions().stream()
                 .sorted(java.util.Comparator.comparing(CustomItemDefinition::id, String.CASE_INSENSITIVE_ORDER))
                 .map(definition -> {
-                    Located located = locate(normalizeItemId(definition.id()));
+                    Located located = locations.get(normalizeItemId(definition.id()));
                     if (located == null || packFilter != null && !packFilter.equalsIgnoreCase(located.packId())) return null;
                     return new WebViewItem(definition.id(), api.items().getItemName(definition.template()),
-                        located.packId() + " / " + located.file().getName(),
-                        List.of(new WebViewBadge(definition.template().getType().name(), "default")),
-                        WebViewButton.navigate("open-" + definition.id(), "Open", Map.of("item", definition.id())));
+                        "Pack: " + located.packId(),
+                        List.of(new WebViewBadge(friendlyMaterial(definition.template().getType().name()), "default")),
+                        WebViewButton.navigate("open-" + definition.id(), "Open", packFilter == null || packFilter.isBlank()
+                            ? Map.of("item", definition.id()) : Map.of("item", definition.id(), "pack", packFilter)));
                 }).filter(java.util.Objects::nonNull).toList();
             List<WebViewButton> actions = context.writable() && plugin.contentPacks() != null
-                ? List.of(createWebItemAction(packFilter)) : List.of();
+                ? List.of(createWebItemAction(context, packFilter)) : List.of();
             String heading = packFilter == null || packFilter.isBlank() ? "Custom items" : "Items in " + packFilter;
+            List<WebViewComponent> sections = new ArrayList<>();
+            if (!actions.isEmpty()) sections.add(new WebViewPanel("Make an item",
+                "Start with an example or make your own.", 1,
+                List.of(new WebViewStarters(List.of(
+                    new WebViewStarters.Starter("Speed Potion", "Drink it to move faster for 15 seconds.", "potion",
+                        createWebItemAction(context, packFilter, "speed")),
+                    new WebViewStarters.Starter("Slowness Arrow", "A tipped arrow that slows its target for 8 seconds.", "arrow",
+                        createWebItemAction(context, packFilter, "slow-arrow")),
+                    new WebViewStarters.Starter("Healing Aura Potion", "Heal nearby players once a second for 30 seconds.", "potion",
+                        createWebItemAction(context, packFilter, "healing-aura")),
+                    new WebViewStarters.Starter("Miner’s Luck Potion", "Double mineral drops while mining ore for 30 seconds.", "potion",
+                        createWebItemAction(context, packFilter, "miners-luck")),
+                    new WebViewStarters.Starter("Create blank", "Choose any Minecraft item and start from scratch.", "cube",
+                        actions.getFirst())))), List.of(), ""));
+            sections.add(new WebViewPanel(heading, 1,
+                List.of(new WebViewCards(items, 3, "No custom items in this pack yet.", "Search your items")), List.of(),
+                items.size() + " item" + (items.size() == 1 ? "" : "s")));
             return new WebView("items", "Items", "Make Minecraft items for players to use in the world.",
-                context.writable(), List.of(new WebViewPanel(heading,
-                "Each item has a Minecraft material, a name, and optional powers.", 1,
-                List.of(new WebViewCards(items, 3, "No custom items in this pack yet.")), List.of(),
-                items.size() + " item" + (items.size() == 1 ? "" : "s"))))
-                .withTopbarActions(actions);
+                context.writable(), sections).withTopbarActions(actions);
         }
 
         String normalized = normalizeItemId(selectedId);
@@ -421,18 +543,18 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
             fieldValue(WebViewField.text("name", "Name shown in Minecraft", "For example: Forest Shard", false, null),
                 values.get("name"))
                 .withHelp("This is the name players see in their inventory."),
-            fieldValue(WebViewField.suggestion("material", "Minecraft material", "Search materials", itemMaterialOptions(), true),
-                values.get("material"))
-                .withHelp("Choose the vanilla item this custom item looks and behaves like."),
+            materialPicker().withValue(stringValue(values.get("material"))),
             fieldValue(WebViewField.text("color", "Leather or potion colour", "For example: #75B84A", false, null),
                 values.containsKey("color") ? values.get("color") : values.get("colour"))
-                .withHelp("Only leather armour and potions use this colour."),
+                .withHelp("Only leather armour and potions use this colour.")
+                .visibleWhen("material", COLOUR_MATERIALS),
             fieldValue(WebViewField.suggestion("texture", "Custom texture", "Search this pack's textures", textureOptions(located.packId()), false),
                 values.get("texture"))
                 .withHelp("Optional PNG texture from this pack's textures folder."),
             WebViewField.number("durability", "Tool durability", stringValue(values.get("max-damage")),
                 "For example: 250", false, "1", null, "1")
-                .withHelp("How many uses a tool has before it breaks. Leave blank to use the Minecraft material's normal durability.")
+                .withHelp("How many uses the item has before it breaks. Leave blank to use the usual durability.")
+                .visibleWhen("material", DAMAGEABLE_MATERIALS)
         );
         WebViewField stats = WebViewField.checkboxGroup("stats", "Item attributes", numericMap(values.get("stats")),
             List.of(new WebViewOption("attack-damage", "Attack damage"),
@@ -440,65 +562,217 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
                 new WebViewOption("armor", "Armour"),
                 new WebViewOption("toughness", "Armour toughness")),
             "Total value", "0", null, "0.1", true)
-            .withHelp("Tick an attribute to set its total on the item. For example, attack damage 8 means eight total damage; armour 5 means five armour points.");
+            .withHelp("Tick an attribute to set its total on the item. For example, attack damage 8 means eight total damage; armour 5 means five armour points.")
+            .visibleWhen("material", EQUIPMENT_MATERIALS);
         WebViewField enchantments = WebViewField.checkboxGroup("enchantments", "Enchantments",
             integerMap(values.get("enchantments")), enchantmentOptions(), "Level", "1", "255", "1", true)
-            .withHelp("Search and tick the enchantments to add. Set the level beside each selected enchantment.");
+            .withHelp("Search and tick the enchantments to add. Set the level beside each selected enchantment.")
+            .visibleWhen("material", ENCHANTABLE_MATERIALS);
         List<WebViewField> extra = List.of(
-            WebViewField.textarea("lore", "Lore shown under the item name", String.join("\n", stringList(values.get("lore"))), true)
-                .withHelp("Write one line at a time. Minecraft colour tags such as <gray> are supported."),
-            WebViewField.textarea("potion-effects", "Potion effects", potionEffectLines(values), true)
-                .withHelp("Optional advanced setting. Use one effect as TYPE=seconds=level, for example SPEED=10=1."),
+            WebViewField.textarea("lore", "Item description (optional)", String.join("\n", stringList(values.get("lore"))), true)
+                .withHelp("Players see this underneath the name in their inventory."),
             WebViewField.json("abilities", "Special powers (advanced)", values.get("abilities"), true)
                 .withHelp("Advanced: effects that happen when this item is used, hits a mob, or is worn.")
         );
         WebViewButton save = new WebViewButton("request", "save", "Save item", "primary", "save", "POST",
             Map.of("id", normalized, "revision", String.valueOf(lastModified(located.file()))), Map.of(), null, Map.of());
-        WebViewForm form = new WebViewForm("item-form", List.of(), List.of(
-            new WebViewPanel("Appearance", 1, List.of(new WebViewFields(appearance, 2))),
-            new WebViewPanel("Item attributes", 1, List.of(new WebViewFields(List.of(stats), 1))),
-            new WebViewPanel("Enchantments and lore", 1, List.of(new WebViewFields(List.of(enchantments, extra.getFirst()), 1))),
-            new WebViewPanel("Potion effects and special powers", 1,
-                List.of(new WebViewFields(extra.subList(1, extra.size()), 1)))
-        ), context.writable() ? List.of(save) : List.of(), 1, "fields", false, "");
+        var baseMaterial = Material.matchMaterial(stringValue(values.get("material")));
+        var defaultFood = foodDefaults(baseMaterial);
+        String[] foodMaterials = Arrays.stream(Material.values()).filter(material -> foodDefaults(material) != null)
+            .map(Material::name).toArray(String[]::new);
+        String[] consumables = Arrays.stream(Material.values()).filter(ItemEditorServiceImpl::supportsConsumeScript)
+            .map(Material::name).toArray(String[]::new);
+        String consumeLabel = defaultFood == null || baseMaterial == Material.HONEY_BOTTLE
+            ? "when you drink this item" : "when you eat this item";
+        List<WebViewComponent> panels = new ArrayList<>();
+        panels.add(new WebViewPanel("The basics", 1, List.of(new WebViewFields(
+            List.of(appearance.get(0),
+                WebViewField.readOnlyText("item-id", "STEMCraft Item ID", located.configKey())
+                    .withHelp("The saved ID STEMCraft reads from the item in-game. Hold it and run /itemid to see both IDs."),
+                appearance.get(1), appearance.get(2),
+                WebViewField.number("rule-duration", "Script duration (seconds)", consumableScripts().duration(values.get("abilities")),
+                    "", true, "1", "60", "1").withHelp("How long timed ScriptBlocks can run after eating or drinking. An immediate action can run without a timer.")
+                    .visibleWhen("material", consumables), extra.getFirst()), 2))));
+        var advanced = new WebViewAdvanced("Advanced item options", List.of(new WebViewFields(
+            List.of(appearance.get(3), appearance.get(4), stats, enchantments, extra.get(1)), 2)));
         Map<String, String> backQuery = packFilter == null || packFilter.isBlank() ? Map.of() : Map.of("pack", packFilter);
         WebViewButton delete = new WebViewButton("request", "delete", "Remove item", "danger", "delete", "POST",
             Map.of("id", normalized, "revision", String.valueOf(lastModified(located.file()))),
             Map.of(), null, Map.of("query", backQuery), "Remove '" + normalized + "' from this pack?");
-        List<WebViewComponent> components = List.of(
-            new WebViewSubview(api.items().customItemDefinitions().stream()
-                .filter(definition -> normalizeItemId(definition.id()).equals(normalized))
-                .map(definition -> api.items().getItemName(definition.template())).findFirst().orElse(normalized), packFilter == null || packFilter.isBlank()
-                ? WebViewButton.navigate("back", "Back to items", backQuery)
-                : WebViewButton.moduleNavigate("back-to-pack", "Back to pack", "packs", Map.of("pack", packFilter))),
-            new WebViewPanel("Edit this Minecraft item", located.packId() + " / " + located.file().getName(), 1,
-                List.of(form), context.writable() ? List.of(delete) : List.of(), "")
-        );
-        return new WebView("items", normalized, "Change how this item looks and works in Minecraft.",
-            context.writable(), components);
+        CustomItemDefinition definition = api.items().customItemDefinitions().stream()
+            .filter(item -> normalizeItemId(item.id()).equals(normalized)).findFirst().orElse(null);
+        String title = definition == null ? normalized : api.items().getItemName(definition.template());
+        List<WebViewComponent> components = new ArrayList<>();
+        components.add(new WebViewSubview(title, WebViewButton.navigate("back", "Back to items", backQuery)));
+        boolean sharedPotion = values.get("potion") instanceof String;
+        List<Map<String, Object>> effects = new ArrayList<>();
+        if (definition != null && definition.template().getItemMeta() instanceof PotionMeta potion) {
+            for (PotionEffect effect : potion.getCustomEffects()) {
+                effects.add(Map.of("type", effect.getType().getKey().toString(),
+                    "seconds", Math.max(1, effect.getDuration() / 20), "level", effect.getAmplifier() + 1));
+            }
+        }
+        WebViewField effectList = new WebViewField("effect-list", "effect-list", "Effects",
+            EDITOR_GSON.toJson(effects), "", false, null, potionEffectOptions(),
+            Map.of("$popular", String.join("|", WORKSHOP_EFFECTS.keySet())), true)
+            .withHelp(sharedPotion
+                ? "This item uses a shared potion recipe. Changing its effects makes a copy just for this item."
+                : "Mix different effects on one item. Each effect has its own duration and strength.")
+            .visibleWhen("material", POTION_MATERIALS.toArray(String[]::new));
+        panels.add(new WebViewPanel("Potion effects", "What happens when someone uses this item?", 1,
+            List.of(new WebViewFields(List.of(effectList), 1)), List.of(), ""));
+        Map<String,Object> food = map(values.get("food"));
+        panels.add(new WebViewPanel("Food", "Set what this item gives the player when they eat it.", 1,
+            List.of(new WebViewFields(List.of(
+                WebViewField.number("food-nutrition", "Hunger points restored", stringValue(food.get("nutrition")),
+                    defaultFood == null ? "" : "Minecraft default: " + defaultFood.nutrition(), false, "0", "20", "1")
+                    .withHelp("Two hunger points fill one drumstick. Leave blank to use the base item’s value.")
+                    .visibleWhen("material", foodMaterials),
+                WebViewField.number("food-saturation", "Saturation", stringValue(food.get("saturation")),
+                    defaultFood == null ? "" : "Minecraft default: " + defaultFood.saturation(), false, "0", "20", "any")
+                    .withHelp("Higher saturation keeps the player from getting hungry for longer. Leave blank to use the base item’s value.")
+                    .visibleWhen("material", foodMaterials),
+                WebViewField.number("food-hearts", "Hearts healed", food.get("heal") instanceof Number health ? String.valueOf(health.doubleValue() / 2) : "",
+                    "0", false, "0", "20", "0.5")
+                    .withHelp("Instant healing in addition to filling hunger. Leave blank for no extra healing.")
+                    .visibleWhen("material", foodMaterials)), 2))));
+        panels.add(new WebViewPanel("ScriptBlocks", "Snap blocks together to decide what happens when a player uses this item.", 1,
+            List.of(new WebViewFields(List.of(consumableScripts().editor(values.get("abilities"),consumeLabel)
+                .visibleWhen("material", consumables),
+                AttachedScripts.editor("sword-script", AttachedScripts.gearBlocks(values.get("abilities"), AttachedScripts.Profile.SWORD),
+                    AttachedScripts.Profile.SWORD).visibleWhen("material", AttachedScripts.materials(AttachedScripts.Profile.SWORD)),
+                AttachedScripts.editor("armour-script", AttachedScripts.gearBlocks(values.get("abilities"), AttachedScripts.Profile.ARMOUR),
+                    AttachedScripts.Profile.ARMOUR).visibleWhen("material", AttachedScripts.materials(AttachedScripts.Profile.ARMOUR))), 1))));
+        String status = context.writable()
+            ? editLeases.status(normalized, context.token(), request.firstHeader(ITEM_LEASE_HEADER)) : "read-only";
+        boolean editing = "owned".equals(status);
+        WebViewForm form = new WebViewForm("item-form", List.of(), panels,
+            editing ? List.of(save) : List.of(), 1, "fields", false, "",
+            List.of(advanced), editing ? List.of(delete) : List.of(), true);
+        components.add(form);
+        WebView view = new WebView("items", title, "Change how this item looks and works in Minecraft.",
+            editing, components, Map.of("itemLease", Map.of("id", normalized, "status", status)));
+        return context.writable() && plugin.contentPacks() != null
+            ? view.withTopbarActions(List.of(createWebItemAction(context, null, "", normalized, title))) : view;
     }
 
-    private @NotNull WebViewButton createWebItemAction(String presetPack) {
-        List<WebViewOption> packs = plugin.contentPacks().packs().stream()
-            .map(pack -> new WebViewOption(pack.id(), pack.id() + (pack.enabled() ? "" : " (disabled)"))).toList();
+    @SuppressWarnings("UnstableApiUsage")
+    private static io.papermc.paper.datacomponent.item.FoodProperties foodDefaults(Material item) {
+        return item != null && item.isItem() && item.isEdible()
+            ? item.getDefaultData(io.papermc.paper.datacomponent.DataComponentTypes.FOOD) : null;
+    }
+
+    private static boolean supportsConsumeScript(Material item) {
+        return item == Material.POTION || item == Material.MILK_BUCKET || foodDefaults(item) != null;
+    }
+
+    private ConsumableScripts consumableScripts() {
+        return api.rules().consumables().orElseThrow(() -> new IllegalStateException("The consumable ScriptBlocks profile is not available."));
+    }
+
+    private record ItemStarter(String name, String material, String effect, String rule) {}
+    private static final Map<String, ItemStarter> STARTERS = Map.of(
+        "speed", new ItemStarter("Speed Potion", "POTION", "speed=15=1", null),
+        "slow-arrow", new ItemStarter("Slowness Arrow", "TIPPED_ARROW", "slowness=8=1", null),
+        "healing-aura", new ItemStarter("Healing Aura Potion", "POTION", null, ConsumableScripts.HEALING_AURA),
+        "miners-luck", new ItemStarter("Miner’s Luck Potion", "POTION", null, ConsumableScripts.MINERS_LUCK));
+    private static final Set<String> POTION_MATERIALS = Set.of("POTION", "SPLASH_POTION", "LINGERING_POTION", "TIPPED_ARROW");
+    private static final String[] COLOUR_MATERIALS = Arrays.stream(Material.values()).map(Material::name)
+        .filter(name -> POTION_MATERIALS.contains(name) || name.startsWith("LEATHER_") &&
+            !name.equals("LEATHER") && !name.equals("LEATHER_HORSE_ARMOR")).toArray(String[]::new);
+    private static final String[] DAMAGEABLE_MATERIALS = Arrays.stream(Material.values())
+        .filter(material -> material.getMaxDurability() > 0).map(Material::name).toArray(String[]::new);
+    private static final String[] EQUIPMENT_MATERIALS = Arrays.stream(Material.values()).map(Material::name)
+        .filter(name -> name.matches(".*_(SWORD|AXE|PICKAXE|HOE|SHOVEL|HELMET|CHESTPLATE|LEGGINGS|BOOTS)$")
+            || Set.of("MACE", "TRIDENT", "BOW", "CROSSBOW", "SHIELD").contains(name)).toArray(String[]::new);
+    private static final String[] ENCHANTABLE_MATERIALS = java.util.stream.Stream.concat(
+        Arrays.stream(DAMAGEABLE_MATERIALS), java.util.stream.Stream.of("BOOK", "ENCHANTED_BOOK")).toArray(String[]::new);
+
+    private @NotNull WebViewButton createWebItemAction(EditorWebContext context, String presetPack) {
+        return createWebItemAction(context, presetPack, "");
+    }
+
+    private @NotNull WebViewButton createWebItemAction(EditorWebContext context, String presetPack, String starterId) {
+        return createWebItemAction(context, presetPack, starterId, null, "");
+    }
+
+    private @NotNull WebViewButton createWebItemAction(EditorWebContext context, String presetPack, String starterId,
+                                                       @Nullable String sourceId, String sourceTitle) {
+        ItemStarter starter = STARTERS.get(starterId);
+        boolean chooseProject = presetPack == null || presetPack.isBlank();
         List<WebViewField> fields = new ArrayList<>();
-        if (presetPack == null || presetPack.isBlank()) {
-            fields.add(WebViewField.select("pack", "Content pack", packs)
-                .withHelp("Choose the pack that should contain this item."));
+        fields.add(WebViewField.text("name", "Give your item a name", "For example: Super Speed Potion", true, null)
+            .withValue(sourceId != null ? sourceTitle + " Copy" : starter == null ? "" : starter.name()).inStep(0));
+        if (starter == null && sourceId == null) fields.add(materialPicker().inStep(0));
+        Map<String, Object> payload = new LinkedHashMap<>();
+        if (!chooseProject) payload.put("pack", presetPack);
+        if (starter != null) payload.put("starter", starterId);
+        if (sourceId != null) payload.put("copy-from", sourceId);
+
+        if (chooseProject) {
+            List<WebViewOption> projects = new ArrayList<>();
+            projects.add(new WebViewOption("", "Choose a pack"));
+            plugin.contentPacks().packs().stream().filter(pack -> pack.enabled() && pack.valid())
+                .map(pack -> new WebViewOption(pack.id(), pack.id())).forEach(projects::add);
+            boolean mayCreate = context.canWriteModule("packs");
+            if (mayCreate) fields.add(new WebViewField("choice-cards", "project", "Where should your item go?", "new",
+                "", true, null, List.of(new WebViewOption("new", "Create a new pack"),
+                    new WebViewOption("existing", "Use an existing pack")),
+                Map.of("$hint-new", "Make a pack for this item. We’ll name it and enable it for you.",
+                    "$hint-existing", "Add this item to a pack you already use.",
+                    "$icon-new", "package", "$icon-existing", "boxes"), true).inStep(1));
+            if (mayCreate) fields.add(new WebViewField("text", "pack-name", "Name your pack", "",
+                "For example: Jungle Lab", true, null, List.of(), Map.of("maxlength", "60"), true)
+                .withHelp("A pack keeps your creations together. Spaces become hyphens in its ID.")
+                .inStep(1).visibleWhen("project", "new"));
+            WebViewField pack = new WebViewField("select", "pack", "Existing pack", "", "",
+                true, null, projects, Map.of(), true).inStep(1);
+            fields.add(mayCreate ? pack.visibleWhen("project", "existing") : pack);
         }
-        fields.add(WebViewField.text("id", "Item ID", "For example: forest-shard", true, "[a-z0-9][a-z0-9_-]*")
-            .withHelp("A short name used in recipes, loot and quests."));
-        fields.add(WebViewField.suggestion("material", "Minecraft material", "Search materials", itemMaterialOptions(), true)
-            .withHelp("Choose the vanilla item this custom item should look like."));
-        fields.add(WebViewField.text("name", "Name shown in Minecraft", "For example: Forest Shard", false, null));
-        Map<String, Object> payload = presetPack == null || presetPack.isBlank() ? Map.of() : Map.of("pack", presetPack);
-        WebViewDialog dialog = new WebViewDialog("New custom item", "Create item", fields);
-        return WebViewButton.dialog("create", "New item", "primary", "create", payload, dialog);
+
+        WebViewDialog dialog = new WebViewDialog(sourceId != null ? "Make a copy" :
+            starter == null ? "New custom item" : "Make a " + starter.name(),
+            sourceId != null ? "Create copy" : "Create item", fields, 2,
+            chooseProject ? List.of("Name your item", "Choose a pack") : List.of());
+        return WebViewButton.dialog(sourceId != null ? "copy" : starter == null ? "create" : "create-" + starterId,
+            sourceId != null ? "Make a copy" : "New item", sourceId != null ? "neutral" : "primary", "create", payload, dialog);
+    }
+
+    private static boolean potionMaterial(Object material) {
+        return material != null && POTION_MATERIALS.contains(String.valueOf(material).toUpperCase(Locale.ROOT));
+    }
+
+    private static final Map<String, String> WORKSHOP_EFFECTS = Map.of(
+        "minecraft:speed", "Move faster", "minecraft:jump_boost", "Jump higher",
+        "minecraft:slowness", "Move slower", "minecraft:fire_resistance", "Resist fire",
+        "minecraft:night_vision", "See in the dark", "minecraft:slow_falling", "Fall slowly");
+
+    private static List<WebViewOption> potionEffectOptions() {
+        return Registry.MOB_EFFECT.stream().map(PotionEffectType::getKey)
+            .map(key -> new WebViewOption(key.toString(), WORKSHOP_EFFECTS.getOrDefault(key.toString(),
+                friendlyMaterial(key.getKey())))).sorted(java.util.Comparator.comparing(WebViewOption::label)).toList();
+    }
+
+    private static int workshopAmount(Object value, int min, int max, String label) {
+        if (!(value instanceof Number n) || n.doubleValue() != n.intValue() || n.intValue() < min || n.intValue() > max)
+            throw new IllegalArgumentException(label + " must be a whole number from " + min + " to " + max + ".");
+        return n.intValue();
+    }
+
+    private @NotNull WebViewField materialPicker() {
+        return new WebViewField("material-picker", "material", "Base Minecraft item", "", "", true, null, itemMaterialOptions())
+            .withHelp("The Minecraft item this is built on. It has its own ID, separate from the STEMCraft Item ID.");
     }
 
     private @NotNull List<WebViewOption> itemMaterialOptions() {
         return Arrays.stream(Material.values()).filter(material -> material.isItem() && !material.isAir())
-            .map(Material::name).sorted().map(value -> new WebViewOption(value, value)).toList();
+            .map(Material::name).sorted().map(value -> new WebViewOption(value, friendlyMaterial(value))).toList();
+    }
+
+    private static String friendlyMaterial(String name) {
+        return Arrays.stream(name.toLowerCase(Locale.ROOT).split("_"))
+            .map(word -> word.isEmpty() ? word : Character.toUpperCase(word.charAt(0)) + word.substring(1))
+            .collect(java.util.stream.Collectors.joining(" "));
     }
 
     private @NotNull List<WebViewOption> enchantmentOptions() {
@@ -553,14 +827,29 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
             .collect(java.util.stream.Collectors.joining(","));
     }
 
-    private static String potionEffectLines(Map<String, Object> values) {
-        Object raw = values.get("potion");
-        if (!(raw instanceof Map<?, ?> potion) || !(potion.get("effects") instanceof List<?> effects)) return "";
-        return effects.stream().filter(Map.class::isInstance).map(Map.class::cast).map(effect -> {
-            Object duration = effect.get("duration-seconds");
-            Object level = effect.get("level");
-            return effect.get("type") + "=" + (duration == null ? 1 : duration) + "=" + (level == null ? 1 : level);
-        }).collect(java.util.stream.Collectors.joining(","));
+    private void saveEffectList(Map<String, Object> values, Object raw) {
+        if (!potionMaterial(values.get("material")))
+            throw new IllegalArgumentException("Choose a potion or tipped arrow to add potion effects.");
+        if (!(raw instanceof List<?> rows))
+            throw new IllegalArgumentException("Add potion effects using the Effects list.");
+        Set<NamespacedKey> selected = new java.util.HashSet<>();
+        List<Map<String, Object>> effects = new ArrayList<>();
+        for (Object row : rows) {
+            if (!(row instanceof Map<?, ?> effect) || !(effect.get("type") instanceof String id))
+                throw new IllegalArgumentException("Choose a Minecraft effect for each row.");
+            NamespacedKey key = NamespacedKey.fromString(id);
+            if (key == null || Registry.MOB_EFFECT.get(key) == null)
+                throw new IllegalArgumentException("Choose a Minecraft effect from the list.");
+            if (!selected.add(key))
+                throw new IllegalArgumentException("Use each effect once. Adjust its duration and strength in that row.");
+            int seconds = workshopAmount(effect.get("seconds"), 1, Integer.MAX_VALUE / 20, "Seconds");
+            int level = workshopAmount(effect.get("level"), 1, 256, "Strength");
+            effects.add(Map.of("type", key.getNamespace().equals("minecraft") ? key.getKey() : key.toString(),
+                "duration-seconds", seconds, "level", level));
+        }
+        Map<String, Object> potion = map(values.get("potion"));
+        potion.put("effects", effects);
+        values.put("potion", potion);
     }
 
     private WebItemSaveResult saveWebItem(String itemId, String expectedRevision, Map<String, Object> fields) {
@@ -568,10 +857,47 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
         Located located = locate(id);
         if (located == null) return new WebItemSaveResult(false, "Item not found.", null);
         String currentRevision = String.valueOf(lastModified(located.file()));
-        if (expectedRevision != null && !expectedRevision.isBlank() && !expectedRevision.equals(currentRevision))
+        if (expectedRevision == null || expectedRevision.isBlank() || !expectedRevision.equals(currentRevision))
             return new WebItemSaveResult(false, "This item changed elsewhere. Reload it before saving.", currentRevision);
         Map<String, Object> values = deepCopy(located.values());
-        for (Map.Entry<String, Object> field : fields.entrySet()) applyWebField(values, field.getKey(), field.getValue(), located.packId());
+        if (fields.containsKey("material")) applyWebField(values, "material", fields.get("material"), located.packId());
+        for (Map.Entry<String, Object> field : fields.entrySet()) {
+            if (!Set.of("material", "quick-effect", "quick-seconds", "quick-level", "effect-list", "rule-script", "rule-duration", "workshop-rules", "workshop-duration", "sword-script", "armour-script").contains(field.getKey()))
+                applyWebField(values, field.getKey(), field.getValue(), located.packId());
+        }
+        for (String scriptField : List.of("sword-script", "armour-script")) {
+            if (!fields.containsKey(scriptField)) continue;
+            AttachedScripts.Profile profile = "sword-script".equals(scriptField) ? AttachedScripts.Profile.SWORD : AttachedScripts.Profile.ARMOUR;
+            if (AttachedScripts.gearProfile(Material.matchMaterial(stringValue(values.get("material")))) != profile)
+                throw new IllegalArgumentException("Choose a compatible sword or armour material before saving that script.");
+            AttachedScripts.saveGear(values, values.get("abilities"), profile, fields.get(scriptField));
+        }
+        if (fields.containsKey("rule-script") || fields.containsKey("rule-duration")
+            || fields.containsKey("workshop-rules") || fields.containsKey("workshop-duration")) {
+            if (!supportsConsumeScript(Material.matchMaterial(stringValue(values.get("material")))))
+                throw new IllegalArgumentException("Choose something a player can eat or drink to add ScriptBlocks.");
+            consumableScripts().save(values, fields.getOrDefault("rule-script", fields.get("workshop-rules")),
+                fields.getOrDefault("rule-duration", fields.get("workshop-duration")));
+        }
+        if (fields.containsKey("effect-list")) {
+            if (values.get("potion") instanceof String && !fields.containsKey("color")
+                && !values.containsKey("color") && !values.containsKey("colour")) {
+                api.items().customItemDefinitions().stream()
+                    .filter(item -> normalizeItemId(item.id()).equals(id))
+                    .map(item -> item.template().getItemMeta()).filter(PotionMeta.class::isInstance)
+                    .map(PotionMeta.class::cast).filter(PotionMeta::hasColor).findFirst()
+                    .ifPresent(potion -> values.put("color", "%06X".formatted(potion.getColor().asRGB())));
+            }
+            saveEffectList(values, fields.get("effect-list"));
+        } else if (fields.get("quick-effect") instanceof String effect && !effect.isBlank()) {
+            if (!potionMaterial(values.get("material")))
+                throw new IllegalArgumentException("Choose a potion or tipped arrow to add a potion effect.");
+            if (!Set.of("speed", "jump_boost", "slowness", "fire_resistance", "night_vision", "slow_falling").contains(effect))
+                throw new IllegalArgumentException("Choose an effect from the list.");
+            int seconds = workshopAmount(fields.get("quick-seconds"), 1, 120, "Seconds");
+            int level = workshopAmount(fields.get("quick-level"), 1, 3, "Strength");
+            setPotionEffects(values, effect + "=" + seconds + "=" + level);
+        }
         File parent = located.file().getParentFile();
         if (parent != null && !parent.exists() && !parent.mkdirs())
             return new WebItemSaveResult(false, "Could not create the item file directory.", currentRevision);
@@ -650,6 +976,39 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
     private void applyWebField(Map<String, Object> values, String field, Object rawValue, String packId) {
         String key = field == null ? "" : field.trim().toLowerCase(Locale.ROOT).replace('_', '-');
         String value = rawValue == null ? "" : String.valueOf(rawValue);
+        if (Set.of("food-nutrition","food-saturation","food-hearts").contains(key)) {
+            if (foodDefaults(Material.matchMaterial(stringValue(values.get("material")))) == null)
+                throw new IllegalArgumentException("Choose a food item to change its hunger or healing.");
+            String property = switch (key) {
+                case "food-nutrition" -> "nutrition"; case "food-saturation" -> "saturation"; default -> "heal";
+            };
+            Map<String,Object> food = map(values.get("food"));
+            if (value.isBlank()) food.remove(property);
+            else {
+                String label = switch (property) {
+                    case "nutrition" -> "Hunger points"; case "saturation" -> "Saturation"; default -> "Hearts healed";
+                };
+                double amount;
+                try { amount = Double.parseDouble(value); }
+                catch (NumberFormatException error) { throw new IllegalArgumentException(label + " must be a number."); }
+                if (!Double.isFinite(amount) || amount < 0 || amount > 20)
+                    throw new IllegalArgumentException(label + " must be between 0 and 20.");
+                switch (property) {
+                    case "nutrition" -> {
+                        if (amount % 1D > 0D) throw new IllegalArgumentException("Hunger points must be a whole number.");
+                        food.put(property,(int)amount);
+                    }
+                    case "heal" -> {
+                        double halfHearts = amount * 2;
+                        if (halfHearts % 1D > 0D) throw new IllegalArgumentException("Use whole or half hearts.");
+                        food.put(property,halfHearts);
+                    }
+                    default -> food.put(property,amount);
+                }
+            }
+            if (food.isEmpty()) values.remove("food"); else values.put("food",food);
+            return;
+        }
         if ("abilities".equals(key) && rawValue instanceof Map<?, ?> map) {
             values.put("abilities", stringMap(map));
             return;
@@ -696,7 +1055,9 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
         }
         if (value.isBlank() && Set.of("color", "texture", "durability", "enchantments", "potion-effects").contains(key)) {
             if ("durability".equals(key)) values.remove("max-damage");
-            else if ("potion-effects".equals(key)) values.remove("potion");
+            else if ("potion-effects".equals(key)) {
+                if (!(values.get("potion") instanceof String)) values.remove("potion");
+            }
             else values.remove(key);
             return;
         }
@@ -1047,32 +1408,28 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
     }
 
     private Located locate(String itemId) {
+        return itemLocations().get(itemId);
+    }
+
+    private Map<String, Located> itemLocations() {
+        Map<String, Located> result = new LinkedHashMap<>();
         ConfigFile root = api.config().load("config.yml");
-        if (root != null) {
-            Map<String, Object> items = ContentPackServiceImpl.configurationMap(root, "custom-items");
-            for (Map.Entry<String, Object> entry : items.entrySet()) {
-                if (!normalizeItemId(entry.getKey()).equals(itemId)) continue;
-                if (entry.getValue() instanceof Map<?, ?> map) {
-                    return new Located("__root__", entry.getKey(), new File(plugin.getDataFolder(), "config.yml"),
-                        stringMap(map));
-                }
+        if (root != null)
+            addItemLocations(result, "__root__", new File(plugin.getDataFolder(), "config.yml"), root);
+        if (plugin.contentPacks() != null) {
+            for (String packId : plugin.contentPacks().enabledPackIds()) {
+                for (ContentPackDocument document : plugin.contentPacks().documents(packId))
+                    addItemLocations(result, packId, document.file(), document.config());
             }
         }
-        if (plugin.contentPacks() == null) return null;
-        for (String packId : plugin.contentPacks().packs().stream()
-            .filter(info -> info.enabled())
-            .map(info -> info.id()).toList()) {
-            for (ContentPackDocument document : plugin.contentPacks().documents(packId)) {
-                Map<String, Object> items = ContentPackServiceImpl.configurationMap(document.config(), "custom-items");
-                for (Map.Entry<String, Object> entry : items.entrySet()) {
-                    if (!normalizeItemId(entry.getKey()).equals(itemId)) continue;
-                    if (entry.getValue() instanceof Map<?, ?> map) {
-                        return new Located(packId, entry.getKey(), document.file(), stringMap(map));
-                    }
-                }
-            }
+        return result;
+    }
+
+    private static void addItemLocations(Map<String, Located> result, String packId, File file, ConfigFile config) {
+        for (Map.Entry<String, Object> entry : ContentPackServiceImpl.configurationMap(config, "custom-items").entrySet()) {
+            if (entry.getValue() instanceof Map<?, ?> map)
+                result.putIfAbsent(normalizeItemId(entry.getKey()), new Located(packId, entry.getKey(), file, stringMap(map)));
         }
-        return null;
     }
 
     private void showIndicator(Player player, Draft draft) {
@@ -1225,7 +1582,8 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
         if (!(effects instanceof List<?> list)) return;
         for (Object value : list) {
             if (!(value instanceof Map<?, ?> map)) continue;
-            PotionEffectType type = Registry.MOB_EFFECT.get(NamespacedKey.minecraft(text(map.get("type")).toLowerCase(Locale.ROOT)));
+            NamespacedKey key = NamespacedKey.fromString(text(map.get("type")).toLowerCase(Locale.ROOT));
+            PotionEffectType type = key == null ? null : Registry.MOB_EFFECT.get(key);
             if (type == null) continue;
             int seconds = Math.max(1, integer(map.get("duration-seconds"), 1));
             int level = Math.max(1, integer(map.get("level"), 1));

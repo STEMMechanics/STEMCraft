@@ -26,6 +26,15 @@ public interface ItemAbilityService {
         @Override public void unregisterPreview(@NotNull String token) { }
     };
 
+    /** @deprecated Query the potion profile of the Rules service instead. */
+    @Deprecated
+    default int blockDropMultiplier(@NotNull Player player, @NotNull org.bukkit.Material block) { return 1; }
+
+    /** @deprecated Query the potion profile of the Rules service instead. */
+    @Deprecated
+    default int blockDropMultiplier(@NotNull Player player, @NotNull org.bukkit.Material block,
+                                    @NotNull org.bukkit.Material tool) { return blockDropMultiplier(player, block); }
+
     boolean reloadContentPack(@NotNull String packId);
 
     void unloadContentPack(@NotNull String packId);

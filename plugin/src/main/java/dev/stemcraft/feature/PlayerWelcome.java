@@ -94,6 +94,8 @@ public class PlayerWelcome extends BaseFeature {
         super(api);
     }
 
+    @Override public boolean supportsLiveSettings() { return true; }
+
     @Override
     public void onEnable() {
         reloadSettings();

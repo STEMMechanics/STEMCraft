@@ -1,9 +1,12 @@
 package dev.stemcraft.minigame.skyblock;
 
+import dev.stemcraft.minigame.MinigameEditorDefinition.Setting;
+import dev.stemcraft.minigame.MinigameEditorDefinition;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.config.ConfigFile;
 import dev.stemcraft.api.minigame.MiniGame;
 import dev.stemcraft.api.minigame.MiniGameArena;
+import dev.stemcraft.minigame.MiniGameConfigSupport;
 import dev.stemcraft.minigame.BaseMiniGame;
 import dev.stemcraft.minigame.MiniGameHudConfigSupport;
 import lombok.Getter;
@@ -69,7 +72,7 @@ public class SkyBlockMiniGame extends BaseMiniGame {
             .registerArenaPlaceholder("world", (arena, team, player) -> arena == null ? "-" : arena.world().getName())
             .registerPlayerPlaceholder("state", (arena, team, player) -> player == null ? "offline" : playerState(player));
 
-        configFile = api.config().load("skyblock.yml");
+        configFile = MiniGameConfigSupport.loadFile(api, "skyblock", true);
         if (configFile == null) {
             api.messages().warn("SkyBlock config could not be loaded.");
             return;
@@ -432,5 +435,11 @@ public class SkyBlockMiniGame extends BaseMiniGame {
         } catch (ReflectiveOperationException exception) {
             throw new IllegalStateException("Missing expected gamerule " + name, exception);
         }
+    }
+
+    @Override public MinigameEditorDefinition editorDefinition() {
+        return new MinigameEditorDefinition("skyblock", "SkyBlock", configFile, java.util.List.of(), java.util.List.of(
+            Setting.integer("settings.standby-worlds", "Standby islands", "Island generation", 0, 16, 8).help("Changes how many spare islands the server prepares."),
+            Setting.integer("settings.preferred-idle-online-players", "Idle player threshold", "Island generation", 0, 200, 0)));
     }
 }

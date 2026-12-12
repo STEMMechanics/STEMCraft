@@ -63,6 +63,7 @@ import dev.stemcraft.api.service.condition.ConditionService;
 import dev.stemcraft.api.service.distance.DistanceDifficultyService;
 import dev.stemcraft.api.service.loot.LootService;
 import dev.stemcraft.api.service.ability.ItemAbilityService;
+import dev.stemcraft.api.service.rules.RulesService;
 import dev.stemcraft.api.service.itemeditor.ItemEditorService;
 import dev.stemcraft.api.service.editor.EditorWebService;
 import dev.stemcraft.api.service.minigame.MiniGameService;
@@ -342,6 +343,12 @@ public class STEMCraftAPIImpl extends HasMessagesImpl implements STEMCraftAPI {
     public LootService loot() {
         LootService service = plugin.loot();
         return service == null ? LootService.UNAVAILABLE : service;
+    }
+
+    @Override
+    public RulesService rules() {
+        RulesService service = plugin.rules();
+        return service == null ? RulesService.UNAVAILABLE : service;
     }
 
     @Override

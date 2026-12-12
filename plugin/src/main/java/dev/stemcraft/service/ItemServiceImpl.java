@@ -260,7 +260,7 @@ public class ItemServiceImpl extends BaseService implements ItemService {
                     definitionVersion(section));
                 ConfigSection food = section.getSection("food", false);
                 if (food != null) {
-                    applyFoodComponent(meta, food);
+                    applyFoodComponent(meta, material, food);
                     foodBehaviors.put(normaliseCustomItemId(id), parseFoodBehavior(food));
                 }
                 template.setItemMeta(meta);
@@ -414,7 +414,8 @@ public class ItemServiceImpl extends BaseService implements ItemService {
             for (Object raw : inlinePotion.getList("effects")) {
                 if (!(raw instanceof Map<?, ?> values)) continue;
                 String typeName = values.get("type") == null ? "" : values.get("type").toString().trim();
-                PotionEffectType type = Registry.MOB_EFFECT.get(NamespacedKey.minecraft(typeName.toLowerCase(Locale.ROOT)));
+                NamespacedKey key = NamespacedKey.fromString(typeName.toLowerCase(Locale.ROOT));
+                PotionEffectType type = key == null ? null : Registry.MOB_EFFECT.get(key);
                 if (type == null) throw new IllegalArgumentException("unknown potion effect '" + typeName + "'");
                 int seconds = Math.max(1, (int) Math.round(number(values.get("duration-seconds"), 1D)));
                 int level = Math.max(1, (int) Math.round(number(values.get("level"), 1D)));
@@ -541,11 +542,12 @@ public class ItemServiceImpl extends BaseService implements ItemService {
 
     // Bukkit marks its food component API experimental; keep its use isolated here.
     @SuppressWarnings("UnstableApiUsage")
-    private static void applyFoodComponent(ItemMeta meta, ConfigSection food) {
+    private static void applyFoodComponent(ItemMeta meta, Material material, ConfigSection food) {
         var component = meta.getFood();
-        component.setNutrition(Math.max(0, food.getInt("nutrition", 0)));
-        component.setSaturation((float) Math.max(0D, food.getDouble("saturation", 0D)));
-        component.setCanAlwaysEat(food.getBoolean("always-edible", false));
+        var defaults = material.getDefaultData(io.papermc.paper.datacomponent.DataComponentTypes.FOOD);
+        component.setNutrition(Math.max(0, food.getInt("nutrition", defaults == null ? 0 : defaults.nutrition())));
+        component.setSaturation((float) Math.max(0D, food.getDouble("saturation", defaults == null ? 0D : defaults.saturation())));
+        component.setCanAlwaysEat(food.getBoolean("always-edible", defaults != null && defaults.canAlwaysEat()));
         meta.setFood(component);
     }
 

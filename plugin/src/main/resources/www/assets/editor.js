@@ -1,5 +1,7 @@
 (() => {
     const base = location.pathname.replace(/\/$/, '');
+    const editorVersion = document.body.dataset.editorVersion || '';
+    const updateMessage = 'The editor was updated. Reload this page before continuing.';
     const q = selector => document.querySelector(selector);
     const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
     const apiUrl = (module, endpoint) => base + '/api/' + module + '/' + (endpoint || 'data');
@@ -7,43 +9,131 @@
 
     let modules = [];
     let activeId = null;
+    let viewLoadSequence = 0;
     let activeData = null;
     let activeQuery = {};
-    let configEvents = null;
+    let savedViewSignature = null;
+    let configRevision = null;
+    let configCheckInFlight = false;
+    let lastWarnedView = null;
+    let pendingViewWrites = 0;
+    let itemLease = null;
+    const itemLeaseHeader = 'X-STEMCraft-Item-Lease';
     let viewActionSequence = 0;
     let viewActions = new Map();
     let viewDraftDirty = false;
+    const ruleEditor = window.STEMCraftRulesEditor({esc, iconSvg, clone, updateMessage, nextId:() => ++viewActionSequence});
 
-    function setSidebar(open) {
+    const sidebar = q('#editorSidebar');
+    const sidebarToggle = q('#sidebarToggle');
+    const sidebarClose = q('#sidebarClose');
+    const sidebarLayout = window.matchMedia('(max-width: 56rem)');
+    const desktopMenuPreference = 'stemcraft-editor-sidebar-desktop';
+    let desktopSidebarOpen = true;
+    let mobileSidebarOpen = false;
+    try { desktopSidebarOpen = localStorage.getItem(desktopMenuPreference) !== 'closed'; }
+    catch { /* Navigation still works when storage is unavailable. */ }
+
+    function applySidebar() {
+        const mobile = sidebarLayout.matches;
+        const open = mobile ? mobileSidebarOpen : desktopSidebarOpen;
         document.body.classList.toggle('sidebar-open', open);
         document.body.classList.toggle('sidebar-closed', !open);
-        q('#sidebarToggle').setAttribute('aria-expanded', String(open));
-        q('#sidebarToggle').setAttribute('aria-label', open ? 'Close navigation' : 'Open navigation');
-        localStorage.setItem('stemcraft-editor-sidebar', open ? 'open' : 'closed');
+        sidebar.inert = !open;
+        if (mobile && open) {
+            sidebar.setAttribute('role', 'dialog');
+            sidebar.setAttribute('aria-modal', 'true');
+            sidebar.setAttribute('aria-label', 'Editor menu');
+        } else {
+            sidebar.removeAttribute('role');
+            sidebar.removeAttribute('aria-modal');
+            sidebar.removeAttribute('aria-label');
+        }
+        q('main').inert = mobile && open;
+        sidebarToggle.setAttribute('aria-expanded', String(open));
+        sidebarToggle.setAttribute('aria-label', open ? 'Hide editor menu' : 'Show editor menu');
     }
 
-    const storedSidebar = localStorage.getItem('stemcraft-editor-sidebar');
-    const defaultSidebarOpen = !window.matchMedia('(max-width: 56rem)').matches;
-    setSidebar(storedSidebar ? storedSidebar === 'open' : defaultSidebarOpen);
-    q('#sidebarToggle').onclick = () => setSidebar(document.body.classList.contains('sidebar-closed'));
-    q('#sidebarClose').onclick = () => setSidebar(false);
-    q('#sidebarBackdrop').onclick = () => setSidebar(false);
+    function setSidebar(open, moveFocus = false) {
+        const mobile = sidebarLayout.matches;
+        if (mobile) mobileSidebarOpen = open;
+        else {
+            desktopSidebarOpen = open;
+            try { localStorage.setItem(desktopMenuPreference, open ? 'open' : 'closed'); }
+            catch { /* A private browser tab may block preference storage. */ }
+        }
+        applySidebar();
+        if (moveFocus && !open) sidebarToggle.focus();
+        if (moveFocus && open) {
+            if (mobile) sidebarClose.focus();
+            else (sidebar.querySelector('[data-module].active') || sidebar.querySelector('[data-module]'))?.focus();
+        }
+    }
+
+    function closeMobileSidebar() {
+        if (sidebarLayout.matches && mobileSidebarOpen) setSidebar(false, true);
+    }
+
+    sidebarLayout.addEventListener('change', () => {
+        const focusWasInMenu = sidebar.contains(document.activeElement);
+        mobileSidebarOpen = false;
+        applySidebar();
+        if (focusWasInMenu && sidebar.inert) sidebarToggle.focus();
+    });
+    applySidebar();
+    sidebarToggle.onclick = () => setSidebar(sidebarToggle.getAttribute('aria-expanded') !== 'true', true);
+    sidebarClose.onclick = () => setSidebar(false, true);
+    q('#sidebarBackdrop').onclick = closeMobileSidebar;
+    sidebar.addEventListener('keydown', event => {
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            setSidebar(false, true);
+        } else if (event.key === 'Tab' && sidebarLayout.matches && mobileSidebarOpen) {
+            const items = [...sidebar.querySelectorAll('a[href], button:not([disabled])')];
+            const target = event.shiftKey && document.activeElement === items[0] ? items.at(-1) :
+                !event.shiftKey && document.activeElement === items.at(-1) ? items[0] : null;
+            if (target) { event.preventDefault(); target.focus(); }
+        }
+    });
 
     async function request(url, options = {}) {
-        const response = await fetch(url, options);
+        let response;
+        const headers = new Headers(options.headers || {});
+        headers.set('X-STEMCraft-Editor-Version', editorVersion);
+        try { response = await fetch(url, {...options, headers}); }
+        catch (error) { throw new Error('Could not connect to the server. Try again when it is back online.'); }
+        const liveVersion = response.headers.get('X-STEMCraft-Editor-Version');
+        if (liveVersion && liveVersion !== editorVersion) {
+            showEditorUpdate();
+            throw new Error(updateMessage);
+        }
         const type = response.headers.get('content-type') || '';
         const value = type.includes('json') ? await response.json() : await response.text();
         if (!response.ok) {
             const message = typeof value === 'object' ? (value.message || value.error || JSON.stringify(value)) : value;
-            throw new Error(message || ('Request failed (' + response.status + ')'));
+            throw new Error(response.status === 401 ? 'Your editor session ended. Open the editor again and sign in.' :
+                message || 'The server could not finish that action. Try again.');
         }
         return value;
     }
 
     function notice(message, bad = false) {
         const element = q('#notice');
-        element.textContent = message;
+        element.setAttribute('role', bad ? 'alert' : 'status');
         element.className = 'notice ' + (message ? 'show ' : '') + (bad ? 'bad' : '');
+        element.innerHTML = message ? '<div class="notice-content"><span><strong>' +
+            (bad ? 'Something needs attention' : 'Update') + '</strong><br>' + esc(message) +
+            '</span><button type="button" class="button small" data-dismiss-notice aria-label="Dismiss message">×</button></div>' : '';
+        element.querySelector('[data-dismiss-notice]')?.addEventListener('click', () => notice(''));
+    }
+
+    function showEditorUpdate() {
+        const banner = q('#notice');
+        banner.setAttribute('role', 'alert');
+        banner.className = 'notice show bad';
+        banner.innerHTML = '<div class="notice-content"><span>' + esc(updateMessage) + '</span>' +
+            '<button class="button primary" type="button">Reload editor</button></div>';
+        banner.querySelector('button').onclick = () => location.reload();
     }
 
     function setStatus() { }
@@ -60,7 +150,7 @@
             '<button id="draft-dismiss" class="button small" type="button">Keep draft</button></span></div>';
         q('#draft-reload').onclick = () => {
             notice('Reloading the latest configuration…');
-            if (activeId) openModule(activeId, activeQuery);
+            if (activeId) openModule(activeId, activeQuery, 'none');
         };
         q('#draft-dismiss').onclick = () => notice('');
     }
@@ -73,11 +163,129 @@
         return value ? '?' + value : '';
     }
 
-    async function loadModuleData(id, query = {}) {
-        return request(apiUrl(id, 'view') + querySuffix(query));
+    function itemKey(id) {
+        return String(id || '').replace(/^[^:]*:/, '').trim().toLowerCase().replaceAll('_', '-');
     }
 
+    function leaseHeaders(lease) {
+        return lease ? {[itemLeaseHeader]:lease.token} : {};
+    }
+
+    async function loadModuleData(id, query = {}) {
+        const lease = id === 'items' && itemKey(query.item) === itemLease?.id ? itemLease : null;
+        return request(apiUrl(id, 'view') + querySuffix(query), {headers:leaseHeaders(lease)});
+    }
+
+    function sendItemLease(id, op, lease = null, keepalive = false) {
+        return request(apiUrl('items', 'lease') + querySuffix({item:id, op}), {
+            method:op ? 'POST' : 'GET', cache:'no-store', keepalive, headers:leaseHeaders(lease)
+        });
+    }
+
+    function releaseItemLease(lease, keepalive = false) {
+        if (lease) sendItemLease(lease.id, 'release', lease, keepalive).catch(() => {});
+    }
+
+    function itemLeaseState() { return activeData?.state?.itemLease; }
+
+    async function beginItemEdit(id) {
+        const sequence = viewLoadSequence;
+        const existing = itemLease;
+        const button = q('[data-item-edit]');
+        if (button) button.disabled = true;
+        pendingViewWrites++;
+        try {
+            const result = await sendItemLease(id, 'acquire', existing);
+            const lease = {id, token:result.token, nextRenewal:Date.now() + 20000, lost:false};
+            if (sequence !== viewLoadSequence) { releaseItemLease(lease); return; }
+            itemLease = lease;
+            if (viewDraftDirty && existing?.lost) {
+                itemLeaseState().status = 'owned';
+                renderItemLeaseBanner();
+                notice('Your edit lock is active again. Your draft is still here.');
+            } else await openModule(activeId, activeQuery, 'none');
+        } catch (error) {
+            if (sequence === viewLoadSequence) notice(error.message, true);
+        } finally {
+            pendingViewWrites--;
+            if (button?.isConnected) button.disabled = false;
+        }
+    }
+
+    async function cancelItemEdit() {
+        if (viewDraftDirty && !window.confirm('Discard your unsaved changes to this item?')) return;
+        const lease = itemLease;
+        if (!lease) return;
+        const sequence = viewLoadSequence;
+        pendingViewWrites++;
+        try {
+            await sendItemLease(lease.id, 'release', lease);
+            if (itemLease === lease) itemLease = null;
+            if (sequence === viewLoadSequence) await openModule(activeId, activeQuery, 'none');
+        } catch (error) {
+            if (sequence === viewLoadSequence) notice(error.message, true);
+        } finally { pendingViewWrites--; }
+    }
+
+    function renderItemLeaseBanner() {
+        const banner = q('[data-item-lease-banner]');
+        const state = itemLeaseState();
+        if (!banner || !state) return;
+        const lost = !!itemLease?.lost;
+        const status = state.status;
+        const message = status === 'owned' && !lost ? 'You’re editing this item.' : status === 'held'
+            ? 'Someone else is editing this item. You can view it or make a copy.'
+            : lost ? 'Your edit lock ended. Your draft is still here.'
+            : status === 'read-only' ? 'You can view this item.' : 'Choose Edit item to make changes.';
+        banner.querySelector('[data-item-lease-message]').textContent = message;
+        banner.dataset.itemLeaseStatus = status;
+        const edit = banner.querySelector('[data-item-edit]');
+        const cancel = banner.querySelector('[data-item-edit-cancel]');
+        edit.hidden = status !== 'available';
+        edit.textContent = lost ? 'Edit item again' : 'Edit item';
+        edit.onclick = () => beginItemEdit(state.id);
+        cancel.hidden = !itemLease;
+        cancel.onclick = cancelItemEdit;
+    }
+
+    function renewActiveItemLease() {
+        const lease = itemLease;
+        if (document.hidden || !lease || lease.lost || Date.now() < lease.nextRenewal) return;
+        // The heartbeat continues while a participant is editing in an Advanced dialog.
+        lease.nextRenewal = Date.now() + 20000;
+        sendItemLease(lease.id, 'renew', lease).catch(() => {
+            if (itemLease === lease) lease.nextRenewal = Date.now() + 4000;
+        });
+    }
+
+    async function checkItemLease(sequence) {
+        const state = itemLeaseState();
+        if (!state || state.status === 'read-only') return;
+        const lease = itemLease?.id === state.id ? itemLease : null;
+        const {status} = await sendItemLease(state.id, null, lease);
+        if (sequence !== viewLoadSequence || editorInteractionInProgress() || status === state.status) return;
+        if (lease && status !== 'owned') lease.lost = true;
+        if (state.status === 'owned' && !viewDraftDirty) {
+            itemLease = null;
+            await openModule(activeId, activeQuery, 'none');
+            return;
+        }
+        state.status = status;
+        renderItemLeaseBanner();
+    }
+
+    window.addEventListener('pagehide', () => releaseItemLease(itemLease, true));
+
     const ICON_PATHS = {
+        food: 'M12 7c-6-5-11 2-7 8 2 4 4 6 7 3 3 3 5 1 7-3 4-6-1-13-7-8Zm0 0c0-3 2-4 4-4',
+        settings: 'M10 3h4l.5 2.4 1.4.6 2-1.3 2.4 2.4-1.3 2 .6 1.4 2.4.5v4l-2.4.5-.6 1.4 1.3 2-2.4 2.4-2-1.3-1.4.6-.5 2.4h-4l-.5-2.4-1.4-.6-2 1.3-2.4-2.4 1.3-2-.6-1.4L2 15v-4l2.4-.5.6-1.4-1.3-2 2.4-2.4 2 1.3 1.4-.6L10 3Zm2 6.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z',
+        armour: 'm7 4 3 2h4l3-2 5 4-3 4-2-1v9H7v-9l-2 1-3-4 5-4Z',
+        tool: 'M14 4h7v7l-3-2-8 8 1 1-3 3-5-5 3-3 1 1 8-8-1-2Z',
+        search: 'M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-2 4 6 6',
+        gamepad: 'M7 7h10a4 4 0 0 1 4 4l1 5a2 2 0 0 1-3 2l-3-3H8l-3 3a2 2 0 0 1-3-2l1-5a4 4 0 0 1 4-4Zm0 3v4m-2-2h4m6-1h1m2 2h1',
+        potion: 'M9 3h6 M10 3v6l-5 7a3 3 0 0 0 2 5h10a3 3 0 0 0 2-5l-5-7V3 M7 15h10',
+        arrow: 'M4 20 20 4 M13 4h7v7 M4 14v6h6',
+        mob: 'M4 4h16v16H4z M8 9h2 M14 9h2 M9 15h6',
         grid: 'M3 3h7v7H3z M14 3h7v7h-7z M14 14h7v7h-7z M3 14h7v7H3z',
         package: 'm12 3 9 5-9 5-9-5 9-5Z M3 8v9l9 5 9-5V8 M12 13v9 M7.5 5.5l9 5',
         scroll: 'M8 4h11v16H7a3 3 0 0 1-3-3V6a2 2 0 0 1 2-2h2Zm0 0v13a3 3 0 0 0 3 3 M11 8h5 M11 12h5',
@@ -95,29 +303,97 @@
         return '<svg class="ui-icon module-icon-svg" viewBox="0 0 24 24" focusable="false" aria-hidden="true"><path d="' + path + '"></path></svg>';
     }
 
+    const MENU_GROUPS = [
+        ['Create', ['items', 'mobs', 'loot', 'quests']],
+        ['World & play', ['agriculture', 'minigames']],
+        ['Manage', ['packs', 'settings']]
+    ];
+
+    const menuModules = () => modules.filter(module => !module.hiddenFromNavigation);
+
     function renderNav() {
-        q('#moduleNav').innerHTML = modules.map(module => {
+        const nav = q('#moduleNav');
+        const previous = nav.contains(document.activeElement) ? document.activeElement : null;
+        const previousModule = previous?.closest('.module-nav-group')?.dataset.navGroup;
+        const previousPage = previous?.dataset.navPage;
+        const renderModuleButton = module => {
             const active = module.id === activeId;
             const items = active && Array.isArray(activeData?.sidebarItems) ? activeData.sidebarItems : [];
-            const submenu = items.length ? '<div class="module-subnav">' + items.map(item => {
+            let lastGroup = '';
+            const submenu = items.length ? '<div class="module-subnav" role="group" aria-label="' + esc(module.title) + ' pages">' + items.map(item => {
+                const group = item.group || '';
+                const heading = group && group !== lastGroup ? '<h3 class="module-subnav-heading">' + esc(group) + '</h3>' : '';
+                lastGroup = group;
                 const actionKey = registerViewAction(item.action);
-                return '<button class="module-subnav-link' + (item.active ? ' active' : '') + '" type="button" data-view-action="' +
-                    esc(actionKey) + '"><span class="module-subnav-icon" aria-hidden="true">' + iconSvg(item.icon) +
+                return heading + '<button class="module-subnav-link' + (item.active ? ' active' : '') + '" type="button" data-view-action="' +
+                    esc(actionKey) + '" data-nav-page="' + esc(item.id) + '"' + (item.active ? ' aria-current="page"' : '') +
+                    '><span class="module-subnav-icon" aria-hidden="true">' + iconSvg(item.icon) +
                     '</span><span>' + esc(item.label) + '</span></button>';
             }).join('') + '</div>' : '';
-            return '<div class="module-nav-group"><button class="module-nav-link' + (active ? ' active' : '') + '" data-module="' + esc(module.id) +
-                '" type="button"><span class="module-icon" aria-hidden="true">' + iconSvg(module.icon) +
+            return '<div class="module-nav-group" data-nav-group="' + esc(module.id) +
+                '"><button class="module-nav-link' + (active ? ' active' : '') + '" data-module="' + esc(module.id) +
+                '" type="button"' + (active && !items.some(item => item.active) ? ' aria-current="page"' : '') +
+                '><span class="module-icon" aria-hidden="true">' + iconSvg(module.icon) +
                 '</span><span>' + esc(module.title) + '</span></button>' + submenu + '</div>';
-        }).join('');
-        q('#moduleNav').querySelectorAll('[data-module]').forEach(button => {
-            button.onclick = () => { setSidebar(false); openModule(button.dataset.module); };
+        };
+        const remaining = new Map(menuModules().map(module => [module.id, module]));
+        const sections = MENU_GROUPS.map(([label, ids]) => [label, ids.flatMap(id => {
+            const module = remaining.get(id);
+            remaining.delete(id);
+            return module ? [module] : [];
+        })]);
+        if (remaining.size) sections.push(['More', [...remaining.values()]]);
+        nav.innerHTML = sections.filter(([, entries]) => entries.length).map(([label, entries], index) =>
+            '<section class="module-nav-section" aria-labelledby="editor-menu-group-' + index + '">' +
+            '<h2 id="editor-menu-group-' + index + '" class="module-nav-heading">' + esc(label) + '</h2>' +
+            entries.map(renderModuleButton).join('') + '</section>'
+        ).join('');
+        nav.querySelectorAll('[data-module]').forEach(button => {
+            button.onclick = () => { closeMobileSidebar(); openModule(button.dataset.module); };
         });
+        if (previousModule && !sidebar.inert) {
+            const group = [...nav.querySelectorAll('[data-nav-group]')].find(row => row.dataset.navGroup === previousModule);
+            const page = previousPage && [...(group?.querySelectorAll('[data-nav-page]') || [])].find(row => row.dataset.navPage === previousPage);
+            (page || group?.querySelector('[data-module]'))?.focus({preventScroll:true});
+        }
     }
 
-    async function openModule(id, query = {}) {
+    function readEditorRoute() {
+        const params = new URLSearchParams(location.search);
+        const requestedId = params.get('module');
+        params.delete('module');
+        if (modules.some(module => module.id === requestedId))
+            return {id: requestedId, query: Object.fromEntries(params)};
+        return {id: ['items', 'loot', 'quests'].find(id => menuModules().some(module => module.id === id)) || menuModules()[0]?.id || modules[0].id,
+            query: {}};
+    }
+
+    function writeEditorRoute(id, query, mode) {
+        if (mode === 'none') return;
+        const params = new URLSearchParams(querySuffix(query));
+        params.set('module', id);
+        params.sort();
+        const current = new URLSearchParams(location.search);
+        current.sort();
+        if (current.toString() === params.toString()) return;
+        const url = location.pathname + '?' + params.toString() + location.hash;
+        if (mode === 'replace') history.replaceState(history.state, '', url);
+        else history.pushState(null, '', url);
+    }
+
+    async function openModule(id, query = {}, historyMode = 'push') {
+        if (itemLease && (id !== 'items' || itemKey(query.item) !== itemLease.id)) {
+            const old = itemLease;
+            itemLease = null;
+            releaseItemLease(old);
+        }
+        writeEditorRoute(id, query, historyMode);
+        const requestSequence = ++viewLoadSequence;
         activeId = id;
         activeQuery = {...query};
         activeData = null;
+        savedViewSignature = null;
+        lastWarnedView = null;
         viewDraftDirty = false;
         renderNav();
         q('#topbarActions').replaceChildren();
@@ -126,10 +402,14 @@
         q('#workspace').innerHTML = loading('Opening editor…');
         notice('');
         try {
-            activeData = await loadModuleData(id, activeQuery);
+            const data = await loadModuleData(id, query);
+            if (requestSequence !== viewLoadSequence) return;
+            savedViewSignature = viewSignature(data);
+            activeData = data;
             renderModule();
             setStatus('Ready');
         } catch (error) {
+            if (requestSequence !== viewLoadSequence) return;
             q('#workspace').innerHTML = '<div class="empty">' + esc(error.message) + '</div>';
             setStatus('Could not open', true);
         }
@@ -141,11 +421,11 @@
         q('#workspace').innerHTML = '<div class="empty">This editor has not supplied a WebView.</div>';
     }
 
-    function viewActionButton(action, extraClass = '') {
+    function viewActionButton(action, extraClass = '', small = true) {
         if (!action) return '';
         const key = registerViewAction(action);
         const variant = ['primary', 'good', 'warn', 'danger'].includes(action.variant) ? ' ' + esc(action.variant) : '';
-        return '<button class="button small' + variant + (extraClass ? ' ' + extraClass : '') + '" type="button" data-view-action="' +
+        return '<button class="button' + (small ? ' small' : '') + variant + (extraClass ? ' ' + extraClass : '') + '" type="button" data-view-action="' +
             esc(key) + '">' + esc(action.label) + '</button>';
     }
 
@@ -201,6 +481,176 @@
             .map(([name, value]) => value === true ? ' ' + esc(name) : ' ' + esc(name) + '="' + esc(value) + '"').join('');
     }
 
+    const materialGroups = [
+        {id: 'food', label: 'Food', icon: 'food', match: /APPLE|CARROT|BREAD|_STEW|_SOUP|_PIE|COOKED_|COOKIE|MELON_SLICE|POTATO|STEAK|BERRIES|HONEY_BOTTLE/},
+        {id: 'tools', label: 'Tools', icon: 'tool', match: /_SWORD$|_PICKAXE$|_AXE$|_HOE$|_SHOVEL$|^BOW$|CROSSBOW|^MACE$|TRIDENT|^SHEARS$|FISHING_ROD/},
+        {id: 'armour', label: 'Armour', icon: 'armour', match: /_HELMET$|_CHESTPLATE$|_LEGGINGS$|_BOOTS$|^SHIELD$|^ELYTRA$/},
+        {id: 'blocks', label: 'Blocks', icon: 'cube', match: /_PLANKS$|_LOG$|_WOOL$|_CONCRETE$|_TERRACOTTA$|_BLOCK$|^DIRT$|^STONE$|^GLASS$|^COBBLESTONE$|^SAND$|_BRICKS$/},
+        {id: 'potions', label: 'Potions & arrows', icon: 'potion', match: /(^|_)POTION$|(^|_)ARROW$/}
+    ];
+    const popularMaterials = ['APPLE','BREAD','IRON_SWORD','IRON_PICKAXE','LEATHER_BOOTS','SHIELD','OAK_PLANKS','STONE',
+        'POTION','TIPPED_ARROW','EMERALD','DIAMOND'];
+    function materialGroup(value) { return materialGroups.find(group => group.match.test(value)) || {id: 'other', icon: 'package'}; }
+    function materialIcon(value) {
+        const group = materialGroup(value);
+        return '<span class="material-icon material-icon--' + group.id + '">' + iconSvg(group.icon) + '</span>';
+    }
+    function materialId(value) { return 'minecraft:' + value.toLowerCase(); }
+    function optionCaption(label, id = '') {
+        return '<span class="option-caption"><strong>' + esc(label) + '</strong>' +
+            (id ? '<small class="minecraft-id">' + esc(id) + '</small>' : '') + '</span>';
+    }
+    function materialPickerField(field, value, common, disabled) {
+        const options = field.options || [];
+        const current = options.find(option => option.value === value);
+        const id = 'material-picker-' + (++viewActionSequence);
+        return '<div class="webview-field' + (field.wide ? ' wide' : '') + '" data-material-picker>' +
+            '<span class="field-title" id="' + id + '-label">' + esc(field.label) + '</span>' +
+            '<input type="hidden"' + common + ' value="' + esc(value || '') + '"' + disabled +
+            (field.required ? ' data-picker-required' : '') + '>' +
+            '<button type="button" class="material-open" data-material-open aria-haspopup="dialog" aria-labelledby="' + id +
+            '-label ' + id + '-value"' + disabled + '><span id="' + id + '-value" data-material-value>' +
+            materialIcon(value) + optionCaption(current?.label || 'Choose a Minecraft item', current ? materialId(current.value) : '') + '</span>' +
+            '<span class="material-open-hint">' + iconSvg('search') + '<span>' + (current ? 'Change' : 'Browse') + '</span></span></button>' +
+            (field.help ? '<small class="field-help">' + esc(field.help) + '</small>' : '') +
+            '<dialog class="editor-dialog material-dialog" aria-labelledby="' + id + '-title" data-material-options="' +
+                esc(JSON.stringify(options)) + '"><div class="dialog-head"><h2 id="' + id +
+                '-title">Choose a Minecraft item</h2><button class="button dialog-close" type="button" data-material-close aria-label="Close picker">×</button></div>' +
+            '<label class="material-search"><span>Search items</span><input type="search" data-material-search placeholder="Try apple, boots or oak" autofocus></label>' +
+            '<div class="material-filters" role="group" aria-label="Item category"></div>' +
+            '<p class="material-result-status" role="status"></p><div class="material-results"></div>' +
+            '<button class="button material-more" data-material-more type="button" hidden>Show more</button></dialog></div>';
+    }
+    function bindMaterialPicker(picker) {
+        const trigger = picker.querySelector('[data-material-open]');
+        const value = picker.querySelector('input[type=hidden]');
+        const dialog = picker.querySelector('dialog');
+        const search = dialog.querySelector('[data-material-search]');
+        const results = dialog.querySelector('.material-results');
+        const filters = dialog.querySelector('.material-filters');
+        const more = dialog.querySelector('[data-material-more]');
+        const options = JSON.parse(dialog.dataset.materialOptions);
+        const categories = [{id:'popular',label:'Popular'}, ...materialGroups, {id:'all',label:'All items'}];
+        let category = 'popular', limit = 24;
+        const filter = () => {
+            const words = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+            const resultsList = words.length ? options.filter(option => words.every(word =>
+                (option.label.toLowerCase() + ' ' + materialId(option.value)).includes(word)))
+                : category === 'popular' ? popularMaterials.map(id => options.find(option => option.value === id)).filter(Boolean)
+                : options.filter(option => category === 'all' || materialGroup(option.value).id === category);
+            filters.querySelectorAll('button').forEach(button =>
+                button.setAttribute('aria-pressed', String(!words.length && button.dataset.category === category)));
+            dialog.querySelector('.material-result-status').textContent = resultsList.length
+                ? (words.length ? resultsList.length + ' matches' : category === 'popular' ? 'Try one of these, or search all items.' :
+                    resultsList.length + ' items') : 'No items found. Try a different search.';
+            results.innerHTML = resultsList.slice(0, limit).map(option =>
+                '<button type="button" class="material-tile" data-material-option="' + esc(option.value) + '" aria-pressed="' +
+                (option.value === value.value) + '">' + materialIcon(option.value) + optionCaption(option.label, materialId(option.value)) + '</button>').join('');
+            more.hidden = resultsList.length <= limit;
+        };
+        filters.innerHTML = categories.map(group => '<button type="button" class="button" data-category="' + group.id + '">' +
+            esc(group.label) + '</button>').join('');
+        filters.onclick = event => {
+            const button = event.target.closest('[data-category]');
+            if (!button) return;
+            category = button.dataset.category; search.value = ''; limit = 24; filter();
+        };
+        search.oninput = () => { limit = 24; filter(); };
+        search.onkeydown = event => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                results.querySelector('button')?.focus();
+            }
+        };
+        more.onclick = () => { limit += 24; filter(); };
+        results.onclick = event => {
+            const button = event.target.closest('[data-material-option]');
+            const selected = options.find(option => option.value === button?.dataset.materialOption);
+            if (!selected) return;
+            value.value = selected.value;
+            picker.querySelector('[data-material-value]').innerHTML = materialIcon(selected.value) + optionCaption(selected.label, materialId(selected.value));
+            trigger.querySelector('.material-open-hint span').textContent = 'Change';
+            value.dispatchEvent(new Event('change', {bubbles: true}));
+            dialog.close();
+        };
+        trigger.onclick = () => { category = 'popular'; limit = 24; search.value = ''; filter(); dialog.showModal(); search.focus(); };
+        dialog.querySelector('[data-material-close]').onclick = () => dialog.close();
+        dialog.addEventListener('close', () => trigger.focus());
+    }
+
+    function effectListField(field, value, common, disabled) {
+        return '<div class="webview-field wide" data-effect-list' + (disabled ? ' data-read-only' : '') +
+            ' data-effect-options="' + esc(JSON.stringify(field.options || [])) +
+            '" data-popular-effects="' + esc(field.attributes?.$popular || '') + '">' +
+            '<input type="hidden"' + common + ' value="' + esc(value || '[]') + '"' + disabled + '>' +
+            (field.help ? '<p class="field-help">' + esc(field.help) + '</p>' : '') +
+            '<div class="effect-rows"></div><p class="effect-empty muted">No effects yet.</p>' +
+            (disabled ? '' : '<button type="button" class="button effect-add" data-effect-add>＋ Add effect</button>') + '</div>';
+    }
+
+    function bindEffectList(container) {
+        const value = container.querySelector('input[type=hidden]');
+        const rows = container.querySelector('.effect-rows');
+        const empty = container.querySelector('.effect-empty');
+        const add = container.querySelector('[data-effect-add]');
+        const options = JSON.parse(container.dataset.effectOptions);
+        const popular = new Set(container.dataset.popularEffects.split('|'));
+        const disabled = container.hasAttribute('data-read-only') ? ' disabled' : '';
+        const menu = selected => [[true, 'Common effects'], [false, 'More Minecraft effects']].map(([common, label]) =>
+            '<optgroup label="' + label + '">' + options.filter(option => popular.has(option.value) === common)
+                .map(option => '<option value="' + esc(option.value) + '"' +
+                    (selected === option.value ? ' selected' : '') + '>' + esc(option.label) + '</option>').join('') + '</optgroup>'
+        ).join('');
+        const append = effect => {
+            const row = document.createElement('div');
+            row.className = 'effect-row';
+            const unknown = effect.type && !options.some(option => option.value === effect.type);
+            row.innerHTML =
+                '<label><span class="field-title">Effect</span><select data-effect-type required' + disabled + '>' +
+                '<option value="">Choose an effect</option>' +
+                (unknown ? '<option selected value="' + esc(effect.type) + '">' + esc(effect.type) + '</option>' : '') +
+                menu(effect.type) + '</select><small class="minecraft-id" data-effect-id></small></label>' +
+                '<label data-effect-time><span class="field-title">Seconds</span><input data-effect-seconds type="number" ' +
+                'min="1" max="107374182" step="1" required value="' + esc(effect.seconds ?? 15) + '"' + disabled + '></label>' +
+                '<label><span class="field-title">Strength</span><input data-effect-level type="number" ' +
+                'min="1" max="256" step="1" required value="' + esc(effect.level ?? 1) + '"' + disabled + '></label>' +
+                (disabled ? '' : '<button type="button" class="button effect-remove" data-effect-remove>Remove effect</button>');
+            rows.append(row);
+        };
+        const sync = () => {
+            const selected = [...rows.children].map(row => {
+                const type = row.querySelector('[data-effect-type]').value;
+                const time = row.querySelector('[data-effect-time]');
+                const seconds = time.querySelector('input');
+                const instant = ['minecraft:instant_health', 'minecraft:instant_damage', 'minecraft:saturation'].includes(type);
+                time.hidden = instant;
+                seconds.disabled = instant || Boolean(disabled);
+                row.querySelector('[data-effect-id]').textContent = type;
+                const level = row.querySelector('[data-effect-level]').valueAsNumber;
+                return {type, seconds: instant ? 1 : seconds.valueAsNumber, level};
+            });
+            value.value = JSON.stringify(selected);
+            empty.hidden = selected.length > 0;
+            if (add) add.textContent = selected.length ? '＋ Add another effect' : '＋ Add effect';
+        };
+        JSON.parse(value.value).forEach(append);
+        sync();
+        rows.addEventListener('input', sync);
+        rows.addEventListener('change', sync);
+        rows.addEventListener('click', event => {
+            const remove = event.target.closest('[data-effect-remove]');
+            if (!remove) return;
+            remove.closest('.effect-row').remove();
+            sync();
+            add.focus();
+        });
+        if (add) add.onclick = () => {
+            append({});
+            sync();
+            rows.lastElementChild.querySelector('select').focus();
+        };
+    }
+
     function viewField(field, stateBound = false, forceDisabled = false) {
         const type = field.type || 'text';
         const value = fieldValue(field, stateBound);
@@ -211,7 +661,21 @@
         const disabled = forceDisabled || (stateBound && !activeData?.writable) ? ' disabled' : '';
         let control = '';
         const options = Array.isArray(field.options) ? field.options : [];
-        if (type === 'checkbox-group') {
+        if (type === 'material-picker') return materialPickerField(field, value, common, disabled);
+        if (type === 'rule-list') return ruleEditor.render(field, value, common, disabled);
+        if (type === 'effect-list') return effectListField(field, value, common, disabled);
+        if (type === 'choice-cards') {
+            const cards = options.map(option => '<label class="choice-card"><input type="radio"' + common +
+                ' value="' + esc(option.value) + '"' + (String(option.value) === String(value) ? ' checked' : '') + disabled +
+                '><span class="choice-card-body"><span class="choice-card-icon">' +
+                iconSvg(field.attributes?.['$icon-' + option.value] || 'package') + '</span><strong>' + esc(option.label) +
+                '</strong><small>' + esc(field.attributes?.['$hint-' + option.value] || '') + '</small></span></label>').join('');
+            return '<fieldset class="choice-cards' + (field.wide ? ' wide' : '') + '"><legend>' + esc(field.label) +
+                '</legend><div class="choice-card-grid">' + cards + '</div></fieldset>';
+        } else if (type === 'read-only-text') {
+            control = '<input type="text" readonly spellcheck="false" data-read-only-field="' + esc(name) +
+                '" value="' + esc(value ?? '') + '">';
+        } else if (type === 'checkbox-group') {
             let selected = {};
             try { selected = typeof value === 'string' ? JSON.parse(value || '{}') : (value || {}); } catch (ignored) { }
             const settings = field.attributes || {};
@@ -264,17 +728,20 @@
         } else if (type === 'checkbox') {
             const checked = value === true || value === 'true';
             control = '<input' + common + ' type="checkbox"' + (checked ? ' checked' : '') + (disabled ? ' disabled' : '') + '><span class="switch-track" aria-hidden="true"></span>';
-            return '<div><label class="switch-control' + (field.wide ? ' wide' : '') + '"><span>' + esc(field.label) + '</span>' + control +
-                '</label>' + (field.help ? '<small class="field-help">' + esc(field.help) + '</small>' : '') + '</div>';
+            return '<label class="webview-field switch-field' + (field.wide ? ' wide' : '') + '"><span class="field-title">' +
+                esc(field.label) + '</span><span class="field-control switch-field-control switch-control">' + control + '</span>' +
+                (field.help ? '<small class="field-help">' + esc(field.help) + '</small>' : '') + '</label>';
         } else if (type === 'suggestion') {
             const listId = 'view-suggestions-' + (++viewActionSequence);
             control = '<input' + common + ' list="' + listId + '" type="text" value="' + esc(value || '') + '" placeholder="' +
                 esc(field.placeholder || '') + '"' + (disabled ? ' disabled' : '') + '><datalist id="' + listId + '">' +
                 (Array.isArray(field.options) ? field.options : []).map(option => '<option value="' + esc(option.value) + '">' +
                     esc(option.label) + '</option>').join('') + '</datalist>';
-        } else {
+        } else if (['text', 'number', 'range', 'password', 'email', 'url', 'date', 'time', 'color', 'search', 'hidden', 'tel', 'datetime-local'].includes(type)) {
             control = '<input' + common + ' type="' + esc(type) + '" value="' + esc(value ?? '') + '" placeholder="' +
                 esc(field.placeholder || '') + '"' + (disabled ? ' disabled' : '') + '>';
+        } else {
+            return '<div class="wide" data-unsupported-editor-field role="alert">' + esc(updateMessage) + '</div>';
         }
         const link = field.link ? '<button class="field-record-link" type="button" data-field-link-module="' + esc(field.link.module) +
             '" data-field-link-parameter="' + esc(field.link.parameter) + '" data-field-link-query="' +
@@ -288,7 +755,127 @@
 
     function fieldGrid(fields, columns = 2, stateBound = false, forceDisabled = false) {
         return '<div class="field-grid webview-grid" style="--webview-columns:' + boundedColumns(columns) + '">' +
-            (Array.isArray(fields) ? fields.map(field => viewField(field, stateBound, forceDisabled)).join('') : '') + '</div>';
+            (Array.isArray(fields) ? fields.map(field => {
+                const control = viewField(field, stateBound, forceDisabled);
+                const dependency = field.attributes?.['$when-field'];
+                if (!dependency) return control;
+                const prefix = field.name.includes('.') ? field.name.slice(0, field.name.lastIndexOf('.') + 1) : '';
+                return '<div class="conditional-field' + (field.wide ? ' wide' : '') + '" data-when-field="' +
+                    esc(prefix + dependency) + '" data-when-values="' + esc(field.attributes['$when-values']) +
+                    '">' + control + '</div>';
+            }).join('') : '') + '</div>';
+    }
+
+    function refreshConditionalFields(root) {
+        root.querySelectorAll('[data-when-field]').forEach(group => {
+            const form = group.closest('form');
+            const controls = form?.elements.namedItem(group.dataset.whenField);
+            const dependency = controls instanceof RadioNodeList ? [...controls].find(control => control.checked) : controls;
+            if (!dependency) return;
+            const raw = dependency.type === 'checkbox' ? String(dependency.checked) : dependency.value;
+            const visible = !isDisabled(dependency) && group.dataset.whenValues.split('|').includes(String(raw).trim().toLowerCase());
+            const changed = group.hasAttribute('data-condition-ready') && group.hidden === visible;
+            group.hidden = !visible;
+            group.setAttribute('data-condition-ready', '');
+            // The backing values stay intact. Inapplicable options do not enter the request.
+            let boundary = group.querySelector(':scope > fieldset');
+            if (!boundary) {
+                boundary = document.createElement('fieldset');
+                boundary.className = 'conditional-boundary';
+                boundary.append(...group.childNodes);
+                group.append(boundary);
+            }
+            boundary.disabled = !visible;
+            if (changed && visible) {
+                const named = boundary.querySelector('[name][data-state-bound]');
+                if (named && named.name.endsWith('.target') && dependency.name.endsWith('.type')) {
+                    const options = named.list ? [...named.list.options] : [];
+                    if (named.type === 'text' && (!options.length || !options.some(option => option.value === named.value)))
+                        named.value = '';
+                }
+                if (named) updateDraftField(named);
+            }
+        });
+    }
+
+    function advancedPopup(title, contents) {
+        const id = 'advanced-' + (++viewActionSequence);
+        return '<div class="advanced-options"><button type="button" class="button" data-advanced-open="' + id +
+            '" aria-haspopup="dialog">' + iconSvg('components') + ' Advanced options</button>' +
+            '<dialog class="editor-dialog advanced-dialog" id="' + id + '" aria-labelledby="' + id +
+            '-title"><div class="dialog-head"><h2 id="' + id + '-title">' + esc(title) +
+            '</h2><button type="button" class="button dialog-close" data-advanced-close aria-label="Close">×</button></div>' +
+            '<p class="muted">These settings are optional. Choose Done, then save your changes in the main form.</p>' +
+            contents + '<div class="dialog-actions"><button type="button" class="button primary" data-advanced-close>Done</button></div></dialog></div>';
+    }
+
+    function bindFormControls(root) {
+        root.querySelectorAll('[data-material-picker]').forEach(bindMaterialPicker);
+        root.querySelectorAll('[data-effect-list]').forEach(bindEffectList);
+        root.querySelectorAll('[data-rule-list]').forEach(ruleEditor.bind);
+        root.querySelectorAll('[data-advanced-open]').forEach(button => button.onclick = () => {
+            const dialog = document.getElementById(button.dataset.advancedOpen);
+            dialog.showModal();
+            dialog.querySelectorAll('[data-advanced-close]').forEach(close => close.onclick = () => dialog.close());
+        });
+        root.querySelectorAll('[data-choice-search-input]').forEach(input => input.oninput = () => {
+            const term = input.value.trim().toLowerCase();
+            input.parentElement.querySelectorAll('[data-choice-search]').forEach(choice => {
+                choice.hidden = !choice.dataset.choiceSearch.includes(term);
+            });
+        });
+        refreshConditionalFields(root);
+        const refresh = event => {
+            if (event.target.name) refreshConditionalFields(root);
+        };
+        root.addEventListener('input', refresh);
+        root.addEventListener('change', refresh);
+    }
+
+    function isDisabled(control) {
+        return control.matches(':disabled');
+    }
+
+    function showFormFeedback(form, message, focus = true) {
+        const feedback = form.querySelector(':scope > .dialog-feedback, :scope > .form-feedback');
+        if (!feedback) return notice(message, true);
+        feedback.innerHTML = '<strong>Check your changes</strong><p>' + esc(message) + '</p>';
+        feedback.hidden = false;
+        if (focus) feedback.focus();
+    }
+
+    function validateVisibleForm(form, currentStepOnly = false) {
+        if (form.querySelector('[data-unsupported-editor-field]')) {
+            showFormFeedback(form, updateMessage);
+            return false;
+        }
+        for (const control of form.elements) {
+            if (control.dataset.fieldType === 'rule-list' && !isDisabled(control)) {
+                const error = control.ruleSync?.() || control.dataset.rulesError;
+                if (error) { showFormFeedback(form, error); return false; }
+            }
+            const missingPicker = control.hasAttribute('data-picker-required') && !isDisabled(control) && !control.value;
+            if (!missingPicker && (!control.willValidate || control.validity.valid)) continue;
+            const step = control.closest('[data-dialog-step]');
+            if (step?.hidden && currentStepOnly) continue;
+            if (step?.hidden) form.showDialogStep?.(Number(step.dataset.dialogStep));
+            if (missingPicker) {
+                showFormFeedback(form, 'Choose a Minecraft item to start from.', false);
+                control.closest('[data-material-picker]')?.querySelector('[data-material-open]')?.focus();
+                return false;
+            }
+            const label = control.closest('label')?.querySelector('.field-title')?.textContent;
+            const advanced = control.closest('.advanced-dialog');
+            if (advanced && !advanced.open) advanced.showModal();
+            if (advanced) {
+                control.reportValidity();
+            } else {
+                showFormFeedback(form, (label ? label + ': ' : '') + control.validationMessage, false);
+                control.reportValidity();
+            }
+            return false;
+        }
+        return true;
     }
 
     function boundedColumns(value) {
@@ -315,6 +902,10 @@
         }
         if (type === 'lines') return String(element.value).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
         if (type === 'number' || type === 'range') return element.value === '' ? null : Number(element.value);
+        if (type === 'effect-list' || type === 'rule-list') {
+            if (type === 'rule-list') element.ruleSync?.();
+            return JSON.parse(element.value || '[]');
+        }
         if (type === 'json') {
             try { return JSON.parse(element.value || '{}'); }
             catch (error) { throw new Error('Enter valid JSON in “' + (element.closest('label')?.childNodes?.[0]?.textContent?.trim() || element.name) + '”.'); }
@@ -324,26 +915,81 @@
 
     function openEditorDialog(title, body, submitLabel, onSubmit) {
         const dialog = q('#editor-dialog');
-        dialog.innerHTML = '<form id="editor-dialog-form"><div class="dialog-head"><h2>' + esc(title) +
+        dialog.innerHTML = '<form id="editor-dialog-form" novalidate><div class="dialog-head"><h2 id="editor-dialog-title">' + esc(title) +
             '</h2><button class="button dialog-close" type="button" data-dialog-close aria-label="Close">×</button></div>' + body +
-            '<div class="dialog-actions"><button class="button" type="button" data-dialog-close>Cancel</button><button class="button primary" type="submit">' +
+            '<div class="dialog-feedback" role="alert" tabindex="-1" hidden></div><div class="dialog-actions"><button class="button" type="button" data-dialog-close>Cancel</button><button class="button primary" type="submit">' +
             esc(submitLabel) + '</button></div></form>';
         dialog.querySelectorAll('[data-dialog-close]').forEach(button => button.onclick = () => dialog.close());
         dialog.querySelector('#editor-dialog-form').onsubmit = async event => {
             event.preventDefault();
-            await onSubmit(event.target, dialog);
+            if (event.target.querySelector('.advanced-dialog[open]') || event.target.advanceDialogStep?.()
+                || !validateVisibleForm(event.target)) return;
+            const submit = event.target.querySelector('[type="submit"]');
+            if (submit.disabled) return;
+            const label = submit.textContent;
+            submit.disabled = true;
+            submit.textContent = 'Saving…';
+            try { await onSubmit(event.target, dialog); }
+            finally { submit.disabled = false; submit.textContent = label; }
         };
+        bindFormControls(dialog.querySelector('form'));
         dialog.showModal();
+        return dialog.querySelector('form');
+    }
+
+    function setupDialogSteps(form, steps, submitLabel) {
+        const sections = [...form.querySelectorAll('[data-dialog-step]')];
+        const indicators = [...form.querySelectorAll('[data-step-indicator]')];
+        const submit = form.querySelector('[type="submit"]');
+        const back = document.createElement('button');
+        back.type = 'button';
+        back.className = 'button';
+        back.textContent = 'Back';
+        form.querySelector('.dialog-actions').prepend(back);
+        let current = 0;
+        form.showDialogStep = index => {
+            current = index;
+            for (const [position, section] of sections.entries()) section.hidden = position !== index;
+            for (const [position, item] of indicators.entries()) {
+                item.classList.toggle('is-current', position === index);
+                item.classList.toggle('is-complete', position < index);
+                if (position === index) item.setAttribute('aria-current', 'step');
+                else item.removeAttribute('aria-current');
+            }
+            back.hidden = index === 0;
+            submit.textContent = index < steps.length - 1 ? 'Next' : submitLabel;
+            form.querySelector('.dialog-feedback').hidden = true;
+            sections[index]?.querySelector('h3')?.focus();
+        };
+        back.addEventListener('click', () => form.showDialogStep(Math.max(0, current - 1)));
+        form.advanceDialogStep = () => {
+            if (current === steps.length - 1) return false;
+            if (validateVisibleForm(form, true)) form.showDialogStep(current + 1);
+            return true;
+        };
+        form.showDialogStep(0);
     }
 
     function openDeclarativeDialog(action) {
         const dialog = action.dialog || {};
-        const body = fieldGrid(dialog.fields || [], dialog.columns || 2, false);
-        openEditorDialog(dialog.title, body, dialog.submitLabel, async (form, element) => {
+        const fields = dialog.fields || [];
+        const advanced = fields.filter(field => field.attributes?.$advanced);
+        const steps = Array.isArray(dialog.steps) ? dialog.steps : [];
+        const basicFields = fields.filter(field => !field.attributes?.$advanced);
+        const progress = !steps.length ? '' : '<ol class="dialog-stepper" aria-label="Progress">' + steps.map((step, index) =>
+            '<li data-step-indicator><span class="step-icon">' + iconSvg(index === 0 ? 'cube' : 'package') +
+                '</span><span><small>Step ' + (index + 1) + '</small><strong>' + esc(step) + '</strong></span></li>').join('') + '</ol>';
+        const body = (steps.length ? progress + steps.map((step, index) =>
+            '<section class="dialog-step" data-dialog-step="' + index + '"' + (index ? ' hidden' : '') +
+                '><h3 class="dialog-step-heading" tabindex="-1">' + esc(step) + '</h3>' +
+                fieldGrid(basicFields.filter(field => Number(field.attributes?.$step || 0) === index), dialog.columns || 2, false) +
+                '</section>').join('') : fieldGrid(basicFields, dialog.columns || 2, false)) +
+            (advanced.length ? advancedPopup('Advanced options', fieldGrid(advanced, dialog.columns || 2)) : '');
+        const form = openEditorDialog(dialog.title, body, dialog.submitLabel, async (form, element) => {
             try {
                 const payload = {...(action.payload || {})};
                 for (const control of form.elements) {
-                    if (!control.name) continue;
+                    if (!control.name || isDisabled(control) || (control.type === 'radio' && !control.checked)) continue;
                     payload[control.name] = fieldInputValue(control);
                 }
                 if (!action.endpoint) {
@@ -355,10 +1001,13 @@
                     method: action.method || 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
                 });
                 element.close();
-                await openModule(activeId, activeQuery);
+                await openModule(activeId, result.editorQuery || activeQuery, 'replace');
                 notice(result.message || 'Saved.');
-            } catch (error) { notice(error.message, true); }
+            } catch (error) {
+                showFormFeedback(form, error.message);
+            }
         });
+        if (steps.length) setupDialogSteps(form, steps, dialog.submitLabel);
     }
 
     function renderViewResult(result, definition) {
@@ -368,50 +1017,79 @@
             '</span><strong>' + esc(value?.[definition.value] ?? '') + '</strong></div>').join('');
     }
 
-    async function dispatchViewRequest(action, payload, refresh = true) {
+    async function dispatchViewRequest(action, payload, refresh = true, form = null) {
         if (!action || !action.endpoint) return;
         if (action.confirmation && !window.confirm(action.confirmation)) return;
+        const lease = activeId === 'items' && ['save','delete','potion-effect'].includes(action.endpoint)
+            && itemKey(payload?.id) === itemLease?.id ? itemLease : null;
+        pendingViewWrites++;
         try {
             setStatus('Working…');
             const result = await request(apiUrl(activeId, action.endpoint), {
-                method: action.method || 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload || {})
+                method: action.method || 'POST', headers: {'Content-Type': 'application/json', ...leaseHeaders(lease)},
+                body: JSON.stringify(payload || {})
             });
+            if (lease && itemLease === lease) itemLease = null;
             if (action.result?.target) {
                 const target = q('#' + action.result.target);
                 if (target) target.innerHTML = renderViewResult(result, action.result);
             }
-            if (refresh && action.result?.refresh !== false) await openModule(activeId, action.result?.query || activeQuery);
+            if (refresh && action.result?.refresh !== false) await openModule(activeId, result.editorQuery || action.result?.query || activeQuery, 'replace');
             if (result.message) notice(result.message);
             setStatus('Ready');
         } catch (error) {
             if (/conflict|changed elsewhere|revision/i.test(error.message || ''))
                 draftConflictNotice(error.message + ' Your unsaved edits are still preserved.');
+            else if (form) showFormFeedback(form, error.message);
             else notice(error.message, true);
             setStatus('Needs attention', true);
-        }
+        } finally { pendingViewWrites--; }
+    }
+
+    function collectViewFormFields(form) {
+        const entries = [...form.elements].filter(element => element.name && !isDisabled(element) &&
+            (element.type !== 'radio' || element.checked)).map(element => {
+                const value = fieldInputValue(element);
+                return {name:element.name, value, group:element.dataset.saveGroup,
+                    changed: form.initialValues?.get(element.name) !== JSON.stringify(value)};
+            });
+        if (!form.initialValues) return Object.fromEntries(entries.map(entry => [entry.name, entry.value]));
+        const changedGroups = new Set(entries.filter(entry => entry.group && entry.changed).map(entry => entry.group));
+        return Object.fromEntries(entries.filter(entry => entry.changed || changedGroups.has(entry.group))
+            .map(entry => [entry.name, entry.value]));
     }
 
     async function dispatchViewForm(form, action) {
-        if (!action || action.type === 'display') return;
+        if (!action || action.type === 'display' || form.dataset.saving === 'true' ||
+            form.querySelector('.advanced-dialog[open]') || !validateVisibleForm(form)) return;
+        form.dataset.saving = 'true';
+        const buttons = [...form.querySelectorAll('button[type="submit"]:not(:disabled)')];
+        buttons.forEach(button => button.disabled = true);
+        form.querySelector(':scope > .form-feedback').hidden = true;
         try {
             let payload;
             if (form.dataset.submitState === 'true') {
                 payload = {...(action.payload || {}), ...clone(activeData?.state || {})};
                 for (const element of form.elements) {
-                    if (!element.name || !element.dataset.stateBound) continue;
+                    if (!element.name || !element.dataset.stateBound || isDisabled(element)) continue;
                     setPath(payload, element.name, fieldInputValue(element));
                 }
             } else {
-                const fields = {};
-                for (const element of form.elements) {
-                    if (element.name) fields[element.name] = fieldInputValue(element);
+                const fields = collectViewFormFields(form);
+                if (form.initialValues && !Object.keys(fields).length) {
+                    notice('No changes to save.');
+                    return;
                 }
                 payload = {...(action.payload || {})};
                 if (form.dataset.payloadField) payload[form.dataset.payloadField] = fields;
                 else Object.assign(payload, fields);
             }
-            await dispatchViewRequest(action, payload, action.result?.refresh !== false);
-        } catch (error) { notice(error.message, true); }
+            await dispatchViewRequest(action, payload, action.result?.refresh !== false, form);
+        } catch (error) { showFormFeedback(form, error.message); }
+        finally {
+            form.dataset.saving = 'false';
+            buttons.forEach(button => button.disabled = false);
+        }
     }
 
     async function dispatchViewAction(action) {
@@ -570,6 +1248,16 @@
         const type = component.type;
         const properties = component.properties || {};
         const stateBound = Boolean(context.stateBound);
+        if (type === 'advanced') return advancedPopup(properties.title || 'Advanced options',
+            (properties.children || []).map(child => renderDeclarativeComponent(child, context)).join(''));
+        if (type === 'starters') {
+            return '<div class="starter-grid">' + (properties.starters || []).map(starter => {
+                const key = registerViewAction(starter.action);
+                return '<button type="button" class="starter-card" data-view-action="' + esc(key) + '">' +
+                    '<span class="starter-icon">' + iconSvg(starter.icon) + '</span><span><strong>' +
+                    esc(starter.title) + '</strong><small>' + esc(starter.description) + '</small></span><span aria-hidden="true">＋</span></button>';
+            }).join('') + '</div>';
+        }
         if (type === 'panel') {
             const children = Array.isArray(properties.children) ? properties.children.map(child => renderDeclarativeComponent(child, context)).join('') : '';
             const actions = Array.isArray(properties.actions) ? properties.actions.map(viewActionButton).join('') : '';
@@ -583,19 +1271,24 @@
         if (type === 'cards') {
             const items = Array.isArray(properties.items) ? properties.items : [];
             if (!items.length) return '<div class="empty">' + esc(properties.empty || 'Nothing found.') + '</div>';
-            return '<div class="webview-card-grid webview-grid" style="--webview-columns:' + boundedColumns(properties.columns) + '">' + items.map(item => {
+            const query = properties.searchPlaceholder;
+            return (query ? '<div class="searchable-cards"><label><span class="field-title">' + esc(query) +
+                '</span><input type="search" placeholder="Try an item name" data-list-search></label>' : '') +
+                '<div class="webview-card-grid webview-grid" data-search-list style="--webview-columns:' + boundedColumns(properties.columns) + '">' + items.map(item => {
                 const actionKey = item.action ? registerViewAction(item.action) : '';
-                return '<article class="card webview-card"' + (actionKey ? ' tabindex="0" role="button" data-view-action="' + esc(actionKey) + '"' : '') + '>' +
-                    '<div class="webview-card-icon" aria-hidden="true">' + iconSvg() + '</div><div class="webview-card-main">' +
+                return '<article class="card webview-card" data-search-text="' +
+                    esc([item.title, item.description, ...(item.badges || []).map(badge => badge.label)].join(' ')) + '"' + (actionKey ? ' tabindex="0" role="button" data-view-action="' + esc(actionKey) + '"' : '') + '>' +
+                    '<div class="webview-card-icon" aria-hidden="true">' + iconSvg(item.icon || 'cube') + '</div><div class="webview-card-main">' +
                     '<div class="webview-card-title"><h3>' + esc(item.title) + '</h3></div>' +
                     (item.description ? '<p class="webview-card-description">' + esc(item.description) + '</p>' : '') +
                     '<div class="webview-card-meta">' + viewBadges(item.badges) + '</div></div></article>';
-            }).join('') + '</div>';
+            }).join('') + '</div>' + (query ? '<p class="muted" data-no-search-results role="status" hidden>No matching items.</p></div>' : '');
         }
         if (type === 'subview') {
             const key = registerViewAction(properties.back);
+            const title = properties.title && properties.title !== activeData?.title ? '<h2>' + esc(properties.title) + '</h2>' : '';
             return '<div class="subview-head"><button class="button subview-back" type="button" data-view-action="' + esc(key) + '">← ' +
-                esc(properties.back?.label || 'Back') + '</button><h2>' + esc(properties.title || '') + '</h2></div>';
+                esc(properties.back?.label || 'Back') + '</button>' + title + '</div>';
         }
         if (type === 'fields') return fieldGrid(properties.fields, properties.columns || 2, stateBound, context.disabled);
         if (type === 'data-editor') return renderDataEditor(properties, context.disabled);
@@ -605,10 +1298,18 @@
             const formDisabled = !activeData?.writable && actions.length === 0;
             const nested = Array.isArray(properties.children) ? properties.children.map(child =>
                 renderDeclarativeComponent(child, {stateBound: properties.submitState || stateBound, disabled: formDisabled || context.disabled})).join('') : '';
-            return '<form class="component-form" id="' + esc(formId) + '" data-view-form="true" data-submit-state="' +
-                (properties.submitState ? 'true' : 'false') + '" data-payload-field="' + esc(properties.payloadField || '') + '">' +
+            const footer = (properties.footer || []).map(child => renderDeclarativeComponent(child, {
+                stateBound: properties.submitState || stateBound, disabled: formDisabled || context.disabled
+            })).join('');
+            const secondary = (properties.secondaryActions || []).map(action => viewActionButton(action, '', false)).join('');
+            return '<form novalidate class="component-form" id="' + esc(formId) + '" data-view-form="true" data-submit-state="' +
+                (properties.submitState ? 'true' : 'false') + '" data-payload-field="' + esc(properties.payloadField || '') + '"' +
+                (properties.changedFieldsOnly ? ' data-changed-fields-only' : '') + '>' +
                 fieldGrid(properties.fields, properties.columns || 2, properties.submitState || stateBound, formDisabled || context.disabled) + nested +
-                (actions.length ? '<div class="card-actions">' + actions.map(action => {
+                '<div class="form-feedback" role="alert" tabindex="-1" hidden></div>' +
+                (actions.length || footer || secondary ? '<div class="card-actions' +
+                    (footer || secondary ? ' editor-form-actions' : '') + '">' +
+                    (footer || secondary ? '<div class="editor-form-secondary">' + footer + secondary + '</div>' : '') + actions.map(action => {
                     const key = registerViewAction(action);
                     return '<button class="button' + (action.variant === 'primary' ? ' primary' : '') + '" type="submit" data-view-form-action="' +
                         esc(key) + '">' + esc(action.label) + '</button>';
@@ -695,8 +1396,15 @@
         renderNav();
         const topbarActions = Array.isArray(view.topbarActions) ? view.topbarActions : [];
         q('#topbarActions').innerHTML = topbarActions.map(action => viewActionButton(action, 'topbar-action')).join('');
-        q('#workspace').innerHTML = '<div class="stack">' + (view.components || []).map(component => renderDeclarativeComponent(component)).join('') + '</div>';
+        const intro = view.description?.trim();
+        const leaseBanner = view.state?.itemLease
+            ? '<div class="card item-edit-status" data-item-lease-banner><span role="status" data-item-lease-message></span>' +
+                '<button class="button primary" type="button" data-item-edit hidden>Edit item</button>' +
+                '<button class="button" type="button" data-item-edit-cancel hidden>Cancel editing</button></div>' : '';
+        q('#workspace').innerHTML = '<div class="stack">' + (intro ? '<p class="editor-page-intro">' + esc(intro) + '</p>' : '') +
+            (view.components || []).map((component, index) => (index === 1 ? leaseBanner : '') + renderDeclarativeComponent(component)).join('') + '</div>';
         bindDeclarativeActions();
+        renderItemLeaseBanner();
     }
 
     function bindDeclarativeActions() {
@@ -704,7 +1412,7 @@
             const action = viewActions.get(element.dataset.viewAction);
             element.onclick = event => {
                 event.stopPropagation();
-                if (element.closest('#moduleNav')) setSidebar(false);
+                if (element.closest('#moduleNav')) closeMobileSidebar();
                 dispatchViewAction(action);
             };
             element.onkeydown = event => {
@@ -722,10 +1430,21 @@
             if (module === activeId && activeQuery.table) query.table = activeQuery.table;
             openModule(module, query);
         });
-        q('#workspace').querySelectorAll('[data-view-form]').forEach(form => form.onsubmit = event => {
+        q('#workspace').querySelectorAll('[data-view-form]').forEach(form => {
+            bindFormControls(form);
+            if (form.hasAttribute('data-changed-fields-only')) {
+                form.initialValues = new Map();
+                for (const element of form.elements) {
+                    if (!element.name || (element.type === 'radio' && !element.checked)) continue;
+                    try { form.initialValues.set(element.name, JSON.stringify(fieldInputValue(element))); }
+                    catch { /* An invalid field still gets reported if submitted. */ }
+                }
+            }
+            form.onsubmit = event => {
             event.preventDefault();
             const submitter = event.submitter || form.querySelector('[data-view-form-action]');
-            dispatchViewForm(form, viewActions.get(submitter?.dataset.viewFormAction));
+                dispatchViewForm(form, viewActions.get(submitter?.dataset.viewFormAction));
+            };
         });
         q('#workspace').querySelectorAll('[data-field-link-module]').forEach(button => button.onclick = () => {
             const field = button.closest('.webview-field');
@@ -831,11 +1550,16 @@
             renderModule();
         });
         q('#workspace').querySelectorAll('[data-list-search]').forEach(input => input.oninput = () => {
-            const list = input.parentElement.querySelector('[data-search-list]');
+            const container = input.closest('.searchable-cards') || input.parentElement;
+            const list = container.querySelector('[data-search-list]');
             const term = input.value.trim().toLowerCase();
+            let visible = 0;
             list?.querySelectorAll('[data-search-text]').forEach(item => {
                 item.hidden = !item.dataset.searchText.toLowerCase().includes(term);
+                if (!item.hidden) visible++;
             });
+            const empty = container.querySelector('[data-no-search-results]');
+            if (empty) empty.hidden = visible > 0;
         });
         q('#workspace').querySelectorAll('[data-tree-toggle]').forEach(button => button.onclick = () => {
             const children = button.closest('[data-tree-node]')?.querySelector(':scope > [data-tree-children]');
@@ -867,11 +1591,14 @@
         });
         const workspace = q('#workspace');
         workspace.oninput = event => updateDraftField(event.target);
+        workspace.addEventListener('stemcraft:script-edit', markScriptDraft);
         workspace.onchange = event => {
             updateDraftField(event.target);
             if (event.target.matches('[data-config-key]')) renameDataKey(event.target);
         };
     }
+
+    function markScriptDraft() { viewDraftDirty = true; }
 
     function updateDraftField(element) {
         if (element?.hasAttribute('data-config-value') && activeData?.state) {
@@ -885,7 +1612,7 @@
             } catch (error) { notice(error.message, true); }
             return;
         }
-        if (!element || !element.name || !element.closest('[data-view-form]')) return;
+        if (!element || !element.name || isDisabled(element) || !element.closest('[data-view-form]')) return;
         if (!element.dataset.stateBound || !activeData?.state) {
             if (!['submit', 'button'].includes(element.type)) viewDraftDirty = true;
             return;
@@ -913,29 +1640,68 @@
         renderModule();
     }
 
-    function connectConfigEvents() {
-        if (!window.EventSource || configEvents) return;
-        configEvents = new EventSource(base + '/api/events');
-        configEvents.addEventListener('config.change', () => {
+    function viewSignature(data) {
+        return JSON.stringify(data, (key, value) => key === 'itemLease' && value?.id ? {id:value.id} :
+            value && typeof value === 'object' && !Array.isArray(value)
+                ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+    }
+
+    function editorInteractionInProgress() {
+        return pendingViewWrites > 0 || !!q('dialog[open], [data-saving="true"]') ||
+            [...q('#workspace').querySelectorAll('[data-rule-list] input')].some(input => input.ruleIsDragging?.());
+    }
+
+    async function checkConfigChanges() {
+        if (document.hidden || configCheckInFlight || !activeData || editorInteractionInProgress()) return;
+        configCheckInFlight = true;
+        const sequence = viewLoadSequence;
+        try {
+            await checkItemLease(sequence);
+            if (sequence !== viewLoadSequence || (itemLease?.lost && viewDraftDirty)) return;
+            const {revision} = await request(base + '/api/revision', {cache:'no-store'});
+            if (sequence !== viewLoadSequence || revision === configRevision || editorInteractionInProgress()) return;
+            const data = await loadModuleData(activeId, activeQuery);
+            if (sequence !== viewLoadSequence || editorInteractionInProgress()) return;
+            const signature = viewSignature(data);
+            configRevision = revision;
+            if (signature === savedViewSignature) return;
             if (viewDraftDirty) {
-                draftConflictNotice('The configuration changed on the server. Your unsaved edits were preserved.');
+                if (signature !== lastWarnedView) {
+                    lastWarnedView = signature;
+                    draftConflictNotice('This page changed elsewhere. Your unsaved edits are still here.');
+                }
                 return;
             }
-            if (activeId) openModule(activeId, activeQuery);
-        });
+            savedViewSignature = signature;
+            activeData = data;
+            renderModule();
+        } catch { /* A brief disconnect must not clear or replace the editor. */ }
+        finally { configCheckInFlight = false; }
     }
 
     async function boot() {
         try {
             modules = await request(base + '/api/modules');
             if (!modules.length) throw new Error('No editors are available for this link.');
-            const route = new URLSearchParams(location.search);
-            const requestedModule = route.get('module');
-            const requestedQuery = Object.fromEntries([...route.entries()].filter(([key]) => key !== 'module'));
-            activeId = modules.some(module => module.id === requestedModule) ? requestedModule : modules[0].id;
-            renderNav();
-            await openModule(activeId, activeId === requestedModule ? requestedQuery : {});
-            connectConfigEvents();
+            window.addEventListener('popstate', () => {
+                const {id, query} = readEditorRoute();
+                openModule(id, query, 'none');
+            });
+            const {id, query} = readEditorRoute();
+            const live = document.body.dataset.editorPreview !== "true";
+            if (live) {
+                try { ({revision:configRevision} = await request(base + '/api/revision', {cache:'no-store'})); }
+                catch { /* Try again after the initial view opens. */ }
+            }
+            await openModule(id, query, 'replace');
+            if (live) {
+                window.setInterval(checkConfigChanges, 2000);
+                window.setInterval(renewActiveItemLease, 5000);
+                document.addEventListener('visibilitychange', () => {
+                    renewActiveItemLease();
+                    checkConfigChanges();
+                });
+            }
         } catch (error) {
             q('#workspace').innerHTML = '<div class="empty">' + esc(error.message) + '</div>';
             setStatus('Could not start', true);

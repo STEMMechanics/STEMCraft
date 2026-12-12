@@ -47,6 +47,7 @@ import dev.stemcraft.api.service.condition.ConditionService;
 import dev.stemcraft.api.service.distance.DistanceDifficultyService;
 import dev.stemcraft.api.service.loot.LootService;
 import dev.stemcraft.api.service.ability.ItemAbilityService;
+import dev.stemcraft.service.rules.RulesServiceImpl;
 import dev.stemcraft.api.service.itemeditor.ItemEditorService;
 import dev.stemcraft.service.command.CommandServiceImpl;
 import dev.stemcraft.service.message.MessageServiceImpl;
@@ -157,6 +158,7 @@ public final class STEMCraft extends JavaPlugin {
     private ConditionServiceImpl conditions;
     private LootServiceImpl loot;
     private ItemAbilityServiceImpl itemAbilities;
+    private RulesServiceImpl rules;
     private ItemEditorServiceImpl itemEditor;
     private DistanceDifficultyService distanceDifficulty;
 
@@ -268,6 +270,7 @@ public final class STEMCraft extends JavaPlugin {
         punishments = new PunishmentServiceImpl(this, api);
         recipes = new RecipeServiceImpl(this, api);
         loot = new LootServiceImpl(this, api);
+        rules = new RulesServiceImpl(this, api);
         itemAbilities = new ItemAbilityServiceImpl(this, api);
         itemEditor = new ItemEditorServiceImpl(this, api);
         regions = new RegionServiceImpl(this, api);
@@ -310,6 +313,7 @@ public final class STEMCraft extends JavaPlugin {
         profanityFilter.onEnable();
         punishments.onEnable();
         recipes.onEnable();
+        rules.onEnable();
         loot.onEnable();
         itemAbilities.onEnable();
         itemEditor.onEnable();
@@ -425,6 +429,7 @@ public final class STEMCraft extends JavaPlugin {
         Collections.reverse(featuresToDisable);
         for (BaseFeature feature : featuresToDisable) {
             try {
+                feature.stopLiveSettings();
                 feature.onDisable();
             } catch (RuntimeException exception) {
                 getLogger().log(java.util.logging.Level.SEVERE, "Could not disable feature " + feature.id(), exception);
@@ -440,6 +445,7 @@ public final class STEMCraft extends JavaPlugin {
         disableService(loot);
         disableService(itemAbilities);
         disableService(itemEditor);
+        disableService(rules);
         disableService(contentPacks);
         disableService(conditions);
         disableService(selections);
@@ -669,12 +675,13 @@ public final class STEMCraft extends JavaPlugin {
      * Load a specific STEMCraft Feature if enabled.
      */
     private void loadFeature(BaseFeature feature) {
-        if(!feature.isEnabled()) {
+        if(!feature.isEnabled() && !feature.canEnableLive()) {
             debug("STEMCRAFT_FEATURE_DISABLED", "name", feature.id());
             return;
         }
 
         feature.onEnable();
+        feature.startLiveSettings();
         if (feature instanceof dev.stemcraft.feature.StemBotFeature bot) stemBot = bot;
         if (feature instanceof CometFeature cometFeature) {
             comets = cometFeature;
@@ -725,6 +732,8 @@ public final class STEMCraft extends JavaPlugin {
 
     private void loadMiniGame(BaseMiniGame miniGame) {
         miniGame.onLoad();
+        var definition = miniGame.editorDefinition();
+        if (definition != null) editorWeb.registerMinigameSettings(definition);
         loadedMiniGameIds.add(miniGame.getClass().getSimpleName());
     }
 
