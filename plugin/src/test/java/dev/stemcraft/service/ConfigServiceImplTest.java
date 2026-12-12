@@ -9,6 +9,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -115,19 +116,25 @@ class ConfigServiceImplTest {
         Path file = tempDir.resolve("watched.yml");
         Files.writeString(file, "value: before\n");
         service.onEnable();
-        var config = service.load(file.toFile(), false);
-        assertTrue(config != null);
+        try {
+            var config = service.load(file.toFile(), false);
+            assertTrue(config != null);
 
-        CountDownLatch changed = new CountDownLatch(1);
-        var subscription = service.onChange(file.toFile(), event -> {
-            if (event.origin() == ConfigChangeOrigin.EXTERNAL) changed.countDown();
-        });
-        Files.writeString(file, "value: after\n");
+            CountDownLatch changed = new CountDownLatch(1);
+            try (var subscription = service.onChange(file.toFile(), event -> {
+                if (event.origin() == ConfigChangeOrigin.EXTERNAL) changed.countDown();
+            })) {
+                // Publish the complete edit in one step. A truncate-and-write can
+                // notify the watcher while the YAML file is still empty.
+                Path replacement = Files.writeString(tempDir.resolve("watched.tmp"), "value: after\n");
+                Files.move(replacement, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 
-        assertTrue(changed.await(3, TimeUnit.SECONDS));
-        assertEquals("after", config.getString("value", ""));
-        subscription.close();
-        service.onDisable();
+                assertTrue(changed.await(3, TimeUnit.SECONDS), "Expected external config change notification");
+                assertEquals("after", config.getString("value", ""));
+            }
+        } finally {
+            service.onDisable();
+        }
     }
 
     @Test
