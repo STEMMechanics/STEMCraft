@@ -98,10 +98,12 @@ class ItemScriptTextTest {
                               op: text-equals
                               left: {property: player-team, kind: player}
                               right: {property: player-team, kind: owner}
-                            then:
-                              - heal: {player: current, hearts: 2}
+                          then:
+                            - heal: {player: current, hearts: 2}
             """);
-        var field = ItemUseScriptEditor.editor(yaml.get("scriptblocks"),null);
+        var nativeScript = yaml.get("scriptblocks");
+        ItemScriptBlocksFeature.validateScriptBlocks(nativeScript, "lantern");
+        var field = ItemUseScriptEditor.editor(nativeScript,null);
         assertEquals("rule-list",field.type());
         var saved = ItemUseScriptEditor.toNative(new Gson().fromJson(field.value(),List.class));
         var program = ItemScriptProgram.compileEvents(saved,"lantern")
