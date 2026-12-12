@@ -15,6 +15,9 @@ softdepend:
   - Pl3xMap
   - PlotSquared
 permissions:
+  stemcraft.command.world.trim:
+    description: Preview, protect and explicitly confirm offline world trims
+    default: op
   stemcraft.command.itemgrants:
     description: Manage configurable item grants
     default: op

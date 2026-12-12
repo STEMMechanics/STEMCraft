@@ -100,6 +100,10 @@ public class WorldCommand {
                 .tabCompletion("create", "", "{world-generators}", "{world-generator-options:$2}")
                 .tabCompletion("create", "", "{world-generators}", "{world-generator-options:$2}", "seed:{int}")
                 .tabCompletion("delete", "{world-command-any}")
+                .tabCompletion("trim", "{world-command-any}")
+                .tabCompletion("trim", "{world-command-any}", "confirm")
+                .tabCompletion("trim", "{world-command-any}", "keep", "{int}", "{int}")
+                .tabCompletion("trim", "{world-command-any}", "unkeep", "{int}", "{int}")
                 .tabCompletion("info")
                 .tabCompletion("info", "{world-command-any}")
                 .tabCompletion("displayname", "{world-command-any}")
@@ -158,6 +162,7 @@ public class WorldCommand {
         switch(ctx.getArg(0).toLowerCase(Locale.ROOT)) {
             case "create" -> handleSubCommandCreate(ctx);
             case "delete" -> handleSubCommandDelete(ctx);
+            case "trim" -> worldService.handleTrim(ctx);
             case "info" -> handleSubCommandInfo(ctx);
             case "displayname" -> handleSubCommandDisplayName(ctx);
             case "load" -> handleSubCommandLoad(ctx);
