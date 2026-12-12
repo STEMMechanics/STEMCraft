@@ -79,7 +79,14 @@
         .sidebar-note { margin: 0; color: var(--muted); font-size: .82rem; line-height: 1.45; }
         .module-nav, .module-nav-groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: .2rem; }
         .module-nav .sidebar-console { margin-block-start: .1rem; }
-        .module-nav .module-nav-link > span:last-child { min-width: 0; line-height: 1.25; overflow-wrap: normal; }
+        /* Keep long labels from changing the row height as the sidebar narrows or widens. */
+        .module-nav .module-nav-link > span:last-child {
+            min-width: 0;
+            line-height: 1.25;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
         .module-nav .module-nav-section { display: grid; gap: .22rem; min-width: 0; }
         .module-nav .module-nav-section + .module-nav-section {
             margin-top: .4rem;

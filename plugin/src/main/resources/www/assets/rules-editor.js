@@ -119,7 +119,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
         'block-at-location':'Gets the block at a location, including air. It does not load new chunks.',
         'location-of':'Gets the X, Y and Z location of a player, placed block, mob, NPC or item in the world. A plain item ID has no location.',
         'offset-position':'Makes a new location by moving X, Y and Z blocks from the starting location.',
-        'place-workshop-block':'Places wool or a flower in air. It needs Creative mode and permission to build there.',
+        'place-workshop-block':'Places wool, a poppy or a dandelion in air, up to 8 blocks away. Requires Creative mode, ScriptBlocks placement permission and permission to build there.',
         'flash-lamp':'Makes an unlit redstone lamp look lit for a second to nearby players. It does not change the block or power redstone.',
         'hide-floor-tile':'Temporarily removes a wool block and then restores it. Only works at locations set up by the server admin.',
         'switch-stage-lamp-on':'Lights a redstone lamp. Only works at lamp locations set up by the server admin.',

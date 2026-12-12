@@ -532,7 +532,7 @@
                 '"><button class="module-nav-link' + (active ? ' active' : '') + '" data-module="' + esc(module.id) +
                 '" type="button" aria-label="' + esc(module.title) + '"' + (active && !items.some(item => item.active) ? ' aria-current="page"' : '') +
                 '><span class="module-icon" aria-hidden="true">' + iconSvg(module.icon) +
-                '</span><span>' + esc(module.title) + '</span></button>' + submenu + '</div>';
+                '</span><span title="' + esc(module.title) + '">' + esc(module.title) + '</span></button>' + submenu + '</div>';
         };
         const remaining = new Map(menuModules().map(module => [module.id, module]));
         const sections = MENU_GROUPS.map(([label, ids]) => [label, ids.flatMap(id => {
