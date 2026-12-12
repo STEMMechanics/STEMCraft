@@ -117,6 +117,30 @@ class AttachedScriptsTest {
     }
 
     @Test
+    void wornArmourConditionUsesExplicitPlayersCrouchState() {
+        var player = mock(org.bukkit.entity.Player.class);
+        when(player.isOnline()).thenReturn(true);
+        when(player.getMaximumAir()).thenReturn(300);
+        var boots = program("armour-worn",Map.of("type","if-expression",
+            "test",Map.of("op","is-player-crouching","player","owner"),
+            "children",List.of(Map.of("type","set-player-air","who","owner","amount",120))));
+        var field = AttachedScripts.editor("boots",boots,AttachedScripts.Profile.ARMOUR);
+        assertTrue(field.value().contains("is-player-crouching"));
+        var executable = AttachedScripts.compile(boots,AttachedScripts.Profile.ARMOUR);
+        executable.run(AttachedScripts.Hat.ARMOUR_WORN,player,null,player,null);
+        verify(player,never()).setRemainingAir(anyInt());
+        when(player.isSneaking()).thenReturn(true);
+        executable.run(AttachedScripts.Hat.ARMOUR_WORN,player,null,player,null);
+        verify(player).setRemainingAir(120);
+        when(player.isOnline()).thenReturn(false);
+        assertFalse(RulePlayerData.isCrouching(player));
+        assertFalse(RulePlayerData.isCrouching(null));
+        assertThrows(IllegalArgumentException.class, () -> AttachedScripts.compile(program("armour-worn",
+            Map.of("type","if-expression","test",Map.of("op","is-player-crouching"),
+                "children",List.of(Map.of("type","say","message","No player connected")))),AttachedScripts.Profile.ARMOUR));
+    }
+
+    @Test
     void swordDamageUsesPostMitigationHealthLostInsteadOfOverkill() {
         assertEquals(1.5, AttachedScripts.appliedDamageHearts(4, 3));
         assertEquals(1, AttachedScripts.appliedDamageHearts(2, 20));

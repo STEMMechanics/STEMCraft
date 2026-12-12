@@ -179,7 +179,7 @@ public final class RuleVariables {
                 yield Map.of("kind","text","value",text);
             }
             case "condition" -> {
-                if (!(input instanceof Map<?,?> condition) || !java.util.Set.of("random-chance","has-respawn-point","variable-truth","boolean","is-player-online","number-compare","text-equals","position-compare").contains(String.valueOf(condition.get("op"))))
+                if (!(input instanceof Map<?,?> condition) || !java.util.Set.of("random-chance","has-respawn-point","variable-truth","boolean","is-player-online","is-player-crouching","number-compare","text-equals","position-compare").contains(String.valueOf(condition.get("op"))))
                     throw new IllegalArgumentException("Connect a supported item condition.");
                 String op = String.valueOf(condition.get("op"));
                 if ("position-compare".equals(op)) yield Map.of("kind",kind,"value",RulePositions.normalizeItemComparison(condition));
@@ -191,6 +191,9 @@ public final class RuleVariables {
                 if ("boolean".equals(op) && condition.get("value") instanceof Boolean supplied)
                     yield Map.of("kind",kind,"value",Map.of("op",op,"value",supplied));
                 if ("has-respawn-point".equals(op)) yield Map.of("kind",kind,"value",Map.of("op",op));
+                if ("is-player-crouching".equals(op))
+                    yield Map.of("kind",kind,"value",Map.of("op",op,"player",
+                        RuleExpressions.itemCrouchPlayer(condition.get("player"))));
                 if ("is-player-online".equals(op))
                     yield Map.of("kind",kind,"value",Map.of("op",op,"name",
                         RuleExpressions.basicOnlineNameOperand(condition.get("name"))));

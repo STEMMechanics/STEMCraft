@@ -22,7 +22,6 @@ final class ConsumableScriptBlocks {
     static final String ACTIVE = "active-for";
     private static final Set<String> BLOCK_CATEGORIES = Set.of("#ore", "#logs", "#leaves", "#stone", "#sand", "#soil", "#wool");
     private static final List<String> TOOL_CHOICES = List.of("#any", "#hand", "#pickaxe", "#shovel", "#axe", "#hoe", "#shears", "#sword");
-    private static final List<String> PLAYER_EFFECTS = List.of("speed","jump_boost","night_vision","slow_falling","water_breathing","fire_resistance");
     private static final Set<String> LEGACY_PALETTE = Set.of("repeat", "on-mine", "if-ore", "if-block-matches", "if-player-hurt", "for-each-nearby-player", "when-block-break");
 
     enum Context { CONSUME, ACTIVE, TIMER, TARGET, MINING, EXPLOSION, ITEM_DROPS, WALK, DAMAGE }
@@ -78,7 +77,7 @@ final class ConsumableScriptBlocks {
         new Block("give-effect", "give", "target", PEOPLE, null, List.of(
             new Field("effect","Effect",1,40,"speed"),num("level","Level",1,3,1),
             num("duration","Duration",1,30,10))),
-        new Block("set-player-air", "set air of", "target", PEOPLE, null, List.of(
+        new Block("set-player-air", "set remaining air of", "target", PEOPLE, null, List.of(
             new Field("who","Player",0,0,"owner"), num("amount","Air ticks",0,Integer.MAX_VALUE,300))),
         new Block("set-player-food", "set food level of", "target", PEOPLE, null, List.of(
             new Field("who","Player",0,0,"owner"), num("amount","Food points",0,20,20))),
@@ -167,16 +166,16 @@ final class ConsumableScriptBlocks {
             "event-values", consumableEventValues(block.id()),
             "inherits-context", inheritsContext(block), "context-warning", contextWarning(block),
             "nested-warning", playerLoop(block.id()) ? NEARBY_NESTING : "",
-            "fields", block.fields().stream().map(f -> Map.of("id", f.id(), "label", switch (f.id()) { case "level" -> "level"; case "duration" -> "for"; case "name" -> switch (block.id()) {
+            "fields", block.fields().stream().map(f -> Map.of("id", f.id(), "label", switch (f.id()) { case "effect" -> "status effect"; case "level" -> "level"; case "duration" -> "for"; case "name" -> switch (block.id()) {
                     case "add-player-to-list" -> "to list";
                     case "remove-player-from-list" -> "from list";
                     default -> "";
                 }; default -> ""; },
                 "suffix", switch (f.id()) { case "every","duration" -> "sec"; case "times" -> "times"; case "radius" -> "blocks"; case "hearts" -> "♥"; default -> ""; },
                 "min", f.min(), "max", f.max(), "kind", switch (f.id()) { case "mode" -> "logic"; case "matches" -> "matches";
-                    case "position" -> "position"; case "flower" -> "flower"; case "entity" -> "entity"; case "stack" -> "mutable-stack"; case "amount" -> "number-value";
-                    case "mob","effect" -> "choice"; case "who" -> "heal-target"; case "hearts" -> "number-value"; case "message" -> "say-value";
-                    case "variable-name" -> "variable-name"; case "variable-value" -> "variable-value"; case "name" -> "list-name"; case "list" -> "player-list"; case "recipients" -> "recipients"; case "tool" -> "tool"; case "block" -> "block"; case "test" -> "expression"; default -> f.isNumber() ? "number" : "text"; }, "initial", f.initial(), "choices", switch(f.id()) { case "mob" -> RuleMobSpawns.TYPES; case "effect" -> PLAYER_EFFECTS; default -> List.of(); })).toList()))
+                    case "position" -> "position"; case "flower" -> "action-message"; case "entity" -> "entity"; case "stack" -> "mutable-stack"; case "amount" -> "number-value";
+                    case "mob","effect" -> "action-message"; case "who" -> "heal-target"; case "hearts" -> "number-value"; case "message" -> "say-value";
+                    case "variable-name" -> "variable-name"; case "variable-value" -> "variable-value"; case "name" -> "list-name"; case "list" -> "player-list"; case "recipients" -> "recipients"; case "tool" -> "tool"; case "block" -> "block"; case "test" -> "expression"; default -> f.isNumber() ? "number" : "text"; }, "initial", f.initial())).toList()))
             .map(ConsumableScriptBlocks::withEventHeading)).toList();
     }
 
@@ -219,9 +218,9 @@ final class ConsumableScriptBlocks {
                         "tooltip","Connect a block or item stack to read its Minecraft material ID."),
                     Map.of("id","entry-count","label","amount of","kind","number","category","list",
                         "tooltip","Connect an item stack to count the items in that stack."),
-                    Map.of("id","entry-block","label","block in loop","kind","block-object","category","list","entry-types",List.of("block"),
+                    Map.of("id","entry-block","label","current block","kind","block-object","category","list","entry-types",List.of("block"),
                         "warning","Use the block from a loop over blocks."),
-                    Map.of("id","entry-item","label","item stack in loop","kind","item-object","category","list","entry-types",List.of("item"),
+                    Map.of("id","entry-item","label","current item stack","kind","item-object","category","list","entry-types",List.of("item"),
                         "warning","Use the item stack from a loop over items."),
                     Map.of("id","player-health","label","player health","kind","number","category","target","tooltip","Current player’s health in hearts.","entry-types",List.of("player")),
                     Map.of("id","player-max-health","label","player max health","kind","number","category","target","tooltip","Current player’s maximum health in hearts.","entry-types",List.of("player")),
@@ -908,16 +907,12 @@ final class ConsumableScriptBlocks {
                     if (!Set.of("owner","current").contains(value) && !TypedProcedures.isAlias(value))
                         throw new IllegalArgumentException("Choose me or the current target.");
                     args.put("who",value);
-                } else if ("mob".equals(field.id()) || "effect".equals(field.id())) {
-                    var choices = "mob".equals(field.id()) ? RuleMobSpawns.TYPES : PLAYER_EFFECTS;
-                    if (!choices.contains(value)) throw new IllegalArgumentException("Choose a " + field.id() + " from the list.");
-                    args.put(field.id(), value);
+                } else if ("mob".equals(field.id())) {
+                    args.put(field.id(),RuleMobSpawns.vanillaSource(value,false));
+                } else if ("effect".equals(field.id())) {
+                    args.put(field.id(),RuleEffectNames.source(value,false));
                 } else if ("flower".equals(field.id())) {
-                    String flower=selector(value,Set.of(),"flower");
-                    if (!Set.of("dandelion","poppy","blue_orchid","allium","azure_bluet","red_tulip","orange_tulip",
-                        "white_tulip","pink_tulip","oxeye_daisy","cornflower","lily_of_the_valley","torchflower").contains(flower))
-                        throw new IllegalArgumentException("Choose a small flower.");
-                    args.put(field.id(),flower);
+                    args.put(field.id(),RuleFlowers.source(value,false,false));
                 } else if ("position".equals(field.id())) {
                     args.put(field.id(),RulePositions.normalize(value));
                 } else if ("entity".equals(field.id())) {
@@ -1004,7 +999,7 @@ final class ConsumableScriptBlocks {
                                                                         int[] count,boolean contextChecks,boolean nearby) {
         var source = operand.expression();
         Object normalized;
-        if (source instanceof Map<?, ?> map && Set.of("item-reference","world","material","block-reference").contains(String.valueOf(map.get("kind"))))
+        if (source instanceof Map<?, ?> map && Set.of("item-reference","world","material","block-reference","block-at").contains(String.valueOf(map.get("kind"))))
             normalized = TypedProcedures.objectOperand(map);
         else normalized = normalizeMessage(source,context,contextChecks);
         String inferred = TypedProcedures.inferType(normalized);

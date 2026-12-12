@@ -134,6 +134,30 @@ class ItemScriptTextTest {
     }
 
     @Test
+    void itemEditorRoundTripChecksTheCrouchingLoopPlayerNotTheHolder() {
+        var script = List.of(Map.of("event","item-while-held","do",List.of(Map.of("for-each-world",Map.of(
+            "list",Map.of("kind","players-in-range","radius",5,"position",Map.of("kind","owner"),"exclude-owner",true),
+            "do",List.of(Map.of("if",Map.of("is-player-crouching","player"),
+                "then",List.of(Map.of("heal",Map.of("player","current","hearts",2))))))))));
+        var field = ItemUseScriptEditor.editor(script,null);
+        assertEquals("rule-list",field.type());
+        assertTrue(field.value().contains("is-player-crouching"));
+        var saved = ItemUseScriptEditor.toNative(new Gson().fromJson(field.value(),List.class));
+        var program = ItemScriptProgram.compileEvents(saved,"boots").get(ItemScriptProgram.Trigger.WHILE_HELD).program();
+        var context = mock(ItemScriptProgram.Context.class);
+        var holder = injuredPlayer("Holder");
+        var crouching = injuredPlayer("Crouching");
+        var standing = injuredPlayer("Standing");
+        when(crouching.isSneaking()).thenReturn(true);
+        when(context.player()).thenReturn(holder);
+        when(context.nearbyPlayers(null,5,true)).thenReturn(List.of(crouching,standing));
+        program.run(context);
+        verify(crouching).setHealth(14);
+        verify(standing,never()).setHealth(anyDouble());
+        verify(holder,never()).setHealth(anyDouble());
+    }
+
+    @Test
     void itemTeamReportersRequireAPlayerAndValidateRoundKeys() {
         var round = Map.of("property","round-team:lab:arena","kind","owner");
         assertEquals(round,RuleExpressions.basicTextOperand(round));

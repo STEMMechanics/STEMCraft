@@ -50,6 +50,10 @@ public final class RulePlayerData {
         else storage.set(ROOT,PersistentDataType.TAG_CONTAINER,data);
     }
 
+    public static boolean isCrouching(Object target) {
+        return target instanceof Player player && player.isOnline() && player.isSneaking();
+    }
+
     public static String team(Player player) {
         if (player == null) return "";
         var manager = Bukkit.getScoreboardManager();

@@ -224,6 +224,7 @@ final class TypedProcedures {
         String kind = String.valueOf(value.get("kind"));
         Object raw = value.get("value");
         return switch (kind) {
+            case "block-at" -> Map.of("kind",kind,"value",RulePositions.normalize(raw));
             case "item-reference", "block-reference" -> {
                 if (!(raw instanceof String source) || !(isAlias(source) || source.matches("(block|tool|entry-item|entry-block|held-(main|off)(-owner)?)")))
                     throw invalid("Connect an item or block supplied by this event or loop.");
@@ -255,6 +256,7 @@ final class TypedProcedures {
             case "number","text","material","category","world" -> String.valueOf(map.get("kind"));
             case "condition" -> "boolean";
             case "position" -> "location";
+            case "block-at" -> "block";
             case "list-value" -> "list";
             case "mob-reference" -> Set.of("owner","player").contains(map.get("value")) ? "player" : null;
             case "object" -> map.get("value") instanceof Map<?,?> object

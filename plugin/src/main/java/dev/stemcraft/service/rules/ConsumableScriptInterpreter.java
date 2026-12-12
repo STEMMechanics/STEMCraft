@@ -284,7 +284,7 @@ final class ConsumableScriptInterpreter<P> {
         },(selected,steps) -> entity(selected,owner,player,event,entry) instanceof org.bukkit.entity.Player target
             ? RulePositions.inFront(target.getLocation(),steps) : null,
             raw -> RuleExpressions.numberValue(raw,n -> number(n,owner,player,event.lists(),event,entry),
-                (property,object) -> objectText(property,object,owner,player,"","",event,entry)));
+                objectValues(owner,player,"","",event,entry)));
         if (located != null && located.world() == null && event.inputs().get("location") instanceof org.bukkit.Location origin)
             return new RulePositions.Point(located.x(),located.y(),located.z(),origin.getWorld().getUID());
         return located;
@@ -322,6 +322,12 @@ final class ConsumableScriptInterpreter<P> {
         return Map.of("radius",query.get("radius"),"exclude-owner",query.get("exclude-owner"),"position",Map.copyOf(coordinates));
     }
 
+    private String mobTypeText(Object source,P owner,P target,Map<String,List<Entry<P>>> lists,EventValues<P> event,Entry<P> entry) {
+        return RuleExpressions.textValue(source,
+            objectValues(owner,target,"","",event,entry),
+            value -> number(value,owner,target,lists,event,entry));
+    }
+
     private double number(Map<?,?> value,P owner,P target,Map<String,List<Entry<P>>> lists,EventValues<P> event,Entry<P> entry) {
         P selected = selectPlayer(value.get("player"),owner,target,event);
         return switch (String.valueOf(value.get("reporter"))) {
@@ -343,15 +349,17 @@ final class ConsumableScriptInterpreter<P> {
                 yield left == null || right == null || !left.sameWorld(right) ? Double.NaN
                     : Math.hypot(Math.hypot(left.x()-right.x(),left.y()-right.y()),left.z()-right.z());
             }
-            case RuleMobCounts.RANGE, RuleMobCounts.TYPE_RANGE ->
-                RuleMobCounts.nearby(entity("owner",owner,target,event,entry),
-                    position((Map<?,?>)value.get("position"),owner,target,event,entry),
-                    RuleExpressions.numberValue(value.get("radius"),r -> number(r,owner,target,lists,event,entry),
-                        (property,object) -> objectText(property,object,owner,target,"","",event,entry)),
-                    (String)value.get("mob-type"));
+            case RuleMobCounts.RANGE, RuleMobCounts.TYPE_RANGE -> {
+                var actor = entity("owner",owner,target,event,entry);
+                var point = position((Map<?,?>)value.get("position"),owner,target,event,entry);
+                double radius = RuleExpressions.numberValue(value.get("radius"),r -> number(r,owner,target,lists,event,entry),
+                    objectValues(owner,target,"","",event,entry));
+                yield RuleMobCounts.RANGE.equals(value.get("reporter")) ? RuleMobCounts.nearby(actor,point,radius,null)
+                    : RuleMobCounts.nearbyByType(actor,point,radius,mobTypeText(value.get("mob-type"),owner,target,lists,event,entry));
+            }
             case RuleMobCounts.TYPE_LIST -> RuleMobCounts.inList(
                 list((Map<?,?>)value.get("list"),owner,target,lists,event,entry).stream().map(element -> element.mob()).toList(),
-                (String)value.get("mob-type"));
+                mobTypeText(value.get("mob-type"),owner,target,lists,event,entry));
             case "slime-size" -> entity(String.valueOf(value.get("subject")),owner,target,event,entry)
                 instanceof org.bukkit.entity.Slime slime ? slime.getSize() : Double.NaN;
             case "player-health" -> host.health(selected);
@@ -398,6 +406,12 @@ final class ConsumableScriptInterpreter<P> {
         return id.contains(":") || "legacy-entry".equals(object) ? id : "minecraft:" + id;
     }
 
+    private RuleExpressions.ObjectTextLookup objectValues(P owner,P target,String brokenBlock,String heldTool,
+                                                           EventValues<P> event,Entry<P> entry) {
+        return RuleExpressions.withBlockAt((property,object) -> objectText(property,object,owner,target,brokenBlock,heldTool,event,entry),
+            pos -> RuleWorldActions.blockAt(entity("owner",owner,target,event,entry),position(pos,owner,target,event,entry)));
+    }
+
     private String objectText(String property,String object,P owner,P target,String brokenBlock,String heldTool,EventValues<P> values,Entry<P> entry) {
         if ("mob-tag".equals(property)) return RuleMobActions.tagOf(entity(object,owner,target,values,entry));
         if ("custom-mob-id".equals(property)) return RuleMobSpawns.customIdOf(entity(object,owner,target,values,entry));
@@ -417,6 +431,8 @@ final class ConsumableScriptInterpreter<P> {
         }
         if ("held-item".equals(property)) return host.heldItem(target,object);
         if ("held-item-of-event-player".equals(property)) return host.heldItem(owner,object);
+        if ("is-player-crouching".equals(property))
+            return String.valueOf(RulePlayerData.isCrouching(selectPlayer(object,owner,target,values)));
         if ("player-online".equals(property)) {
             for (P candidate : host.onlinePlayers()) {
                 if (object.equalsIgnoreCase(host.playerName(candidate)) && host.canMessagePlayer(candidate)) return "true";
@@ -488,7 +504,7 @@ final class ConsumableScriptInterpreter<P> {
     private boolean condition(Map<?,?> value,P owner,P target,String block,String tool,Map<String,List<Entry<P>>> lists,EventValues<P> event,Entry<P> entry) {
         return ConsumableScriptBlocks.test(value,block,tool,entry == null ? "" : entry.material(),event.damage() == null ? "" : event.damage().kind(),
             reporter -> number(reporter,owner,target,lists,event,entry),
-            (property,object) -> objectText(property,object,owner,target,block,tool,event,entry),
+            objectValues(owner,target,block,tool,event,entry),
             pos -> {
                 var point = position(pos,owner,target,event,entry);
                 var actor = entity("owner",owner,target,event,entry);
@@ -510,13 +526,13 @@ final class ConsumableScriptInterpreter<P> {
             case RuleVariables.GET -> event.variables().textValue((String)value.get("name"));
             case RuleVariables.TYPE -> event.variables().type((String)value.get("name"));
             case "number" -> numberText(RuleExpressions.numberValue(input,r -> number(r,owner,target,lists,event,entry),
-                (property,object) -> objectText(property,object,owner,target,block,tool,event,entry)));
+                objectValues(owner,target,block,tool,event,entry)));
             case "position" -> {
                 var point = position((Map<?,?>)input,owner,target,event,entry);
                 yield point == null ? null : "x: " + numberText(point.x()) + ", y: " + numberText(point.y()) + ", z: " + numberText(point.z());
             }
             case "condition" -> String.valueOf(condition((Map<?,?>)input,owner,target,block,tool,lists,event,entry));
-            case "text", "object" -> RuleExpressions.textValue(input,(property,object) -> objectText(property,object,owner,target,block,tool,event,entry),
+            case "text", "object" -> RuleExpressions.textValue(input,objectValues(owner,target,block,tool,event,entry),
                 r -> number(r,owner,target,lists,event,entry));
             case "mob-reference" -> {
                 var mob=entity((String)input,owner,target,event,entry);
@@ -545,7 +561,7 @@ final class ConsumableScriptInterpreter<P> {
             case RuleVariables.TYPE -> RuleVariables.text(event.variables().type((String)value.get("name")));
             case "number" -> RuleVariables.number(RuleExpressions.numberValue(input,
                 r -> number(r,owner,target,lists,event,entry),
-                (property,object) -> objectText(property,object,owner,target,block,tool,event,entry)));
+                objectValues(owner,target,block,tool,event,entry)));
             case "position" -> RuleVariables.location(position((Map<?,?>)input,owner,target,event,entry));
             case "condition" -> RuleVariables.bool(condition((Map<?,?>)input,owner,target,block,tool,lists,event,entry));
             case "mob-reference" -> RuleVariables.mob(entity((String)input,owner,target,event,entry));
@@ -655,7 +671,7 @@ final class ConsumableScriptInterpreter<P> {
             Object input = node.get("value");
             value = switch (String.valueOf(node.get("kind"))) {
                 case "material" -> {
-                    String id = RuleExpressions.textValue(input,(property,object) -> objectText(property,object,owner,target,block,tool,scope,entry),
+                    String id = RuleExpressions.textValue(input,objectValues(owner,target,block,tool,scope,entry),
                         r -> number(r,owner,target,lists,scope,entry));
                     yield id == null || !id.matches("[a-zA-Z0-9_./:-]{1,80}") ? null
                         : new RuleVariables.Value(RuleVariables.Type.MATERIAL,id,null);
@@ -667,6 +683,14 @@ final class ConsumableScriptInterpreter<P> {
                         : Boolean.TRUE.equals(ref.get("world-entry")) ? entry == null ? null : entry.world()
                         : host.worldText(selectPlayer(ref.get("player"),owner,target,scope),"name");
                     yield world == null ? null : new RuleVariables.Value(RuleVariables.Type.WORLD,world,null);
+                }
+                case "block-at" -> {
+                    var found = RuleWorldActions.blockAt(entity("owner",owner,target,scope,entry),
+                        position((Map<?,?>)input,owner,target,scope,entry));
+                    if (found == null) yield null;
+                    var material = found.getType().getKey().toString();
+                    var point = RulePositions.Point.of(found.getLocation());
+                    yield new RuleVariables.Value(RuleVariables.Type.BLOCK,new BlockValue(material,point),material);
                 }
                 case "item-reference", "block-reference" -> {
                     String reference = String.valueOf(input);
@@ -768,14 +792,14 @@ final class ConsumableScriptInterpreter<P> {
                     if (!(chosen instanceof org.bukkit.entity.Player player) || !player.isOnline() || player.isDead()) break;
                     double amount = RuleExpressions.numberValue(block.args().get("amount"),
                         v -> number(v,owner,target,lists,values,entry),
-                        (property,object) -> objectText(property,object,owner,target,brokenBlock,heldTool,values,entry));
+                        objectValues(owner,target,brokenBlock,heldTool,values,entry));
                     RulePlayerLevels.write(block.type(),chosen,amount);
                 }
                 case "set-stack-amount" -> {
                     if (entry != null && entry.setAmount() != null) {
                         double amount = RuleExpressions.numberValue(block.args().get("amount"),
                             v -> number(v,owner,target,lists,values,entry),
-                            (property,object) -> objectText(property,object,owner,target,brokenBlock,heldTool,values,entry));
+                            objectValues(owner,target,brokenBlock,heldTool,values,entry));
                         if (!Double.isFinite(amount) || amount < 0 || amount != Math.rint(amount))
                             throw new IllegalArgumentException("Set stack amount needs a non-negative whole number.");
                         entry.setAmount().accept((int)Math.min(Integer.MAX_VALUE,amount));
@@ -823,10 +847,11 @@ final class ConsumableScriptInterpreter<P> {
                         execute(block.children(),owner,target,brokenBlock,heldTool,multiplier,lists,values,entry,fuel);
                 }
                 case "spawn-mob", RuleMobSpawns.CUSTOM -> {
-                    String mob = RuleMobSpawns.CUSTOM.equals(block.type()) ? block.text("custom-id") : block.text("mob");
+                    String mob = RuleMobSpawns.CUSTOM.equals(block.type()) ? block.text("custom-id")
+                        : RuleMobSpawns.vanillaId(mobTypeText(block.args().get("mob"),owner,target,lists,values,entry));
                     var point=position((Map<?,?>)block.args().get("position"),owner,target,values,entry);
                     var anchor = owner instanceof org.bukkit.entity.Entity actor ? actor : entity("mob",owner,target,values,entry);
-                    values.spawn().last = point == null ? null : owner != null ? host.spawnMobResult(owner,mob,point)
+                    values.spawn().last = point == null || mob == null ? null : owner != null ? host.spawnMobResult(owner,mob,point)
                         : anchor != null ? RuleMobSpawns.spawn(anchor,null,mob,point)
                         : RuleMobSpawns.spawnFrom(values.inputs().get("location") instanceof org.bukkit.Location origin ? origin : null,
                             null,mob,point);
@@ -837,12 +862,14 @@ final class ConsumableScriptInterpreter<P> {
                     "burn-in-sunlight", "no-sunlight-burning", "calm-mob", "wake-mob", "tag-mob", "scale-mob" -> {
                     var point = block.args().get("position") instanceof Map<?,?> pos ? position(pos,owner,target,values,entry) : null;
                     RuleMobActions.run(block.type(),block.args(),key -> entity(key,owner,target,values,entry),point,
-                        key -> itemStack(key,owner,target,values),entity("owner",owner,target,values,entry));
+                        key -> itemStack(key,owner,target,values),entity("owner",owner,target,values,entry),
+                        raw -> RuleExpressions.textValue(raw,objectValues(owner,target,brokenBlock,heldTool,values,entry),
+                            n -> number(n,owner,target,lists,values,entry)));
                 }
                 case RuleInventory.DROP -> {
                     double amount = RuleExpressions.numberValue(block.args().get("amount"),
                         n -> number(n,owner,target,lists,values,entry),
-                        (property,object) -> objectText(property,object,owner,target,brokenBlock,heldTool,values,entry));
+                        objectValues(owner,target,brokenBlock,heldTool,values,entry));
                     if (values.lists().get("items") instanceof DropList<?> drops && Double.isFinite(amount) && amount == Math.rint(amount)
                         && amount >= 1 && amount <= 64)
                         drops.addDrops(RuleInventory.material(block.args().get("material")),(int)amount);
@@ -852,7 +879,7 @@ final class ConsumableScriptInterpreter<P> {
                     boolean success = RuleInventory.run(block.type(),block.args(),player,
                         values.inputs().get("opened-container"),v -> RuleExpressions.numberValue(v,
                             n -> number(n,owner,target,lists,values,entry),
-                            (property,object) -> objectText(property,object,owner,target,brokenBlock,heldTool,values,entry)));
+                            objectValues(owner,target,brokenBlock,heldTool,values,entry)));
                     values.variables().set(block.text("result"),RuleVariables.bool(success));
                 }
                 case "place-workshop-block", "flash-lamp", "bounce-player", WorkshopFloor.ACTION, "switch-stage-lamp-on", "switch-stage-lamp-off", RuleWorldActions.PLANT_PLOT, RuleWorldActions.DROP_ITEM -> {
@@ -863,21 +890,37 @@ final class ConsumableScriptInterpreter<P> {
                     RuleWorldActions.run(block.type(),block.args(),actor,at,
                         origin != null ? origin.world() : actor == null ? null : actor.getWorld().getUID(),
                          raw -> RuleExpressions.numberValue(raw,n -> number(n,owner,target,lists,values,entry),
-                             (property,object) -> objectText(property,object,owner,target,brokenBlock,heldTool,values,entry)));
+                             objectValues(owner,target,brokenBlock,heldTool,values,entry)),
+                         raw -> RuleExpressions.textValue(raw,
+                             objectValues(owner,target,brokenBlock,heldTool,values,entry),
+                             operand -> number(operand,owner,target,lists,values,entry)));
                 }
                 case "play-sound", "show-particles" -> RuleSignals.run(block.type(), block.args(),
                     entity("owner",owner,target,values,entry),
-                    position((Map<?,?>)block.args().get("position"),owner,target,values,entry));
-                case "give-effect" -> host.giveEffect(target,block.text("effect"),block.number("level"),block.number("duration"));
+                    position((Map<?,?>)block.args().get("position"),owner,target,values,entry),
+                    raw -> RuleExpressions.textValue(raw,
+                        (property,object) -> objectText(property,object,owner,target,brokenBlock,heldTool,values,entry),
+                        operand -> number(operand,owner,target,lists,values,entry)));
+                case "give-effect" -> {
+                    String effect = RuleEffectNames.sharedName(RuleExpressions.textValue(block.args().get("effect"),
+                        objectValues(owner,target,brokenBlock,heldTool,values,entry),
+                        operand -> number(operand,owner,target,lists,values,entry)));
+                    if (effect != null) host.giveEffect(target,effect,block.number("level"),block.number("duration"));
+                }
                 case "plant-flower" -> {
                     var point=position((Map<?,?>)block.args().get("position"),owner,target,values,entry);
-                    if (point != null) host.plant(owner,block.text("flower"),point);
+                    if (point != null) {
+                        String flower = RuleFlowers.id(RuleExpressions.textValue(block.args().get("flower"),
+                            (property,object) -> objectText(property,object,owner,target,brokenBlock,heldTool,values,entry),
+                            raw -> number(raw,owner,target,lists,values,entry)),false);
+                        if (flower != null) host.plant(owner,flower,point);
+                    }
                 }
                 case "cancel-hit" -> { if (values.damage() != null) values.damage().cancel().run(); }
                 case "deal-damage" -> {
                     if (values.damage() != null) {
                         double amount=RuleExpressions.numberValue(block.args().get("hearts"),v -> number(v,owner,target,lists,values,entry),
-                            (property,object) -> objectText(property,object,owner,target,brokenBlock,heldTool,values,entry));
+                            objectValues(owner,target,brokenBlock,heldTool,values,entry));
                         if (Double.isFinite(amount) && amount > 0) values.damage().toDamager().accept(amount);
                     }
                 }
@@ -893,7 +936,7 @@ final class ConsumableScriptInterpreter<P> {
                 }
                 case "heal" -> {
                     double hearts = RuleExpressions.numberValue(block.args().get("hearts"),v -> number(v,owner,target,lists,values,entry),
-                            (property,object) -> objectText(property,object,owner,target,brokenBlock,heldTool,values,entry));
+                            objectValues(owner,target,brokenBlock,heldTool,values,entry));
                     P recipient = selectPlayer(block.args().get("who"),owner,target,values);
                     if (recipient != null && Double.isFinite(hearts) && hearts > 0) host.healExact(recipient,hearts);
                 }
@@ -916,7 +959,7 @@ final class ConsumableScriptInterpreter<P> {
                 }
                 case "multiply-drops" -> multiplier.accept(block.number("factor"));
                 default -> extensions.run(block,target,raw -> RuleExpressions.textValue(raw,
-                    (property,object) -> objectText(property,object,owner,target,brokenBlock,heldTool,values,entry),
+                    objectValues(owner,target,brokenBlock,heldTool,values,entry),
                     reporter -> number(reporter,owner,target,lists,values,entry)));
             }
         }

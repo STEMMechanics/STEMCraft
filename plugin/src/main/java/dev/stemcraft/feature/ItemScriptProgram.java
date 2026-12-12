@@ -12,9 +12,9 @@ import dev.stemcraft.service.rules.RuleRoundScore;
 import dev.stemcraft.service.rules.RuleWorldActions;
 import dev.stemcraft.service.rules.RuleWorlds;
 import org.bukkit.World;
+import dev.stemcraft.service.rules.RuleEffectNames;
 import dev.stemcraft.service.rules.RuleExpressions;
 import org.bukkit.Location;
-import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
 import org.bukkit.potion.PotionEffectType;
 
@@ -235,6 +235,7 @@ final class ItemScriptProgram {
                     case "random-chance" -> RuleExpressions.randomChance(numberValue(condition.get("percent"),ctx,frame));
                     case "number-compare" -> numberCompare(condition,ctx,frame);
                     case "text-equals" -> textCompare(condition,ctx,frame);
+                    case "is-player-crouching" -> isCrouching(condition.get("player"),ctx,frame);
                     case "is-player-online" -> playerOnline(ctx,textValue(condition.get("name"),ctx,frame));
                     default -> ctx.respawnPoint() != null;
                 });
@@ -245,7 +246,12 @@ final class ItemScriptProgram {
 
     private static String textValue(Object input, Context ctx, Frame frame) {
         return RuleExpressions.basicTextValue(input,frame.variables(),number -> numberValue(number,ctx,frame),
-            (property,object) -> worldText(property,object,ctx,frame));
+            worldObjects(ctx,frame));
+    }
+
+    private static RuleExpressions.ObjectTextLookup worldObjects(Context ctx,Frame frame) {
+        return RuleExpressions.withBlockAt((property,object) -> worldText(property,object,ctx,frame),
+            value -> RuleWorldActions.blockAt(ctx.player(),location(value,ctx,frame)));
     }
 
     private static World playerWorld(Context ctx) {
@@ -283,10 +289,13 @@ final class ItemScriptProgram {
     private static double extraNumber(Map<?,?> source, Context ctx, Frame frame) {
         String reporter = String.valueOf(source.get("reporter"));
         if (RuleMobCounts.TYPE_LIST.equals(reporter))
-            return RuleMobCounts.inList(list((Map<?,?>)source.get("list"),ctx,frame),(String)source.get("mob-type"));
-        if (RuleMobCounts.RANGE.equals(reporter) || RuleMobCounts.TYPE_RANGE.equals(reporter))
-            return RuleMobCounts.nearby(ctx.player(),location((Map<?,?>)source.get("position"),ctx,frame),
-                numberValue(source.get("radius"),ctx,frame),(String)source.get("mob-type"));
+            return RuleMobCounts.inList(list((Map<?,?>)source.get("list"),ctx,frame),textValue(source.get("mob-type"),ctx,frame));
+        if (RuleMobCounts.RANGE.equals(reporter) || RuleMobCounts.TYPE_RANGE.equals(reporter)) {
+            var point = location((Map<?,?>)source.get("position"),ctx,frame);
+            double radius = numberValue(source.get("radius"),ctx,frame);
+            return RuleMobCounts.RANGE.equals(reporter) ? RuleMobCounts.nearby(ctx.player(),point,radius,null)
+                : RuleMobCounts.nearbyByType(ctx.player(),point,radius,textValue(source.get("mob-type"),ctx,frame));
+        }
         if ("player-health".equals(reporter) || "player-max-health".equals(reporter)) {
             var player = selectedPlayer(source.get("player"),ctx,frame);
             if (player == null) return Double.NaN;
@@ -311,17 +320,21 @@ final class ItemScriptProgram {
 
     private static double numberValue(Object number,Context ctx,Frame frame) {
         return RuleExpressions.basicNumberValue(number,frame.variables(),p -> location(p,ctx,frame),
-            source -> extraNumber(source,ctx,frame),(property,object) -> worldText(property,object,ctx,frame));
+            source -> extraNumber(source,ctx,frame),worldObjects(ctx,frame));
     }
 
     private static boolean numberCompare(Map<?,?> condition,Context ctx,Frame frame) {
         return RuleExpressions.testBasicNumberCompare(condition,frame.variables(),p -> location(p,ctx,frame),
-            source -> extraNumber(source,ctx,frame),(property,object) -> worldText(property,object,ctx,frame));
+            source -> extraNumber(source,ctx,frame),worldObjects(ctx,frame));
     }
 
     private static boolean textCompare(Map<?,?> comparison,Context ctx,Frame frame) {
         String left = textValue(comparison.get("left"),ctx,frame), right = textValue(comparison.get("right"),ctx,frame);
         return left != null && right != null && (left.equals(right) != "ne".equals(comparison.get("relation")));
+    }
+
+    private static boolean isCrouching(Object reference,Context ctx,Frame frame) {
+        return RulePlayerData.isCrouching(selectedPlayer("player".equals(reference) ? "current" : "owner",ctx,frame));
     }
 
     private static boolean playerOnline(Context ctx,String name) {
@@ -379,6 +392,10 @@ final class ItemScriptProgram {
                 keys(condition,at + ".if",Set.of("variable"));
                 String name = RuleVariables.name(condition.get("variable"));
                 test = (ctx,frame) -> frame.variables().truth(name);
+            } else if (condition.containsKey("is-player-crouching")) {
+                keys(condition,at + ".if",Set.of("is-player-crouching"));
+                String player = RuleExpressions.itemCrouchPlayer(condition.get("is-player-crouching"));
+                test = (ctx,frame) -> isCrouching(player,ctx,frame);
             } else if (condition.containsKey("is-player-online")) {
                 keys(condition,at + ".if",Set.of("is-player-online"));
                 Object name = RuleExpressions.basicOnlineNameOperand(condition.get("is-player-online"));
@@ -552,19 +569,21 @@ final class ItemScriptProgram {
             return (ctx,frame) -> RuleMobActions.run(action,args,key -> entity(key,ctx,frame),
                 args.get("position") instanceof Map<?,?> pos ? location(pos,ctx,frame) : null,
                 key -> ctx.player() == null ? null : key.startsWith("held-off") ? ctx.player().getInventory().getItemInOffHand() : ctx.player().getInventory().getItemInMainHand(),
-                ctx.player());
+                ctx.player(),raw -> textValue(raw,ctx,frame));
         }
         for (String action : RuleWorldActions.ACTIONS) if (block.containsKey(action)) {
             keys(block,at,Set.of(action));
             var args = RuleWorldActions.validate(action,map(block.get(action),at),true);
             return (ctx,frame) -> RuleWorldActions.run(action,args,ctx.player(),
                 args.get("position") instanceof Map<?,?> pos ? location(pos,ctx,frame) : null,
-                ctx.player() == null ? null : ctx.player().getWorld().getUID(),raw -> numberValue(raw,ctx,frame));
+                ctx.player() == null ? null : ctx.player().getWorld().getUID(),
+                raw -> numberValue(raw,ctx,frame),raw -> textValue(raw,ctx,frame));
         }
         for (String action : RuleSignals.ACTIONS) if (block.containsKey(action)) {
             keys(block,at,Set.of(action));
             var args = RuleSignals.validate(action,map(block.get(action),at),true);
-            return (ctx,frame) -> RuleSignals.run(action,args,ctx.player(),location((Map<?,?>)args.get("position"),ctx,frame));
+            return (ctx,frame) -> RuleSignals.run(action,args,ctx.player(),
+                location((Map<?,?>)args.get("position"),ctx,frame),raw -> textValue(raw,ctx,frame));
         }
         if (block.containsKey(RuleMobSpawns.CUSTOM)) {
             keys(block,at,Set.of(RuleMobSpawns.CUSTOM));
@@ -581,12 +600,12 @@ final class ItemScriptProgram {
             var args = map(block.get("spawn-mob"),at);
             keys(args,at,Set.of("mob","position","result"));
             String result = args.containsKey("result") ? RuleMobActions.spawnId(args.get("result")) : "";
-            String mob = string(args.get("mob"),at + ".mob");
-            if (!RuleMobSpawns.TYPES.contains(mob)) throw invalid(at + ".mob","choose a supported mob");
+            Object mobSource = RuleMobSpawns.vanillaSource(args.get("mob"),true);
             var atPosition = RulePositions.normalizeItemLocation(args.get("position"));
             return (ctx,frame) -> {
                 var point = location(atPosition,ctx,frame);
-                var spawned = point == null ? null : ctx.spawnMobResult(mob,point);
+                String mob = RuleMobSpawns.vanillaId(textValue(mobSource,ctx,frame));
+                var spawned = point == null || mob == null ? null : ctx.spawnMobResult(mob,point);
                 frame.spawned().put("",spawned);
                 frame.spawned().put(result,spawned);
             };
@@ -640,15 +659,27 @@ final class ItemScriptProgram {
             Map<?, ?> args = map(block.get("effect"), at + ".effect");
             keys(args, at + ".effect", Set.of("player", "id", "duration-ticks", "amplifier"));
             player(args.get("player"), at + ".effect.player");
-            var key = NamespacedKey.fromString(string(args.get("id"), at + ".effect.id"));
-            var effect = key == null ? null : Registry.MOB_EFFECT.get(key);
-            if (effect == null) throw invalid(at + ".effect.id", "unknown potion effect");
-            if (trigger != Trigger.USE && effect.isInstant())
-                throw invalid(at + ".effect.id", "instant effects are only supported after using the item");
+            Object effectName = RuleEffectNames.source(args.get("id"),true);
+            PotionEffectType literal = null;
+            if (effectName instanceof String name) {
+                literal = Registry.MOB_EFFECT.get(RuleEffectNames.itemKey(name));
+                if (literal == null) throw invalid(at + ".effect.id", "unknown potion effect");
+                if (trigger != Trigger.USE && literal.isInstant())
+                    throw invalid(at + ".effect.id", "instant effects are only supported after using the item");
+            }
             int duration = rangedInt(args.get("duration-ticks"), at + ".effect.duration-ticks", 1,
                 trigger == Trigger.USE ? 1200 : 60);
             int amplifier = rangedInt(args.get("amplifier"), at + ".effect.amplifier", 0, 4);
-            return (ctx, frame) -> ctx.effect(effect, duration, amplifier);
+            if (literal != null) {
+                var effect = literal;
+                return (ctx, frame) -> ctx.effect(effect, duration, amplifier);
+            }
+            return (ctx, frame) -> {
+                var key = RuleEffectNames.itemKey(textValue(effectName,ctx,frame));
+                var effect = key == null ? null : Registry.MOB_EFFECT.get(key);
+                if (effect != null && (trigger == Trigger.USE || !effect.isInstant()))
+                    ctx.effect(effect,duration,amplifier);
+            };
         }
         if (block.containsKey(RuleRoundScore.ACTION)) {
             RuleRoundScore.requireEvent(trigger.id);

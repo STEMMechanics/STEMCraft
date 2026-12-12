@@ -34,6 +34,7 @@ public final class RulePositions {
         String kind=String.valueOf(pos.get("kind"));
         return switch (kind) {
             case "player","owner","from","to","location","npc-location","respawn-point" -> Map.of("kind",kind);
+            case "block-position" -> Map.of("kind",kind,"position",normalize(pos.get("position"),depth+1));
             case "location-of" -> {
                 String object = String.valueOf(pos.get("object"));
                 if (object.startsWith("variable:") || object.startsWith("spawn:")) yield Map.of("kind",kind,"object",RuleMobActions.reference(object));
@@ -68,7 +69,9 @@ public final class RulePositions {
 
     private static void requireItemSource(Map<?,?> source) {
         String kind = String.valueOf(source.get("kind"));
-        if ("offset".equals(kind)) {
+        if ("block-position".equals(kind)) {
+            requireItemSource((Map<?,?>)source.get("position"));
+        } else if ("offset".equals(kind)) {
             requireItemSource((Map<?,?>) source.get("base"));
         } else if ("location-of".equals(kind)
                 && !Set.of("owner","player","spawned-mob","entry-mob","block","tool").contains(source.get("object"))
@@ -127,6 +130,10 @@ public final class RulePositions {
             case "coordinates" -> new Point(number(pos,"x"),number(pos,"y"),number(pos,"z"));
             case "location-variable" -> source.apply("variable:" + pos.get("name"));
             case "location-of" -> source.apply("object:" + pos.get("object"));
+            case "block-position" -> {
+                var point = locate((Map<?,?>)pos.get("position"),source,inFront,numbers);
+                yield point == null ? null : new Point(Math.floor(point.x()),Math.floor(point.y()),Math.floor(point.z()),point.world());
+            }
             case "in-front" -> inFront.apply((String)pos.get("player"),((Number)pos.get("steps")).intValue());
             case "offset" -> {
                 Point base=locate((Map<?,?>)pos.get("base"),source,inFront,numbers);

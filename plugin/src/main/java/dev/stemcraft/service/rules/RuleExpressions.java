@@ -15,6 +15,33 @@ public final class RuleExpressions {
     }
     @FunctionalInterface public interface ObjectTextLookup {
         String value(String property, String object);
+
+        default String blockAt(String property, Map<?,?> position) { return null; }
+    }
+
+    public static ObjectTextLookup withBlockAt(ObjectTextLookup existing,
+            java.util.function.Function<Map<?,?>,org.bukkit.block.Block> blocks) {
+        return new ObjectTextLookup() {
+            @Override public String value(String property, String object) { return existing.value(property,object); }
+
+            @Override public String blockAt(String property, Map<?,?> position) {
+                var block = blocks.apply(position);
+                if (block == null) return null;
+                return "type".equals(property) ? "block" : block.getType().getKey().toString();
+            }
+        };
+    }
+
+    private static Map<String,Object> blockText(Map<?,?> query, boolean basic) {
+        Object property = query.get("property");
+        if (!java.util.Set.of("material-of","name","type","block-value").contains(String.valueOf(property)))
+            throw new IllegalArgumentException("Choose the material, name or type of the block.");
+        return Map.of("property",property,"kind","block-at",
+            "position",numericPosition(query.get("position"),basic));
+    }
+
+    private static String blockTextValue(Map<?,?> query,ObjectTextLookup objects) {
+        return objects.blockAt(String.valueOf(query.get("property")),(Map<?,?>)query.get("position"));
     }
     @FunctionalInterface interface Comparison {
         boolean compare(String op, String reporter, Object value);
@@ -49,6 +76,7 @@ public final class RuleExpressions {
         if ("text-equals".equals(op)) {
             return Map.of("op",op,"relation",expr.containsKey("relation") ? equality(expr.get("relation")) : "eq","left",textOperand(expr.get("left"),values,1),"right",textOperand(expr.get("right"),values,1));
         }
+        if ("is-player-crouching".equals(op)) return Map.of("op",op,"player",crouchPlayer(expr.get("player"),true));
         if ("is-player-online".equals(op)) return Map.of("op",op,"name",textOperand(expr.get("name"),values,depth+1));
         if ("has-item".equals(op)) return Map.of("op",op,"material",itemId(expr.get("material")),
             "player", playerSource(expr));
@@ -102,6 +130,7 @@ public final class RuleExpressions {
                 return RuleTextOperations.normalize(query,id,false,
                     value -> basicTextOperand(value,depth+1),value -> basicNumber(value,depth+1));
             Object property = query.get("property"), kind = query.get("kind");
+            if ("block-at".equals(kind)) return blockText(query,true);
             if (RulePlayerData.TEAM.equals(property))
                 return Map.of("property",property,"kind",itemTeamPlayer(kind));
             if (property instanceof String id && id.startsWith(RulePlayerData.ROUND_TEAM))
@@ -140,6 +169,7 @@ public final class RuleExpressions {
         if (query.get("text-op") instanceof String id && RuleTextOperations.TEXT.contains(id))
             return RuleTextOperations.text(query,id,value -> basicTextValue(value,variables,numbers,extra),numbers);
         if (!(query.get("kind") instanceof String name)) return null;
+        if ("block-at".equals(name)) return blockTextValue(query,extra);
         if (RuleVariables.GET.equals(query.get("property"))) return variables.textValue(name);
         if (RuleVariables.TYPE.equals(query.get("property"))) return variables.type(name);
         return extra.value(String.valueOf(query.get("property")),name);
@@ -179,6 +209,7 @@ public final class RuleExpressions {
             return RuleTextOperations.normalize(query,id,false,v -> textOperand(v,values,depth+1),v -> numberOperand(v,values,depth+1));
         if (raw instanceof Map<?,?> query) {
             Object property = query.get("property"), kind = query.get("kind");
+            if ("block-at".equals(kind)) return blockText(query,false);
             if (RulePlayerData.TEAM.equals(property))
                 return Map.of("property",property,"kind",playerSource(Map.of("player",kind == null ? "" : kind)));
             if (property instanceof String id)
@@ -223,12 +254,23 @@ public final class RuleExpressions {
         var value = (Map<?,?>) operand;
         if (value.get("text-op") instanceof String id && RuleTextOperations.TEXT.contains(id))
             return RuleTextOperations.text(value,id,v -> textValue(v,objects,numbers),v -> numberValue(v,numbers,objects));
+        if ("block-at".equals(value.get("kind"))) return blockTextValue(value,objects);
         return objects.value(String.valueOf(value.get("property")),String.valueOf(value.get("kind")));
     }
 
     private static String worldName(Object raw) {
         if (raw instanceof String text && text.strip().matches("[a-zA-Z0-9_.:/-]{1,100}")) return text.strip();
         throw new IllegalArgumentException("Enter a loaded Minecraft world name or ID.");
+    }
+
+    public static String itemCrouchPlayer(Object input) {
+        return crouchPlayer(input,false);
+    }
+
+    private static String crouchPlayer(Object input,boolean allowParameter) {
+        if ("owner".equals(input) || "player".equals(input) || (allowParameter && TypedProcedures.isAlias(input)))
+            return (String)input;
+        throw new IllegalArgumentException("Connect a player to Is Crouching.");
     }
 
     private static String playerSource(Map<?,?> raw) {
@@ -239,6 +281,11 @@ public final class RuleExpressions {
     }
 
     static Object numberOperand(Object raw, ValueNormalizer values) { return numberOperand(raw, values, 1); }
+
+    private static Object mobCountTypeOperand(Object value,ValueNormalizer values,int depth,boolean basic) {
+        if (value instanceof String text) return RuleMobCounts.normalizeType(text);
+        return basic ? basicTextOperand(value,depth) : textOperand(value,values,depth);
+    }
 
     private static Object numberOperand(Object raw, ValueNormalizer values, int depth) {
         return numberOperand(raw,values,depth,false);
@@ -254,7 +301,7 @@ public final class RuleExpressions {
         if (raw instanceof Map<?,?> reporter && reporter.get("reporter") instanceof String id) {
             if (RuleVariables.GET.equals(id)) return Map.of("reporter",id,"name",RuleVariables.name(reporter.get("name")));
             if (RuleMobCounts.TYPE_LIST.equals(id))
-                return Map.of("reporter",id,"mob-type",RuleMobCounts.normalizeType(reporter.get("mob-type")),
+                return Map.of("reporter",id,"mob-type",mobCountTypeOperand(reporter.get("mob-type"),values,depth+1,basic),
                     "list",basic ? RuleListValues.basicSource(reporter.get("list")) : RuleListValues.normalize(reporter.get("list")));
             if (RuleMobCounts.RANGE.equals(id) || RuleMobCounts.TYPE_RANGE.equals(id)) {
                 var position = numericPosition(reporter.get("position"),basic);
@@ -262,7 +309,7 @@ public final class RuleExpressions {
                 if (radius instanceof Number n && (n.doubleValue() < 0 || n.doubleValue() > 32))
                     throw new IllegalArgumentException("Choose a mob count range between 0 and 32 blocks.");
                 return RuleMobCounts.RANGE.equals(id) ? Map.of("reporter",id,"position",position,"radius",radius)
-                    : Map.of("reporter",id,"position",position,"radius",radius,"mob-type",RuleMobCounts.normalizeType(reporter.get("mob-type")));
+                    : Map.of("reporter",id,"position",position,"radius",radius,"mob-type",mobCountTypeOperand(reporter.get("mob-type"),values,depth+1,basic));
             }
             if ("slime-size".equals(id))
                 return Map.of("reporter",id,"subject",RuleMobActions.reference(reporter.get("subject")));
@@ -394,7 +441,7 @@ public final class RuleExpressions {
                                           NumberLookup extraNumbers,ObjectTextLookup extraText) {
         return numberValue(operand,value -> (java.util.Set.of("world-time","entry-count","player-health","player-max-health").contains(value.get("reporter")) || RulePlayerLevels.REPORTERS.contains(value.get("reporter")) || RuleMobCounts.REPORTERS.contains(value.get("reporter")))
             ? extraNumbers.value(value) : basicReporter(value,variables,positions),
-            (property,object) -> basicText(property,object,variables,extraText));
+            basicObjects(variables,extraText));
     }
 
     public static boolean testBasicNumberCompare(Map<?,?> expression, RuleVariables variables,
@@ -407,14 +454,20 @@ public final class RuleExpressions {
                                                  NumberLookup extraNumbers,ObjectTextLookup extraText) {
         return numeric(expression,value -> (java.util.Set.of("world-time","entry-count","player-health","player-max-health").contains(value.get("reporter")) || RulePlayerLevels.REPORTERS.contains(value.get("reporter")) || RuleMobCounts.REPORTERS.contains(value.get("reporter")))
             ? extraNumbers.value(value) : basicReporter(value,variables,positions),
-            (property,object) -> basicText(property,object,variables,extraText));
+            basicObjects(variables,extraText));
     }
 
-    private static String basicText(String property,String object,RuleVariables variables,ObjectTextLookup extra) {
-        return switch (property) {
-            case RuleVariables.GET -> variables.textValue(object);
-            case RuleVariables.TYPE -> variables.type(object);
-            default -> extra.value(property,object);
+    private static ObjectTextLookup basicObjects(RuleVariables variables,ObjectTextLookup extra) {
+        return new ObjectTextLookup() {
+            @Override public String value(String property,String object) {
+                return switch (property) {
+                    case RuleVariables.GET -> variables.textValue(object);
+                    case RuleVariables.TYPE -> variables.type(object);
+                    default -> extra.value(property,object);
+                };
+            }
+
+            @Override public String blockAt(String property,Map<?,?> position) { return extra.blockAt(property,position); }
         };
     }
 
@@ -495,6 +548,7 @@ public final class RuleExpressions {
                 String name = textValue(expr.get("name"),objects,numbers);
                 yield name != null && "true".equals(objects.value("player-online",name));
             }
+            case "is-player-crouching" -> "true".equals(objects.value(op,(String)expr.get("player")));
             case "has-item" -> numbers.value(Map.of("reporter","item-count","material",expr.get("material"),"player",expr.containsKey("player") ? expr.get("player") : "player")) > 0;
             default -> comparison.compare(op, String.valueOf(expr.get("source")), expr.get("value"));
         };

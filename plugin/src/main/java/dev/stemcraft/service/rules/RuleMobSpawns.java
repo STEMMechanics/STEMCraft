@@ -43,6 +43,23 @@ public final class RuleMobSpawns {
         throw new IllegalArgumentException("Enter a custom mob ID like workshop/super-zombie.");
     }
 
+    /** Resolve an approved vanilla mob from its Minecraft name. Never treat it as a custom mob ID. */
+    public static String vanillaId(String text) {
+        if (text == null || text.length() > 80) return null;
+        String id = text.strip().toLowerCase(Locale.ROOT).replace(' ','_');
+        if (id.startsWith("minecraft:")) id = id.substring("minecraft:".length());
+        return TYPES.contains(id) ? id : null;
+    }
+
+    public static Object vanillaSource(Object raw, boolean ordinary) {
+        if (raw instanceof String text) {
+            String id = vanillaId(text);
+            if (id == null) throw new IllegalArgumentException("Choose a supported Minecraft mob, like turtle.");
+            return id;
+        }
+        return ordinary ? RuleExpressions.basicTextOperand(raw) : RuleExpressions.textOperand(raw);
+    }
+
     static Map<String,Object> customBlock(List<String> contexts) {
         return Map.of("id", CUSTOM, "label", "spawn custom mob", "category", "mobs", "contexts", contexts, "children", "",
             "fields", List.of(Map.of("id", "custom-id", "kind", "text", "label", "", "initial", "workshop/super-zombie"),

@@ -62,6 +62,35 @@ class WorkshopWorldActionsTest {
     }
 
     @Test
+    void textSocketsPreserveDynamicSignalsAndPlacementInBothScriptFormats() {
+        var named = Map.of("text-op","join","text","blue_","other","wool");
+        var material = Map.of("type","place-workshop-block","material",named,"position",AHEAD);
+        var sound = Map.of("type","play-sound","sound",
+            Map.of("text-op","join","text","be","other","ll"),"position",AHEAD);
+        var particles = Map.of("type","show-particles","particle",
+            Map.of("text-op","lowercase","text","CLOUD"),"position",AHEAD);
+        var root = List.of(Map.of("type","item-events","children",List.of(
+            Map.of("type","item-use","children",List.of(material,sound,particles)))));
+        var compiled = ItemUseScriptEditor.toNative(root);
+        var visual = ItemUseScriptEditor.editor(compiled,null);
+        assertEquals("rule-list",visual.type());
+        assertEquals(compiled,ItemUseScriptEditor.toNative(new Gson().fromJson(visual.value(),List.class)));
+
+        var sharedMaterial = RuleWorldActions.validate("place-workshop-block",material,false).get("material");
+        assertEquals("blue_wool",RuleWorldActions.placementMaterial(RuleExpressions.textValue(sharedMaterial,(a,b)->null)));
+        var sharedSound = RuleSignals.validate("play-sound",sound,false).get("sound");
+        assertEquals("bell",RuleSignals.id(RuleExpressions.textValue(sharedSound,(a,b)->null),true));
+        var sharedParticle = RuleSignals.validate("show-particles",particles,false).get("particle");
+        assertEquals("cloud",RuleSignals.id(RuleExpressions.textValue(sharedParticle,(a,b)->null),false));
+        assertEquals("bell",RuleSignals.id("minecraft:block.note_block.bell",true));
+        assertEquals("happy",RuleSignals.id("minecraft:happy_villager",false));
+        assertEquals("blue_wool",RuleWorldActions.placementMaterial("minecraft:blue_wool"));
+        org.junit.jupiter.api.Assertions.assertNull(RuleWorldActions.placementMaterial("tnt"));
+        org.junit.jupiter.api.Assertions.assertNull(RuleSignals.id("minecraft:entity.ender_dragon.death",true));
+        org.junit.jupiter.api.Assertions.assertNull(RuleSignals.id("dust",false));
+    }
+
+    @Test
     void validationRejectsHazardsAndExcessiveValues() {
         assertThrows(IllegalArgumentException.class,() -> RuleWorldActions.validate("place-workshop-block",
             Map.of("position",AHEAD,"material","tnt"),true));

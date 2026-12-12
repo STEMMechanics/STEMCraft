@@ -1,6 +1,7 @@
 package dev.stemcraft.service.rules;
 
 import org.bukkit.Bukkit;
+import org.bukkit.DyeColor;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -79,9 +80,13 @@ public final class RuleMobActions {
             case "clear-mob-slot" -> Map.of("subject",who,"slot",slot(args.get("slot")));
             case "mount-entity", "dismount-entity" -> Map.of("subject",who,"mount",reference(args.get("mount")));
             case "colour-sheep" -> {
-                var colour = String.valueOf(args.get("colour"));
-                org.bukkit.DyeColor.valueOf(colour.toUpperCase(Locale.ROOT));
-                yield Map.of("subject",who,"colour",colour);
+                Object raw = args.get("colour");
+                if (raw instanceof String literal) {
+                    DyeColor colour = woolColour(literal);
+                    if (colour == null) throw new IllegalArgumentException("Use a Minecraft wool colour such as white or light blue.");
+                    yield Map.of("subject",who,"colour",colour.name().toLowerCase(Locale.ROOT));
+                }
+                yield Map.of("subject",who,"colour",item ? RuleExpressions.basicTextOperand(raw) : RuleExpressions.textOperand(raw));
             }
             case "tag-mob" -> Map.of("subject",who,"tag",groupTag(args.get("tag")));
             case "scale-mob" -> {
@@ -105,14 +110,13 @@ public final class RuleMobActions {
             spec("clear-mob-slot","clear equipment on",contexts,field("subject","","mob-reference"),slotField()),
             spec("mount-entity","put rider",contexts,field("subject","","mob-reference"),field("mount","on","mob-reference")),
             spec("dismount-entity","remove rider",contexts,field("subject","","mob-reference"),field("mount","from","mob-reference")),
-            spec("navigate-mob","guide",contexts,field("subject","","mob-reference"),field("position","to","position")),
+            spec("navigate-mob","move",contexts,field("subject","","mob-reference"),field("position","toward","position")),
             spec("glow-mob","make glow",contexts,field("subject","","mob-reference")),
             spec("stop-glowing-mob","stop glowing",contexts,field("subject","","mob-reference")),
             spec("baby-mob","make baby",contexts,field("subject","","mob-reference")),
             spec("adult-mob","make adult",contexts,field("subject","","mob-reference")),
-            spec("colour-sheep","colour sheep",contexts,field("subject","","mob-reference"),
-                Map.of("id","colour","label","with","kind","choice","initial","white","choices",
-                    java.util.Arrays.stream(org.bukkit.DyeColor.values()).map(dye -> dye.name().toLowerCase(Locale.ROOT)).toList())),
+            spec("colour-sheep","set wool colour of",contexts,field("subject","","mob-reference"),
+                Map.of("id","colour","label","to","kind","mob-text","initial","white")),
             spec("size-slime","set slime size",contexts,field("subject","","mob-reference"),
                 Map.of("id","size","label","to","kind","number","initial",2,"min",1,"max",4)),
             spec("remove-script-mob","remove my spawned mob",contexts,field("subject","","mob-reference")),
@@ -120,7 +124,7 @@ public final class RuleMobActions {
             spec("no-sunlight-burning","stop zombie burning in sunlight",contexts,field("subject","","mob-reference")),
             spec("calm-mob","calm",contexts,field("subject","","mob-reference")),
             spec("wake-mob","wake up",contexts,field("subject","","mob-reference")),
-            spec("scale-mob","scale mob",contexts,field("subject","","mob-reference"),
+            spec("scale-mob","set size of",contexts,field("subject","","mob-reference"),
                 Map.of("id","scale","label","to","kind","number","initial",2,"min",.5,"max",2,"precision",.25)),
             spec("tag-mob","tag",contexts,field("subject","","mob-reference"),
                 Map.of("id","tag","label","as","kind","text","initial","lantern-group")));
@@ -142,6 +146,17 @@ public final class RuleMobActions {
     private static Material material(String id) {
         Material material = Material.matchMaterial(id);
         return material != null && material.isItem() && !material.isAir() ? material : null;
+    }
+
+    /** Accept common spelling and separator styles while only allowing Minecraft wool colours. */
+    private static DyeColor woolColour(String text) {
+        if (text == null || text.length() > 40) return null;
+        String id = text.strip().toUpperCase(Locale.ROOT).replaceAll("[ -]+","_").replace("GREY","GRAY");
+        try {
+            return DyeColor.valueOf(id);
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
     }
 
     public static boolean exists(Entity entity) {
@@ -173,6 +188,12 @@ public final class RuleMobActions {
 
     public static void run(String action,Map<String,Object> args,Function<String,Entity> entities,
                            RulePositions.Point point,Function<String,ItemStack> stacks,Entity actor) {
+        run(action,args,entities,point,stacks,actor,input -> input instanceof String text ? text : null);
+    }
+
+    public static void run(String action,Map<String,Object> args,Function<String,Entity> entities,
+                           RulePositions.Point point,Function<String,ItemStack> stacks,Entity actor,
+                           Function<Object,String> text) {
         Entity subject = entities.apply((String)args.get("subject"));
         if (!exists(subject)) throw new IllegalArgumentException("That entity is no longer available. Check that it exists first.");
         switch (action) {
@@ -205,11 +226,12 @@ public final class RuleMobActions {
                 if ("dismount-entity".equals(action)) mount.removePassenger(subject);
                 else if (!mount.addPassenger(subject)) throw new IllegalArgumentException("That rider could not mount the mob.");
             }
-            default -> changeOwnedMob(action,args,subject,point,actor);
+            default -> changeOwnedMob(action,args,subject,point,actor,text);
         }
     }
 
-    private static void changeOwnedMob(String action,Map<String,Object> args,Entity subject,RulePositions.Point point,Entity actor) {
+    private static void changeOwnedMob(String action,Map<String,Object> args,Entity subject,RulePositions.Point point,Entity actor,
+                                       Function<Object,String> text) {
         if (!(subject instanceof org.bukkit.entity.Mob mob) || !RuleMobSpawns.owns(mob,actor)) return;
         if (actor != null && (!actor.getWorld().equals(mob.getWorld()) || actor.getLocation().distanceSquared(mob.getLocation()) > 256))
             return;
@@ -227,8 +249,10 @@ public final class RuleMobActions {
                 }
             }
             case "colour-sheep" -> {
-                if (mob instanceof org.bukkit.entity.Sheep sheep)
-                    sheep.setColor(org.bukkit.DyeColor.valueOf(((String)args.get("colour")).toUpperCase(Locale.ROOT)));
+                if (mob instanceof org.bukkit.entity.Sheep sheep) {
+                    DyeColor colour = woolColour(text.apply(args.get("colour")));
+                    if (colour != null) sheep.setColor(colour);
+                }
             }
             case "size-slime" -> {
                 if (mob instanceof org.bukkit.entity.Slime slime) slime.setSize(((Number)args.get("size")).intValue());

@@ -23,9 +23,6 @@ public final class ItemUseScriptEditor {
     private static final String START = "item-hold-start";
     private static final String REPEAT = "item-while-held";
     private static final String CARRIED = "item-while-carried";
-    private static final List<String> EFFECTS = List.of("minecraft:speed", "minecraft:jump_boost", "minecraft:night_vision",
-        "minecraft:slow_falling", "minecraft:water_breathing", "minecraft:fire_resistance", "minecraft:haste",
-        "minecraft:resistance", "minecraft:regeneration", "minecraft:strength", "minecraft:invisibility");
     private static final List<String> MESSAGE_TYPES = List.of("info", "success", "warning", "error");
     private static final String ONCE = "run-once";
     private static final String THROTTLE = "run-after-cooldown";
@@ -88,8 +85,6 @@ public final class ItemUseScriptEditor {
             return WebViewField.readOnlyText("item-use-script-status", "ScriptBlocks",
                 "This existing script can’t be edited visually. Its original rules will be preserved.");
         }
-        var effectOptions = new java.util.LinkedHashSet<>(EFFECTS);
-        collectEffects(visual,effectOptions);
         List<Map<String, Object>> catalogue = new ArrayList<>(extensions.eventCatalogue(context, CONTEXT, ITEM_HATS));
         catalogue.addAll(RuleMobActions.catalogue(ANY));
         catalogue.addAll(RuleSignals.catalogue(ANY));
@@ -111,14 +106,14 @@ public final class ItemUseScriptEditor {
             block("for-each-world", "for each entry in", "list", ANY,
                 List.of(Map.of("id","list","kind","player-list")), true),
             block("spawn-mob", "spawn", "mobs", ANY,
-                List.of(choice("mob","",RuleMobSpawns.TYPES.getFirst(),RuleMobSpawns.TYPES),
+                List.of(Map.of("id","mob","kind","action-message","label","","initial",RuleMobSpawns.TYPES.getFirst()),
                     Map.of("id","position","kind","position")), false),
             block("heal","heal","target",ANY,List.of(Map.of("id","who","kind","heal-target"),
                 Map.of("id","hearts","kind","number-value")),false),
             block("clear-list", "clear", "list", ANY, List.of(Map.of("id","list","kind","player-list")), false),
             block("set-stack-amount", "set amount of", "items", ANY, List.of(Map.of("id","stack","kind","mutable-stack"),
                 Map.of("id","amount","kind","number-value")), false),
-            playerLevelSetter("set-player-air","set air of",300), playerLevelSetter("set-player-food","set food level of",20),
+            playerLevelSetter("set-player-air","set remaining air of",300), playerLevelSetter("set-player-food","set food level of",20),
             listChange("add-player-to-list","add player","to list"),
             listChange("remove-player-from-list","remove player","from list"),
             dropWrite("replace-drops","replace drops with"), dropWrite("add-to-drops","add to drops"),
@@ -131,7 +126,7 @@ public final class ItemUseScriptEditor {
             block("pull-player","pull the event player","target",ANY,List.of(
                 Map.of("id","position","kind","position"),Map.of("id","speed","kind","number-value","initial",1)),false),
             block("teleport", "teleport", "action", List.of(USE), List.of(eventPlayer(), Map.of("id","position","kind","position")), false),
-            block("effect", "give", "target", ANY, List.of(eventPlayer(), choice("effect", "effect", EFFECTS.getFirst(), List.copyOf(effectOptions)),
+            block("effect", "give", "target", ANY, List.of(eventPlayer(), Map.of("id","effect","label","status effect","kind","action-message","initial","minecraft:speed"),
                 number("duration-ticks", "for", 1, 1200, 30, "ticks"), number("amplifier", "amplifier", 0, 4, 0, "")), false)
         ));
         return RuleWorkspace.field(FIELD, visual, catalogue, Map.of("root-type", ROOT, "root-context", CONTEXT,
@@ -139,15 +134,6 @@ public final class ItemUseScriptEditor {
             "workspace-context", context, "reporters", ConsumableScriptBlocks.reporters().stream()
                 .filter(row -> Set.of("entry-material","entry-count","entry-item","player-health","player-max-health",RuleExpressions.STOPWATCH_SECONDS).contains(row.get("id")) || RulePlayerLevels.REPORTERS.contains(row.get("id"))
                     || RuleMobCounts.REPORTERS.contains(row.get("id"))).toList(), "instructions", "Add an event, then snap the actions underneath."));
-    }
-
-    private static void collectEffects(Object node, Set<String> effects) {
-        if (node instanceof List<?> list) list.forEach(child -> collectEffects(child,effects));
-        else if (node instanceof Map<?, ?> map) {
-            if ("effect".equals(map.get("type")) && map.get("effect") instanceof String id) effects.add(id);
-            collectEffects(map.get("children"),effects);
-            collectEffects(map.get("otherwise"),effects);
-        }
     }
 
     private static boolean repeats(String type) { return REPEAT.equals(type) || CARRIED.equals(type); }
@@ -256,6 +242,8 @@ public final class ItemUseScriptEditor {
                     : condition.containsKey("drop-location-clear") ? Map.<String,Object>of("op","drop-location-clear",
                         "position",RulePositions.normalizeItemLocation(condition.get("drop-location-clear")))
                     : condition.get("position-compare") instanceof Map<?,?> positions ? RulePositions.normalizeItemComparison(positions)
+                    : condition.containsKey("is-player-crouching") ? Map.of("op","is-player-crouching","player",
+                        RuleExpressions.itemCrouchPlayer(condition.get("is-player-crouching")))
                     : condition.containsKey("is-player-online") ? Map.of("op","is-player-online","name",
                         RuleExpressions.basicOnlineNameOperand(condition.get("is-player-online")))
                     : Map.of("op","has-respawn-point"));
@@ -359,7 +347,7 @@ public final class ItemUseScriptEditor {
             if (row.containsKey("effect")) {
                 var effect = map(row.get("effect"));
                 checkPlayer(effect);
-                return Map.<String,Object>of("type","effect","effect",string(effect.get("id")),
+                return Map.<String,Object>of("type","effect","effect",RuleEffectNames.source(effect.get("id"),true),
                     "duration-ticks",whole(effect.get("duration-ticks"),1,1200),"amplifier",whole(effect.get("amplifier"),0,4));
             }
             throw invalid("Unsupported item action.");
@@ -409,6 +397,8 @@ public final class ItemUseScriptEditor {
                             if (!(condition.get("value") instanceof Boolean flag)) throw invalid("Choose a Boolean value.");
                             yield Map.of("boolean",flag);
                         }
+                        case "is-player-crouching" -> Map.of("is-player-crouching",
+                            RuleExpressions.itemCrouchPlayer(condition.get("player")));
                         case "is-player-online" -> Map.of("is-player-online",
                             RuleExpressions.basicOnlineNameOperand(condition.get("name")));
                         default -> throw invalid("Connect a comparison, respawn-point check, online player check, or Boolean to If.");
@@ -466,14 +456,13 @@ public final class ItemUseScriptEditor {
                     "do",nativeBlocks(node.get("children"),event,guardedOnce,depth+1,count)));
                 case RuleMobSpawns.CUSTOM -> Map.<String,Object>of(type,RuleMobSpawns.validateCustom(node,true));
                 case "spawn-mob" -> {
-                    var args = new LinkedHashMap<String,Object>(Map.of("mob",string(node.get("mob")),
+                    var args = new LinkedHashMap<String,Object>(Map.of("mob",RuleMobSpawns.vanillaSource(node.get("mob"),true),
                         "position",RulePositions.normalizeItemLocation(node.get("position"))));
                     if (node.containsKey("result")) args.put("result",RuleMobActions.spawnId(node.get("result")));
                     yield Map.<String,Object>of(type,Map.copyOf(args));
                 }
                 case "effect" -> {
-                    String effect = string(node.get("effect"));
-                    if (!effect.matches("[a-z0-9_.-]+:[a-z0-9/_.-]+")) throw invalid("Choose a Minecraft effect.");
+                    Object effect = RuleEffectNames.source(node.get("effect"),true);
                     yield Map.<String,Object>of("effect",Map.of("player","event.player","id",effect,
                         "duration-ticks",whole(node.get("duration-ticks"),1,USE.equals(event) ? 1200 : 60),"amplifier",whole(node.get("amplifier"),0,4)));
                 }

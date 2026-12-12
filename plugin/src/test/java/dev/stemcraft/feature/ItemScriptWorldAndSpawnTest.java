@@ -51,6 +51,18 @@ class ItemScriptWorldAndSpawnTest {
     }
 
 
+    @Test void vanillaSpawnAcceptsComposedTextButNotUnapprovedOrCustomTypes() {
+        var at = Map.of("kind","coordinates","x",11,"y",64,"z",20);
+        var ctx = mock(ItemScriptProgram.Context.class);
+        var valid = Map.of("text-op","join","text","minecraft:","other","Snow Golem");
+        var disallowed = Map.of("text-op","join","text","with","other","er");
+        var custom = Map.of("text-op","join","text","workshop/","other","super-zombie");
+        compile(List.of(valid,disallowed,custom).stream()
+            .map(value -> Map.of("spawn-mob",Map.of("mob",value,"position",at))).toList()).run(ctx);
+        verify(ctx).spawnMobResult("snow_golem",new RulePositions.Point(11,64,20,null));
+        verify(ctx,times(1)).spawnMobResult(anyString(),any());
+    }
+
     @Test void customSpawnAndIdReporterRoundTripAndExecuteOnTheItemUseEntryPoint() {
         var coordinates = Map.of("kind","coordinates","x",11,"y",64,"z",20);
         var actor = mock(ItemScriptProgram.Context.class);

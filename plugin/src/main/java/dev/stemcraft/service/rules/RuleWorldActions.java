@@ -44,16 +44,16 @@ public final class RuleWorldActions {
             descriptor(DROP_ITEM,"drop item","items",contexts,List.of(
                 Map.of("id","material","kind","text","label","","initial","cookie"),
                 Map.of("id","amount","kind","number-value","label","count","initial",1,"min",1,"max",64),position("at"))),
-            descriptor("place-workshop-block","place if empty","blocks",contexts,List.of(
-                Map.of("id","material","label","","kind","choice","choices",BLOCKS,"initial","white_wool"),position("at"))),
-            descriptor("flash-lamp","flash lamp","blocks",contexts,List.of(position("at"))),
-            descriptor(WorkshopFloor.ACTION,"hide floor tile","blocks",contexts,List.of(position("at"),
+            descriptor("place-workshop-block","place","blocks",contexts,List.of(
+                Map.of("id","material","label","","kind","action-message","initial","white_wool"),position("at"))),
+            descriptor("flash-lamp","flash redstone lamp","blocks",contexts,List.of(position("at"))),
+            descriptor(WorkshopFloor.ACTION,"hide wool block","blocks",contexts,List.of(position("at"),
                 Map.of("id","seconds","kind","number","label","for","suffix","sec","min",1,"max",20,"initial",5))),
-            descriptor(PLANT_PLOT,"plant a flower in garden plot","blocks",contexts,List.of(
-                Map.of("id","flower","label","","kind","choice","choices",List.of("poppy","dandelion"),"initial","poppy"),
+            descriptor(PLANT_PLOT,"plant","blocks",contexts,List.of(
+                Map.of("id","flower","label","","kind","action-message","initial","poppy"),
                 position("at"))),
-            descriptor("switch-stage-lamp-on","switch stage lamp on","blocks",contexts,List.of(position("at"))),
-            descriptor("switch-stage-lamp-off","switch stage lamp off","blocks",contexts,List.of(position("at"))),
+            descriptor("switch-stage-lamp-on","light redstone lamp","blocks",contexts,List.of(position("at"))),
+            descriptor("switch-stage-lamp-off","turn off redstone lamp","blocks",contexts,List.of(position("at"))),
             descriptor("bounce-player","bounce","target",contexts,List.of(
                 Map.of("id","who","kind","heal-target","label","player","initial","current"),
                 Map.of("id","height","kind","number","label","strength","min",1,"max",4,"initial",2))));
@@ -81,20 +81,29 @@ public final class RuleWorldActions {
             "material",dropId(args.get("material")),
             "amount",RuleExpressions.basicNumber(args.get("amount")));
         if (Set.of("flash-lamp","switch-stage-lamp-on","switch-stage-lamp-off").contains(action)) return Map.of("position",at);
-        if (PLANT_PLOT.equals(action)) {
-            if (!List.of("poppy","dandelion").contains(args.get("flower")))
-                throw new IllegalArgumentException("Choose a workshop flower.");
-            return Map.of("position",at,"flower",args.get("flower"));
-        }
+        if (PLANT_PLOT.equals(action)) return Map.of("position",at,"flower",RuleFlowers.source(args.get("flower"),ordinary,true));
         if (WorkshopFloor.ACTION.equals(action)) {
             if (!(args.get("seconds") instanceof Number duration) || duration.doubleValue() != duration.intValue()
                 || duration.intValue() < 1 || duration.intValue() > 20)
-                throw new IllegalArgumentException("A floor tile can be hidden for 1 to 20 seconds.");
+                throw new IllegalArgumentException("A wool block can be hidden for 1 to 20 seconds.");
             return Map.of("position",at,"seconds",duration.intValue());
         }
-        if (!"place-workshop-block".equals(action) || !(args.get("material") instanceof String material) || !BLOCKS.contains(material))
-            throw new IllegalArgumentException("Choose wool or a workshop flower to place.");
+        if (!"place-workshop-block".equals(action)) throw new IllegalArgumentException("Unknown block action.");
+        Object material;
+        if (args.get("material") instanceof String literal) {
+            material = placementMaterial(literal);
+            if (material == null) throw new IllegalArgumentException("Use wool, poppy, or dandelion.");
+        } else material = ordinary ? RuleExpressions.basicTextOperand(args.get("material"))
+            : RuleExpressions.textOperand(args.get("material"));
         return Map.of("position",at,"material",material);
+    }
+
+    static String placementMaterial(String raw) {
+        if (raw == null || raw.length() > 80) return null;
+        String material = raw.strip().toLowerCase(java.util.Locale.ROOT);
+        if (material.startsWith("minecraft:")) material = material.substring("minecraft:".length());
+        material = material.replace(' ','_');
+        return BLOCKS.contains(material) ? material : null;
     }
 
     public static void run(String action, Map<String,Object> args, Entity anchor, RulePositions.Point point) {
@@ -107,6 +116,11 @@ public final class RuleWorldActions {
 
     public static void run(String action, Map<String,Object> args, Entity anchor, RulePositions.Point point, UUID eventWorld,
                            java.util.function.ToDoubleFunction<Object> numbers) {
+        run(action,args,anchor,point,eventWorld,numbers,value -> value instanceof String literal ? literal : null);
+    }
+
+    public static void run(String action, Map<String,Object> args, Entity anchor, RulePositions.Point point, UUID eventWorld,
+                           java.util.function.ToDoubleFunction<Object> numbers, java.util.function.Function<Object,String> texts) {
         if ("bounce-player".equals(action)) {
             if (anchor instanceof Player player && eligible(player) && player.isOnGround() && !player.isInsideVehicle()
                 && !player.isFlying() && !player.isGliding() && !player.isSwimming()) {
@@ -129,8 +143,9 @@ public final class RuleWorldActions {
             return;
         }
         if (PLANT_PLOT.equals(action)) {
-            if (anchor instanceof org.bukkit.entity.Mob mob && RuleMobSpawns.owns(mob,mob))
-                plantPlot(mob,at.getBlock(),Material.matchMaterial((String)args.get("flower")));
+            String flower = RuleFlowers.id(texts.apply(args.get("flower")),true);
+            if (flower != null && anchor instanceof org.bukkit.entity.Mob mob && RuleMobSpawns.owns(mob,mob))
+                plantPlot(mob,at.getBlock(),Material.matchMaterial(flower));
             return;
         }
         if ("switch-stage-lamp-on".equals(action) || "switch-stage-lamp-off".equals(action)) {
@@ -143,8 +158,15 @@ public final class RuleWorldActions {
                 WorkshopFloor.hide(player,at.getBlock(),((Number)args.get("seconds")).intValue());
                 return;
             }
-            place(player,at.getBlock(),Material.matchMaterial((String)args.get("material")));
+            String material = placementMaterial(texts.apply(args.get("material")));
+            if (material != null) place(player,at.getBlock(),Material.matchMaterial(material));
         }
+    }
+
+    /** Look up any block, including air, without loading a chunk or changing the world. */
+    public static org.bukkit.block.Block blockAt(Entity actor,RulePositions.Point point) {
+        var location = RuleMobActions.loadedLocation(actor,point);
+        return location == null ? null : location.getBlock();
     }
 
     public static boolean isClearForDrop(Entity actor,RulePositions.Point point) {
