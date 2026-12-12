@@ -2,6 +2,28 @@
 window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
     const mounts = new Map();
     let observer, scratchTheme;
+    const workspaceNoteLimit = 12;
+    const noteSupport = new WeakMap();
+    const noteRegistries = new WeakSet();
+    const filterWorkspaceNoteMenu = (B,workspace,enabled) => {
+        noteSupport.set(workspace,enabled);
+        const registry = B.ContextMenuRegistry?.registry;
+        const action = registry?.getItem('commentCreate');
+        if (!action || noteRegistries.has(registry)) return;
+        const original = action.preconditionFn;
+        action.preconditionFn = scope => {
+            if (noteSupport.has(scope.workspace) && !noteSupport.get(scope.workspace)) return 'hidden';
+            if (noteSupport.get(scope.workspace) && scope.workspace.getTopComments().length >= workspaceNoteLimit)
+                return 'disabled';
+            return original(scope);
+        };
+        noteRegistries.add(registry);
+    };
+    const saveWorkspaceNotes = (B, workspace) => workspace.getTopComments().map(note => {
+        const {x,y,width,height,text = '',collapsed = false} = B.serialization.workspaceComments.save(note,
+            {addCoordinates:true,saveIds:false});
+        return {x,y,width,height,text,collapsed};
+    });
     const palette = {
         event:['#ffbf00','#e6ac00','#cc9900'], procedure:['#ff6680','#ff4d6a','#e6425c'], variable:['#ff8c1a','#e1790d','#bd5c04'], control:['#ffab19','#ec9c12','#cf8b17'], list:['#d55489','#b84977','#9b365e'],
         target:['#5cb1d6','#47a3ca','#2e8eb8'], condition:['#59c059','#46b946','#389438'],
@@ -36,7 +58,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             esc(JSON.stringify(options)) + '"' + (disabled ? ' data-read-only' : '') + '>' +
             '<input type="hidden"' + common + ' value="' + esc(program || '[]') + '"' + disabled + '>' +
             '<section class="blockly-studio"><div class="blockly-stem-toolbar"><span class="blockly-stem-controls">' +
-            (disabled ? '' : '<button type="button" class="button small" data-rule-undo disabled>Undo</button>') +
+            (disabled ? '' : '<button type="button" class="button small" data-rule-undo disabled>Undo</button>' +
+            (options['root-type'] === 'active-for' ? '<button type="button" class="button small" data-rule-add-note>Add note</button>' : '')) +
             '<button type="button" class="button small" data-rule-expand aria-pressed="false">Fullscreen</button></span></div>' +
             '<div class="blockly-stem-canvas"><div class="blockly-stem-mount" aria-label="Rules workspace"></div>' +
             '</div><p class="blockly-stem-status" data-rule-status role="status" aria-live="polite" hidden></p></section></div>';
@@ -92,6 +115,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
         const status = root.querySelector('[data-rule-status]');
         const expand = root.querySelector('[data-rule-expand]');
         const undo = root.querySelector('[data-rule-undo]');
+        const addNote = root.querySelector('[data-rule-add-note]');
         const readOnly = root.hasAttribute('data-read-only');
         let workspace, resize;
         const blockNames = [];
@@ -144,6 +168,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             const specs = JSON.parse(opts.catalogue || '[]');
             const blockChoices = JSON.parse(opts['block-choices'] || '{}');
             const rootType = opts['root-type'];
+            const notesEnabled = rootType === 'active-for' && !!B.serialization.workspaceComments;
             const rootContext = opts['root-context'];
             const rootDefault = JSON.parse(opts['root-default'] || '{}');
             const reporters = new Map(JSON.parse(opts.reporters || '[]').map(x => [x.id,x]));
@@ -1113,11 +1138,31 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 renderer:'zelos', theme:getTheme(B), readOnly,
                 plugins:readOnly ? undefined : {toolbox:continuousToolbox}, toolbox:readOnly ? undefined :
                     {kind:'categoryToolbox',contents:toolOptions.map(({category,...option}) => option)},
-                media:'/assets/vendor/blockly/media/', sounds:false, trashcan:false,
+                media:'/assets/vendor/blockly/media/', sounds:false, trashcan:false, comments:false,
                 grid:{spacing:24,length:2,colour:'#d2d3d8',snap:false},
                 move:{scrollbars:true,drag:true,wheel:true},
                 zoom:{controls:true,wheel:false,startScale:0.72,minScale:0.45,maxScale:1.6,scaleSpeed:1.15}
             });
+            filterWorkspaceNoteMenu(B,workspace,notesEnabled && !readOnly);
+            if (addNote && !notesEnabled) addNote.hidden = true;
+            if (notesEnabled && addNote && !readOnly) {
+                host.addEventListener('input', event => {
+                    const editable = event.target;
+                    if (editable instanceof HTMLTextAreaElement && editable.classList.contains('blocklyCommentText')
+                        && editable.value.length > 1000) editable.value = editable.value.slice(0,1000);
+                });
+                addNote.onclick = () => {
+                    if (workspace.getTopComments().length >= workspaceNoteLimit) return;
+                    const metrics = workspace.getMetrics();
+                    const {scale} = workspace;
+                    const note = B.serialization.workspaceComments.append({
+                        x:(metrics.viewLeft + Math.max(40,metrics.viewWidth*0.62))/scale,
+                        y:(metrics.viewTop + 44 + 22*(workspace.getTopComments().length % 5))/scale,
+                        width:210,height:130
+                    },workspace,{recordUndo:true});
+                    B.getFocusManager()?.focusNode(note);
+                };
+            }
             host.classList.add('has-blockly');
             const toolbox = workspace.getToolbox();
             toolbox?.getToolboxItems().forEach((item,index) => {
@@ -1359,6 +1404,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         ...(body ? {inputs:{DO:{block:body}}} : {})},workspace);
                     y += top.getHeightWidth().height + 44;
                 }
+                if (notesEnabled) for (const note of lifetime.notes || [])
+                    B.serialization.workspaceComments.append(readOnly ? {...note,movable:false,editable:false,deletable:false} : note,workspace);
                 if (proceduresEnabled && !readOnly) refreshProcedures();
                 workspace.clearUndo();
             } finally {
@@ -1740,6 +1787,13 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     const children = tops.filter(block => idOf(block.type) !== defineProcedure)
                         .flatMap(block => toList(block,rootContext,2));
                     const savedRoot = {...lifetime,children};
+                    if (notesEnabled) {
+                        const notes = saveWorkspaceNotes(B,workspace);
+                        if (addNote) addNote.disabled = notes.length >= workspaceNoteLimit;
+                        if (notes.length > workspaceNoteLimit) throw new Error('Add at most 12 sticky notes.');
+                        if (notes.length) savedRoot.notes = notes;
+                        else delete savedRoot.notes;
+                    }
                     if (proceduresEnabled) {
                         const seen = new Set();
                         const procedures = definitions().map(block => {
@@ -1794,6 +1848,9 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             input.ruleIsDragging = () => workspace?.isDragging() ?? false;
             const editingEvents = new Set([B.Events.BLOCK_CHANGE, B.Events.BLOCK_CREATE,
                 B.Events.BLOCK_DELETE, B.Events.BLOCK_MOVE]);
+            if (notesEnabled) [B.Events.COMMENT_CHANGE,B.Events.COMMENT_CREATE,B.Events.COMMENT_DELETE,
+                B.Events.COMMENT_MOVE,B.Events.COMMENT_RESIZE,B.Events.COMMENT_COLLAPSE].filter(Boolean)
+                .forEach(event => editingEvents.add(event));
             workspace.addChangeListener(event => {
                 if (event.type === B.Events.TOOLBOX_ITEM_SELECT) revealScript();
                 if (!readOnly && editingEvents.has(event.type)) {

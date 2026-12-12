@@ -258,6 +258,7 @@ final class ConsumableScriptBlocks {
             var root = rows.getFirst();
             var fields = new LinkedHashMap<String, Object>();
             fields.put("seconds", root.get("seconds"));
+            if (root.containsKey(ScriptWorkspaceNotes.KEY)) fields.put(ScriptWorkspaceNotes.KEY, root.get(ScriptWorkspaceNotes.KEY));
             if (root.containsKey(ScriptProcedures.DEFINITIONS)) fields.put(ScriptProcedures.DEFINITIONS, root.get(ScriptProcedures.DEFINITIONS));
             return List.of(withChildren(ACTIVE, fields, migrateChildren(root)));
         }
@@ -484,6 +485,21 @@ final class ConsumableScriptBlocks {
     }
 
     private static List<RuleBlock> validate(Object raw, boolean checkContext) {
+        var program = validateWithProcedures(raw, checkContext);
+        // Notes are authoring metadata only. Do not include them in the runnable tree.
+        if (checkContext || !(raw instanceof List<?> roots) || roots.size() != 1
+            || !(roots.getFirst() instanceof Map<?, ?> root) || !ACTIVE.equals(root.get("type"))
+            || !root.containsKey(ScriptWorkspaceNotes.KEY)) return program;
+
+        var notes = ScriptWorkspaceNotes.normalize(root.get(ScriptWorkspaceNotes.KEY));
+        if (notes.isEmpty()) return program;
+        var authored = program.getFirst();
+        var args = new LinkedHashMap<>(authored.args());
+        args.put(ScriptWorkspaceNotes.KEY, notes);
+        return List.of(new RuleBlock(authored.type(), args, authored.children(), authored.otherwise()));
+    }
+
+    private static List<RuleBlock> validateWithProcedures(Object raw, boolean checkContext) {
         if (raw instanceof List<?> roots && roots.size() == 1 && roots.getFirst() instanceof Map<?, ?> root
             && ACTIVE.equals(root.get("type")) && root.containsKey(ScriptProcedures.DEFINITIONS)) {
             var definitions = ScriptProcedures.read(root.get(ScriptProcedures.DEFINITIONS));
