@@ -27,6 +27,23 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             {addCoordinates:true,saveIds:false});
         return {x,y,width,height,text,collapsed};
     });
+    const rendererName = 'stemcraft_zelos';
+    const registerRenderer = B => {
+        if (B.registry.hasItem(B.registry.Type.RENDERER,rendererName)) return;
+        class ValueShapes extends B.zelos.ConstantProvider {
+            shapeFor(connection) {
+                const types = connection.getCheck();
+                // Zelos defaults to a diamond if Boolean is anywhere in the list.
+                // Keep diamonds for true/false-only sockets and chips.
+                if (types?.length > 1 && types.includes('Boolean')) return this.ROUNDED;
+                return super.shapeFor(connection);
+            }
+        }
+        class StemcraftRenderer extends B.zelos.Renderer {
+            makeConstants_() { return new ValueShapes(); }
+        }
+        B.blockRendering.register(rendererName,StemcraftRenderer);
+    };
     const palette = {
         event:['#ffbf00','#e6ac00','#cc9900'], procedure:['#ff6680','#ff4d6a','#e6425c'], variable:['#ff8c1a','#e1790d','#bd5c04'], control:['#ffab19','#ec9c12','#cf8b17'], list:['#d55489','#b84977','#9b365e'],
         target:['#5cb1d6','#47a3ca','#2e8eb8'], condition:['#59c059','#46b946','#389438'],
@@ -1330,6 +1347,17 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     : 'Reads the block’s Minecraft name, a player’s username, or a mob’s custom name or Minecraft name.');
                 this.setStyle(styleName('values'));
             });
+            const comparisonTypes = {StemcraftNumber:'number',StemcraftText:'text',StemcraftPosition:'position'};
+            for (const [symbol,op] of equality) make('compare-'+op,function() {
+                const types = Object.keys(comparisonTypes);
+                this.appendValueInput('LEFT').setCheck(types);
+                this.appendValueInput('RIGHT').setCheck(types).appendField(symbol);
+                this.setInputsInline(true);
+                this.setOutput(true,'Boolean');
+                this.setTooltip('Compare two numbers, two pieces of text or two locations. Text is case-sensitive.');
+                this.setStyle(styleName('condition'));
+            });
+            // Keep the old block IDs so local drafts and existing scripts still open.
             for (const [symbol,op] of equality) make('text-equals-'+op,function() {
                 this.appendValueInput('LEFT').setCheck('StemcraftText');
                 this.appendValueInput('RIGHT').setCheck('StemcraftText')
@@ -1580,7 +1608,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         contents.push(toolBlock('mob-exists'),toolBlock('mobs-in-range'),toolBlock('entry-mob'),toolBlock('custom-mob-id'),toolBlock('mob-tag'),toolBlock('slime-size'));
                     if (extensionOnly) return {kind:'category',name:label,category:kind,colour:categoryColour(kind),contents};
                     if (kind === 'positions') contents.push(toolBlock('location-of'),toolBlock('coordinates'),...['x','y','z'].map(axis=>toolBlock('coordinate-'+axis)),
-                        toolBlock('offset-position',null,{X:numberShadow(0),Y:numberShadow(0),Z:numberShadow(0)}),toolBlock('in-front'),toolBlock('distance'),...equality.map(([,op])=>toolBlock('position-compare-'+op)));
+                        toolBlock('offset-position',null,{X:numberShadow(0),Y:numberShadow(0),Z:numberShadow(0)}),toolBlock('in-front'),toolBlock('distance'));
                     if (kind === 'math') contents.push(toolBlock('number',{NUMBER:4}),
                         ...mathOps.map(([op])=>toolBlock('arithmetic-'+op,null,{LEFT:numberShadow(4),RIGHT:numberShadow(2)})),
                         ...roundOps.map(([op])=>toolBlock('round-'+op,null,{NUMBER:numberShadow(3.6)})),
@@ -1588,8 +1616,9 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         toolBlock('random-integer',null,{LEFT:numberShadow(1),RIGHT:numberShadow(4)}),
                         toolBlock('random-chance',null,{PERCENT:numberShadow(25)}));
                     if (kind === 'condition') contents.push(toolBlock('drop-location-clear'),
-                        ...relations.map(([,op])=>toolBlock('number-compare-'+op,null,{LEFT:numberShadow(1),RIGHT:numberShadow(4)})),
-                        ...equality.map(([,op])=>toolBlock('text-equals-'+op,null,{RIGHT:shadowLiteral('Hello','text')})));
+                        ...equality.map(([,op])=>toolBlock('compare-'+op)),
+                        ...relations.filter(([,op])=>!['eq','ne'].includes(op))
+                            .map(([,op])=>toolBlock('number-compare-'+op,null,{LEFT:numberShadow(1),RIGHT:numberShadow(4)})));
                     if (kind === 'world') contents.unshift(...worldQueries.map(([query])=>toolBlock('world-'+query)),
                         toolBlock('biome-at-player'),toolBlock('world-of-player'),toolBlock('world-named'),
                         toolBlock('world-list'),...(hasPlayerLists ? [toolBlock('world-entry')] : []));
@@ -1636,8 +1665,9 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 for (const block of contents) if (block.kind === 'block') categoryByType.set(block.type,category);
             }
             if (!readOnly) registerContinuousToolbox(B);
+            registerRenderer(B);
             workspace = B.inject(host, {
-                renderer:'zelos', theme:getTheme(B), readOnly,
+                renderer:rendererName, theme:getTheme(B), readOnly,
                 plugins:readOnly ? undefined : {toolbox:continuousToolbox,metricsManager:overlayMetrics,
                     flyoutsVerticalToolbox:searchableFlyout}, toolbox:readOnly ? undefined :
                     {kind:'categoryToolbox',contents:toolOptions.map(({category,...option}) => option)},
@@ -1873,6 +1903,9 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 return {block:{type:name('object-'+value.property),
                     inputs:{OBJECT:{block:{type:name(value.kind==='player' ? 'current-player' : eventBlockId(value.kind==='owner' ? 'player' : value.kind))}}}}};
             };
+            const equalityBlock = (expr,isTyped) =>
+                ['eq','ne'].includes(expr.relation) && [expr.left,expr.right].some(isTyped)
+                    ? 'compare-'+expr.relation : expr.op+'-'+expr.relation;
             const fromExpr = expr => {
                 if (isProcedureValue(expr)) return fromProcedureValue(expr).block;
                 if (expr?.op === 'variable-truth') return variableConnection('get-variable',expr.name).block;
@@ -1883,15 +1916,17 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (expr?.op === 'is-player-crouching') return {type:name(expr.op),inputs:{PLAYER:fromPlayer(expr.player)}};
                 if (expr?.op === 'is-player-online') return {type:name(expr.op),inputs:{NAME:fromText(expr.name)}};
                 if (expr?.op === 'has-item') return {type:name(expr.op),fields:{ITEM:expr.material},inputs:{PLAYER:fromPlayer(expr.player)}};
-                if (expr?.op === 'text-equals') return {type:name(expr.op+'-'+(expr.relation || 'eq')),
+                if (expr?.op === 'text-equals') return {type:name('compare-'+(expr.relation || 'eq')),
                     inputs:{LEFT:fromText(expr.left),RIGHT:fromText(expr.right)}};
                 if (expr?.op === 'drop-location-clear') return {type:name(expr.op),inputs:{LOCATION:{block:fromPosition(expr.position)}}};
-                if (expr?.op === 'position-compare') return {type:name(expr.op+'-'+expr.relation),
+                if (expr?.op === 'position-compare') return {type:name(equalityBlock(expr,
+                    value=>value?.kind!=='location-variable' && !isProcedureValue(value))),
                     inputs:{LEFT:{block:fromPosition(expr.left)},RIGHT:{block:fromPosition(expr.right)}}};
                 if (expr?.op === 'not') return {type:name(expr.op),inputs:{LEFT:{block:fromExpr(expr.left)}}};
                 if (expr?.op === 'entity-kind') return {type:name('entity-kind-'+expr.value),
                     inputs:{ENTITY:isProcedureValue(expr.entity) ? fromProcedureValue(expr.entity) : {block:{type:name(eventBlockId(expr.entity.kind))}}}};
-                if (expr?.op === 'number-compare') return {type:name(expr.op+'-'+expr.relation),inputs:{
+                if (expr?.op === 'number-compare') return {type:name(equalityBlock(expr,
+                    value=>value?.reporter!=='variable' && !isProcedureValue(value))),inputs:{
                     LEFT:fromNumber(expr.left),RIGHT:fromNumber(expr.right)
                 }};
                 if (!['and','or','is','category'].includes(expr?.op))
@@ -2278,6 +2313,21 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (op === 'drop-location-clear') return {op,position:toPosition(linked(block,'LOCATION'))};
                 if (op.startsWith('position-compare-')) return {op:'position-compare',relation:op.slice(17),
                     left:toPosition(linked(block,'LEFT')),right:toPosition(linked(block,'RIGHT'))};
+                if (op.startsWith('compare-')) {
+                    const left=linked(block,'LEFT'), right=linked(block,'RIGHT');
+                    if (!left || !right) throw new Error('Connect a value to both sides of the comparison.');
+                    const options = value => (value.outputConnection?.getCheck() || Object.keys(comparisonTypes))
+                        .map(type=>comparisonTypes[type]).filter(Boolean);
+                    const common = options(left).filter(type=>options(right).includes(type));
+                    if (!common.length) throw new Error('Compare two numbers, two pieces of text or two locations.');
+                    const relation=op.slice(8);
+                    // A typed operand selects the right comparison. If both are
+                    // untyped, retain the existing variable-to-text behaviour.
+                    const type=common.includes('text') ? 'text' : common[0];
+                    if (type==='number') return {op:'number-compare',relation,left:toNumber(left),right:toNumber(right)};
+                    if (type==='position') return {op:'position-compare',relation,left:toPosition(left),right:toPosition(right)};
+                    return {op:'text-equals',relation,left:toText(left),right:toText(right)};
+                }
                 if (op.startsWith('text-equals-')) return {op:'text-equals',relation:op.slice(12),
                     left:toText(linked(block,'LEFT')),right:toText(linked(block,'RIGHT'))};
                 if (op.startsWith('entity-kind-')) return {op:'entity-kind',entity:toEntity(linked(block,'ENTITY')),value:op.slice(12)};
