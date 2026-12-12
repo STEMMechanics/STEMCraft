@@ -30,6 +30,13 @@ final class ScriptGameActions {
 
     static void clearRounds() { rounds.clear(); }
 
+    static void addRoundScore(Player player,String round,double points) {
+        if (player == null || !player.isOnline() || player.isDead() || player.hasMetadata("NPC")
+            || player.getGameMode() == org.bukkit.GameMode.SPECTATOR
+            || points < 1 || points > RuleRoundScore.MAX_POINTS || points != Math.rint(points)) return;
+        rounds.score(new ScriptRounds.Id(player.getWorld().getUID(),round),player.getUniqueId(),(int)points);
+    }
+
     static String roundTeam(Player player,String id) {
         return rounds.team(new ScriptRounds.Id(player.getWorld().getUID(),RulePlayerData.key(id)),player.getUniqueId());
     }

@@ -3,7 +3,15 @@ package dev.stemcraft.feature;
 import com.google.gson.Gson;
 import dev.stemcraft.service.rules.ItemUseScriptEditor;
 import dev.stemcraft.service.rules.RuleExpressions;
+import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
+import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Player;
+import org.bukkit.scoreboard.Scoreboard;
+import org.bukkit.scoreboard.ScoreboardManager;
+import org.bukkit.scoreboard.Team;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -73,6 +81,76 @@ class ItemScriptTextTest {
         ordered.verify(context).tell(ItemScriptProgram.MessageType.INFO,"Match");
         ordered.verify(context).tell(ItemScriptProgram.MessageType.INFO,"5");
         ordered.verify(context).tell(ItemScriptProgram.MessageType.INFO,"x");
+    }
+
+    @Test
+    void heldItemRoundTripHealsOnlyNearbyScoreboardTeammates() throws Exception {
+        var yaml = new YamlConfiguration();
+        yaml.loadFromString("""
+            scriptblocks:
+              - event: item-while-held
+                do:
+                  - for-each-world:
+                      list: {kind: players-in-range, radius: 5, position: {kind: owner}, exclude-owner: true}
+                      do:
+                        - if:
+                            text-equals:
+                              op: text-equals
+                              left: {property: player-team, kind: player}
+                              right: {property: player-team, kind: owner}
+                            then:
+                              - heal: {player: current, hearts: 2}
+            """);
+        var field = ItemUseScriptEditor.editor(yaml.get("scriptblocks"),null);
+        assertEquals("rule-list",field.type());
+        var saved = ItemUseScriptEditor.toNative(new Gson().fromJson(field.value(),List.class));
+        var program = ItemScriptProgram.compileEvents(saved,"lantern")
+            .get(ItemScriptProgram.Trigger.WHILE_HELD).program();
+        var context = mock(ItemScriptProgram.Context.class);
+        Player holder = injuredPlayer("Holder"), ally = injuredPlayer("Ally");
+        Player rival = injuredPlayer("Rival"), unteamed = injuredPlayer("NoTeam");
+        when(context.player()).thenReturn(holder);
+        when(context.nearbyPlayers(null,5,true)).thenReturn(List.of(ally,rival,unteamed));
+        var manager = mock(ScoreboardManager.class);
+        var board = mock(Scoreboard.class);
+        var red = mock(Team.class);
+        var blue = mock(Team.class);
+        when(manager.getMainScoreboard()).thenReturn(board);
+        when(red.getName()).thenReturn("red");
+        when(blue.getName()).thenReturn("blue");
+        when(board.getEntryTeam("Holder")).thenReturn(red);
+        when(board.getEntryTeam("Ally")).thenReturn(red);
+        when(board.getEntryTeam("Rival")).thenReturn(blue);
+        try (var bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(Bukkit::getScoreboardManager).thenReturn(manager);
+            program.run(context);
+        }
+        verify(ally).setHealth(14);
+        verify(holder,never()).setHealth(anyDouble());
+        verify(rival,never()).setHealth(anyDouble());
+        verify(unteamed,never()).setHealth(anyDouble());
+    }
+
+    @Test
+    void itemTeamReportersRequireAPlayerAndValidateRoundKeys() {
+        var round = Map.of("property","round-team:lab:arena","kind","owner");
+        assertEquals(round,RuleExpressions.basicTextOperand(round));
+        assertThrows(IllegalArgumentException.class,() -> RuleExpressions.basicTextOperand(
+            Map.of("property","round-team:invalid","kind","owner")));
+        assertThrows(IllegalArgumentException.class,() -> RuleExpressions.basicTextOperand(
+            Map.of("property","player-team","kind","tool")));
+    }
+
+    private static Player injuredPlayer(String name) {
+        var player = mock(Player.class);
+        var health = mock(AttributeInstance.class);
+        when(player.getName()).thenReturn(name);
+        when(player.isOnline()).thenReturn(true);
+        when(player.getGameMode()).thenReturn(GameMode.SURVIVAL);
+        when(player.getHealth()).thenReturn(10.0);
+        when(player.getAttribute(Attribute.MAX_HEALTH)).thenReturn(health);
+        when(health.getValue()).thenReturn(20.0);
+        return player;
     }
 
     @Test

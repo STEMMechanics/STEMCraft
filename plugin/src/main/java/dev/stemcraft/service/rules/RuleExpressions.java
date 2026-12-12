@@ -102,6 +102,11 @@ public final class RuleExpressions {
                 return RuleTextOperations.normalize(query,id,false,
                     value -> basicTextOperand(value,depth+1),value -> basicNumber(value,depth+1));
             Object property = query.get("property"), kind = query.get("kind");
+            if (RulePlayerData.TEAM.equals(property))
+                return Map.of("property",property,"kind",itemTeamPlayer(kind));
+            if (property instanceof String id && id.startsWith(RulePlayerData.ROUND_TEAM))
+                return Map.of("property",RulePlayerData.ROUND_TEAM+RulePlayerData.key(id.substring(RulePlayerData.ROUND_TEAM.length())),
+                    "kind",itemTeamPlayer(kind));
             if (("custom-mob-id".equals(property) || "mob-tag".equals(property))) return Map.of("property",property,"kind",RuleMobActions.reference(kind));
             if (("material-of".equals(property) || "material".equals(property) || "name".equals(property)) &&
                 ("block".equals(kind) || "tool".equals(kind))) return Map.of("property",property,"kind",kind);
@@ -116,6 +121,11 @@ public final class RuleExpressions {
                 return Map.of("property",property,"kind",RuleVariables.name(query.get("kind")));
         }
         throw new IllegalArgumentException("Connect text, a text block, or a variable (up to 512 characters).");
+    }
+
+    private static String itemTeamPlayer(Object input) {
+        if ("player".equals(input) || "owner".equals(input)) return (String)input;
+        throw new IllegalArgumentException("Connect the event player or current player.");
     }
 
     public static String basicTextValue(Object raw, RuleVariables variables,

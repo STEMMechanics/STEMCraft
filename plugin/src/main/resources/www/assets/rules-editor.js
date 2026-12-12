@@ -922,6 +922,10 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     'Runs when the player’s timer ends, but not if they leave, die or change worlds.');
                 if (spec.id === 'on-item-drops') this.setTooltip(
                     'Runs when the player breaks a block. Drops is empty if nothing drops. Drag a chip to copy it.');
+                if (spec.id === 'add-round-points') {
+                    this.appendValueInput('NUMBER').setCheck('StemcraftNumber');
+                    line = this.appendDummyInput('ROUND');
+                }
                 for (const f of spec.fields) {
                     const actionTypes = {'action-npc':'StemcraftNpc','action-player':['StemcraftPlayer','StemcraftItemEventPlayer'],
                         'action-message':'StemcraftText'};
@@ -965,6 +969,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     'Take real stock from the opened container. If the player cannot carry it, nothing moves.');
                 if (spec.id === 'exchange-player-items') this.setTooltip(
                     'Take and give together. If either part fails, the player keeps their items.');
+                if (spec.id === 'add-round-points') this.setTooltip(
+                    'Give 1 to 100 whole points to the player who used the item, or the shooter when their projectile hits. They must have joined this round in the same world.');
                 if (spec.id === 'set-stack-amount') this.setTooltip('Change this pending stack. Set it to 0 to remove it from Drops.');
                 if (spec.id === 'clear-list') this.setTooltip('Empty a saved list. Clear Drops to stop all item drops from this break.');
                 for (const id of ['subject','equipment','position','mount']) {
@@ -984,7 +990,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (spec.fields.some(f => f.kind === 'text-value')) this.appendValueInput('MESSAGE').setCheck('StemcraftText');
                 if (['set-player-air','set-player-food','bounce-player'].includes(spec.id))
                     this.appendValueInput('PLAYER').setCheck(['StemcraftPlayer','StemcraftItemEventPlayer']);
-                if (spec.fields.some(f => f.kind === 'number-value')) {
+                if (spec.id !== 'add-round-points' && spec.fields.some(f => f.kind === 'number-value')) {
                     const number = this.appendValueInput('NUMBER').setCheck('StemcraftNumber');
                     if (spec.id === 'drop-item-at') number.appendField('count');
                     if (['set-stack-amount','set-player-air','set-player-food'].includes(spec.id)) number.appendField('to');
@@ -1181,6 +1187,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 this.appendValueInput('PLAYER').setCheck(playerInputs).appendField('team name of');
                 this.setOutput(true,'StemcraftText');
                 this.setStyle(styleName('target'));
+                this.setTooltip('Read the player’s Minecraft scoreboard team. Returns empty text if the player is not on a team.');
             });
             make('round-team-value',function() {
                 this.appendDummyInput().appendField('round team').appendField(textField('lab:race','Use the round’s key, like lab:race.'),'KEY');
@@ -1489,7 +1496,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         ? toolBlock(spec.id,null,{MESSAGE:shadowLiteral('Power activated!','text')})
                         : spec.id === 'equip-mob' ? toolBlock(spec.id,null,{MOB_equipment:shadowLiteral('golden_helmet')})
                         : ['replace-drops','add-to-drops'].includes(spec.id) ? toolBlock(spec.id,null,{NUMBER:numberShadow(1)})
-                        : spec.id === 'drop-item-at' ? toolBlock(spec.id,null,{NUMBER:numberShadow(1)})
+                        : ['drop-item-at','add-round-points'].includes(spec.id) ? toolBlock(spec.id,null,{NUMBER:numberShadow(1)})
                         : spec.id === 'pull-player' ? toolBlock(spec.id,null,{NUMBER:numberShadow(1)})
                         : spec.id === 'set-stack-amount' ? toolBlock(spec.id,null,{NUMBER:numberShadow(0)})
                         : ['set-player-air','set-player-food'].includes(spec.id)
@@ -1529,7 +1536,10 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         toolBlock('biome-at-player'),toolBlock('world-of-player'),toolBlock('world-named'),
                         toolBlock('world-list'),...(hasPlayerLists ? [toolBlock('world-entry')] : []));
                     if (kind === 'items') contents.push(toolBlock('held-item-main'),toolBlock('held-item-off'));
-                    if (kind === 'target' && !itemUseEditor) contents.push(toolBlock('player-team-name'),toolBlock('round-team-value'),toolBlock('player-progress-value'));
+                    if (kind === 'target') {
+                        contents.push(toolBlock('player-team-name'),toolBlock('round-team-value'));
+                        if (!itemUseEditor) contents.push(toolBlock('player-progress-value'));
+                    }
                     for (const [id,reporter] of reporters) {
                         const category = ({'entry-material':'items','entry-count':'items','entry-item':'items','entry-block':'blocks'})[id]
                             || reporter.category || 'values';

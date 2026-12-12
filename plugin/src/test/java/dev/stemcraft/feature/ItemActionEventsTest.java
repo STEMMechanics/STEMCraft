@@ -6,6 +6,7 @@ import dev.stemcraft.api.service.item.ItemService;
 import dev.stemcraft.api.service.message.MessageService;
 import dev.stemcraft.service.rules.ItemUseScriptEditor;
 import dev.stemcraft.service.rules.RulePositions;
+import dev.stemcraft.service.rules.RuleRoundScore;
 import org.bukkit.FluidCollisionMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -131,6 +132,84 @@ class ItemActionEventsTest {
             feature.launch(player,projectile,custom);
             feature.impact(event);
             verify(player,times(1)).setVelocity(any());
+        } finally { MockBukkit.unmock(); }
+    }
+
+    @Test void galleryScoreSurvivesEditorSaveAndOnlyRunsOnTrackedCustomImpact(@TempDir Path root) throws Exception {
+        MockBukkit.mock();
+        try (var scoring = mockStatic(RuleRoundScore.class, CALLS_REAL_METHODS)) {
+            var trigger = ItemScriptProgram.Trigger.PROJECTILE_IMPACT;
+            var score = Map.of("type",RuleRoundScore.ACTION,"round","gallery:round","amount",3);
+            var workspace = List.of(Map.of("type","item-events","children",List.of(Map.of("type",trigger.id,"children",List.of(score)))));
+            var saved = new java.util.LinkedHashMap<String,Object>();
+            ItemUseScriptEditor.save(saved,workspace,"workshop/gallery_arrow");
+            var editor = ItemUseScriptEditor.editor(saved.get("scriptblocks"),null);
+            assertEquals("rule-list",editor.type());
+            var expected = new Gson().toJsonTree(ItemUseScriptEditor.toNative(workspace));
+            var actual = new Gson().toJsonTree(ItemUseScriptEditor.toNative(new Gson().fromJson(editor.value(),List.class)));
+            assertEquals(expected,actual);
+
+            var falseHat = List.of(Map.of("type","item-events","children",List.of(
+                Map.of("type",ItemScriptProgram.Trigger.WHILE_HELD.id,"children",List.of(score)))));
+            assertThrows(IllegalArgumentException.class, () -> ItemUseScriptEditor.toNative(falseHat));
+
+            Files.writeString(Files.createDirectory(root.resolve("gallery")).resolve("config.yml"),"""
+                enabled: true
+                custom-items:
+                  workshop/gallery_arrow:
+                    material: ARROW
+                    scriptblocks:
+                      - event: item-projectile-impact
+                        do:
+                          - if:
+                              text-equals:
+                                op: text-equals
+                                relation: eq
+                                left: {property: material-of, kind: block}
+                                right: minecraft:redstone_lamp
+                            then:
+                              - add-round-points: {round: "gallery:round", amount: 3}
+                """);
+            var api = mock(STEMCraftAPI.class);
+            var items = mock(ItemService.class);
+            when(api.items()).thenReturn(items);
+            when(api.messages()).thenReturn(mock(MessageService.class));
+            var feature = new ItemScriptBlocksFeature(api,() -> 1000L);
+            feature.reloadPacks(root);
+            var world = mock(World.class);
+            when(world.getName()).thenReturn("world");
+            var shooter = mock(Player.class);
+            when(shooter.isOnline()).thenReturn(true);
+            when(shooter.getUniqueId()).thenReturn(UUID.randomUUID());
+            when(shooter.getWorld()).thenReturn(world);
+            var arrow = mock(org.bukkit.entity.Arrow.class);
+            when(arrow.getUniqueId()).thenReturn(UUID.randomUUID());
+            when(arrow.getShooter()).thenReturn(shooter);
+            when(arrow.getWorld()).thenReturn(world);
+            var stack = mock(ItemStack.class);
+            when(stack.clone()).thenReturn(stack);
+            when(items.getCustomItemId(stack)).thenReturn("workshop/gallery_arrow");
+            var hit = mock(ProjectileHitEvent.class);
+            var target = mock(Block.class);
+            when(hit.getEntity()).thenReturn(arrow);
+            when(hit.getHitBlock()).thenReturn(target);
+            scoring.when(() -> RuleRoundScore.award(shooter,"gallery:round",3)).thenAnswer(call -> null);
+
+            when(target.getType()).thenReturn(Material.REDSTONE_LAMP);
+            feature.launch(shooter,arrow,mock(ItemStack.class));
+            feature.impact(hit); // Vanilla arrows do not score.
+            scoring.verify(() -> RuleRoundScore.award(shooter,"gallery:round",3),never());
+
+            when(target.getType()).thenReturn(Material.STONE);
+            feature.launch(shooter,arrow,stack);
+            feature.impact(hit); // Missed the lamp.
+            scoring.verify(() -> RuleRoundScore.award(shooter,"gallery:round",3),never());
+
+            when(target.getType()).thenReturn(Material.REDSTONE_LAMP);
+            feature.launch(shooter,arrow,stack);
+            feature.impact(hit);
+            feature.impact(hit); // A single projectile cannot score twice.
+            scoring.verify(() -> RuleRoundScore.award(shooter,"gallery:round",3),times(1));
         } finally { MockBukkit.unmock(); }
     }
 

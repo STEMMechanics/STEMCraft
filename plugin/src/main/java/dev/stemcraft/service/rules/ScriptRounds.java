@@ -48,10 +48,15 @@ final class ScriptRounds<P> {
         round.scores().remove(player);
     }
 
-    void score(Id id,UUID player) {
+    void score(Id id,UUID player,int points) {
+        if (points < 1 || points > RuleRoundScore.MAX_POINTS) return;
         var round = get(id);
         if (round != null && round.members().containsKey(player))
-            round.scores().compute(player,(key,value) -> Math.min(SCORE_LIMIT,value == null ? 1 : value+1));
+            round.scores().merge(player, points, (score, award) -> Math.min(SCORE_LIMIT, score + award));
+    }
+
+    void score(Id id,UUID player) {
+        score(id,player,1);
     }
 
     Results results(Id id,UUID host) {

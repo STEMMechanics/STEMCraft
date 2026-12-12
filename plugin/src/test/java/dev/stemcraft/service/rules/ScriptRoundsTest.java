@@ -44,6 +44,26 @@ class ScriptRoundsTest {
     }
 
     @Test
+    void boundedShooterAwardsDoNotScoreForNonMembersOrOtherRounds() {
+        var rounds = new ScriptRounds<String>();
+        UUID world = UUID.randomUUID(), host = UUID.randomUUID(), shooter = UUID.randomUUID();
+        var gallery = new ScriptRounds.Id(world,"lab:gallery");
+        var other = new ScriptRounds.Id(world,"lab:other");
+        rounds.open(gallery,host,"start");
+        rounds.open(other,host,"other");
+        rounds.join(gallery,shooter,"red");
+        rounds.join(other,shooter,"red");
+        rounds.score(gallery,shooter,5);
+        rounds.score(gallery,shooter,101);
+        rounds.score(gallery,shooter,-1);
+        rounds.score(gallery,host,5);
+        assertEquals(Map.of(shooter,5),rounds.results(gallery,host).playerScores());
+        assertEquals(Map.of(),rounds.results(other,host).playerScores());
+        for (int i=0;i<100;i++) rounds.score(gallery,shooter,100);
+        assertEquals(Map.of(shooter,9999),rounds.results(gallery,host).playerScores());
+    }
+
+    @Test
     void expiredRoundsCannotRetainStateOrHoldOpenSlots() {
         var time = new AtomicLong();
         var rounds = new ScriptRounds<String>(time::get);

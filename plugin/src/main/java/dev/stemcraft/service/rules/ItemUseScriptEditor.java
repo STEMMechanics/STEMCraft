@@ -94,6 +94,7 @@ public final class ItemUseScriptEditor {
         catalogue.addAll(RuleMobActions.catalogue(ANY));
         catalogue.addAll(RuleSignals.catalogue(ANY));
         catalogue.addAll(RuleWorldActions.catalogue(ANY));
+        catalogue.add(RuleRoundScore.descriptor());
         catalogue.add(RuleMobSpawns.customBlock(ANY));
         catalogue.addAll(List.of(
             block("if-expression", "if", "control", ANY, List.of(Map.of("id","test","kind","expression")), true),
@@ -329,6 +330,11 @@ public final class ItemUseScriptEditor {
                 visual.put("type",action);
                 return Map.copyOf(visual);
             }
+            if (row.containsKey(RuleRoundScore.ACTION)) {
+                var score = new LinkedHashMap<>(RuleRoundScore.arguments(map(row.get(RuleRoundScore.ACTION))));
+                score.put("type",RuleRoundScore.ACTION);
+                return score;
+            }
             for (String action : RuleWorldActions.ACTIONS) if (row.containsKey(action)) {
                 var visual = new LinkedHashMap<>(RuleWorldActions.validate(action,map(row.get(action)),true));
                 visual.put("type",action);
@@ -470,6 +476,10 @@ public final class ItemUseScriptEditor {
                     if (!effect.matches("[a-z0-9_.-]+:[a-z0-9/_.-]+")) throw invalid("Choose a Minecraft effect.");
                     yield Map.<String,Object>of("effect",Map.of("player","event.player","id",effect,
                         "duration-ticks",whole(node.get("duration-ticks"),1,USE.equals(event) ? 1200 : 60),"amplifier",whole(node.get("amplifier"),0,4)));
+                }
+                case RuleRoundScore.ACTION -> {
+                    RuleRoundScore.requireEvent(event);
+                    yield Map.<String,Object>of(type,RuleRoundScore.arguments(node));
                 }
                 default -> {
                     if (RuleMobActions.ACTIONS.contains(type)) yield Map.<String,Object>of(type,RuleMobActions.validate(type,node,true));

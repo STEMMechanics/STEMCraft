@@ -5,11 +5,11 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Player;
 import org.bukkit.persistence.PersistentDataType;
 
-/** Persistent, explicit workshop progress; unrelated to permissions or player profile fields. */
-final class RulePlayerData {
+/** Explicit ScriptBlocks player progress and read-only team lookups. */
+public final class RulePlayerData {
     static final String PROGRESS = "player-progress:";
-    static final String TEAM = "player-team";
-    static final String ROUND_TEAM = "round-team:";
+    public static final String TEAM = "player-team";
+    public static final String ROUND_TEAM = "round-team:";
     static final int MAX_VALUE = 100;
     private static final int MAX_KEYS = 64;
     private static final NamespacedKey ROOT = new NamespacedKey("stemcraft","scriptblocks_progress");
@@ -50,10 +50,15 @@ final class RulePlayerData {
         else storage.set(ROOT,PersistentDataType.TAG_CONTAINER,data);
     }
 
-    static String team(Player player) {
+    public static String team(Player player) {
+        if (player == null) return "";
         var manager = Bukkit.getScoreboardManager();
         if (manager == null) return "";
         var team = manager.getMainScoreboard().getEntryTeam(player.getName());
         return team == null ? "" : team.getName();
+    }
+
+    public static String roundTeam(Player player,String id) {
+        return player == null ? "" : ScriptGameActions.roundTeam(player,id);
     }
 }

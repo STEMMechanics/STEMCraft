@@ -2,11 +2,13 @@ package dev.stemcraft.feature;
 
 import dev.stemcraft.service.rules.RuleListValues;
 import dev.stemcraft.service.rules.RuleMobCounts;
+import dev.stemcraft.service.rules.RulePlayerData;
 import dev.stemcraft.service.rules.RuleVariables;
 import dev.stemcraft.service.rules.RulePositions;
 import dev.stemcraft.service.rules.RuleMobSpawns;
 import dev.stemcraft.service.rules.RuleMobActions;
 import dev.stemcraft.service.rules.RuleSignals;
+import dev.stemcraft.service.rules.RuleRoundScore;
 import dev.stemcraft.service.rules.RuleWorldActions;
 import dev.stemcraft.service.rules.RuleWorlds;
 import org.bukkit.World;
@@ -255,6 +257,12 @@ final class ItemScriptProgram {
         if ("name".equals(property) || "material-of".equals(property) || "material".equals(property)) {
             if ("block".equals(object)) return ctx.eventBlockMaterial() == null ? null : ctx.eventBlockMaterial().getKey().toString();
             if ("tool".equals(object)) return ctx.projectileItem() == null ? null : ctx.projectileItem().getType().getKey().toString();
+        }
+        // A current-player chip means the iterated player in a list loop; the event chip still means the holder.
+        if (RulePlayerData.TEAM.equals(property) || property.startsWith(RulePlayerData.ROUND_TEAM)) {
+            var player = selectedPlayer("player".equals(object) ? "current" : "owner",ctx,frame);
+            if (RulePlayerData.TEAM.equals(property)) return RulePlayerData.team(player);
+            return RulePlayerData.roundTeam(player,property.substring(RulePlayerData.ROUND_TEAM.length()));
         }
         if ("mob-tag".equals(property)) return RuleMobActions.tagOf(entity(object,ctx,frame));
         if ("custom-mob-id".equals(property)) return RuleMobSpawns.customIdOf(entity(object,ctx,frame));
@@ -641,6 +649,15 @@ final class ItemScriptProgram {
                 trigger == Trigger.USE ? 1200 : 60);
             int amplifier = rangedInt(args.get("amplifier"), at + ".effect.amplifier", 0, 4);
             return (ctx, frame) -> ctx.effect(effect, duration, amplifier);
+        }
+        if (block.containsKey(RuleRoundScore.ACTION)) {
+            RuleRoundScore.requireEvent(trigger.id);
+            keys(block,at,Set.of(RuleRoundScore.ACTION));
+            var raw = map(block.get(RuleRoundScore.ACTION),at + "." + RuleRoundScore.ACTION);
+            keys(raw,at + "." + RuleRoundScore.ACTION,Set.of("round","amount"));
+            var args = RuleRoundScore.arguments(raw);
+            return (ctx,frame) -> RuleRoundScore.award(ctx.player(),(String)args.get("round"),
+                numberValue(args.get("amount"),ctx,frame));
         }
         if (block.containsKey("extension")) {
             keys(block,at,Set.of("extension"));
