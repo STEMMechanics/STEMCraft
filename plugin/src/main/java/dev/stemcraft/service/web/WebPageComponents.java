@@ -31,7 +31,7 @@ public final class WebPageComponents {
     private WebPageComponents() { }
 
     public static final List<String> VERSIONED_EDITOR_ASSETS = List.of("editor.js", "editor.css", "site.css", "rules-editor.js",
-        "rules-editor.css", "console.js", "console.css", "vendor/blockly/blockly_compressed.js", "vendor/blockly/en.js");
+        "rules-editor.css", "logo-wide.png", "logo-square.png", "console.js", "console.css", "vendor/blockly/blockly_compressed.js", "vendor/blockly/en.js");
     private static final String EDITOR_VERSION = hashEditorAssets();
 
     public static String editorVersion() {
@@ -161,9 +161,9 @@ public final class WebPageComponents {
             .child(node("div").attr("class", "sidebar-brand")
                 .child(node("a").attr("class", "sidebar-logo-link").attr("href", "/")
                     .attr("aria-label", "STEMCraft home")
-                    .child(node("img").attr("class", "sidebar-logo").attr("src", "/assets/logo.png").attr("alt", ""))
+                    .child(node("img").attr("class", "sidebar-logo").attr("src", editorAsset("logo-wide.png")).attr("alt", ""))
                     .child(node("img").attr("class", "sidebar-square-logo")
-                        .attr("src", "/assets/logo-square.svg").attr("width", "40").attr("height", "40").attr("alt", ""))))
+                        .attr("src", editorAsset("logo-square.png")).attr("width", "40").attr("height", "40").attr("alt", ""))))
             .child(navigation);
         if (console) navigation.child(node("a").attr("class", "module-nav-link sidebar-console").attr("href", "/editor/console")
             .attr("target", "_blank").attr("rel", "noopener noreferrer").attr("aria-label", "Server console").attr("title", "Server console")
