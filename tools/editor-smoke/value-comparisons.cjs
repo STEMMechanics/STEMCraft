@@ -129,7 +129,8 @@ const path = require('node:path');
           {type:'say',message:{kind:'text',value:{property:'material-of',kind:'block-at',position:location,'direct-location':true}}}
         ]},
         {type:'if-expression',test:{op:'location-is-solid',position:location},children:[
-          {type:'place-workshop-block',position:location,material:'white_wool'}
+          {type:'place-workshop-block',position:location,material:'white_wool'},
+          {type:'say',message:{kind:'text',value:{property:'player-name',kind:'owner'}}}
         ]}
       ];
       Blockly.getMainWorkspace().dispose();
@@ -158,6 +159,7 @@ const path = require('node:path');
     assert.deepEqual(newBlockRoundTrip.setBlockSockets,['HEADER','POSITION','ACTION_material']);
     assert.equal(newBlockRoundTrip.raw[2].children[0].type,'place-workshop-block');
     assert.equal(newBlockRoundTrip.raw[2].children[0].material,'white_wool');
+    assert.deepEqual(newBlockRoundTrip.raw[2].children[1].message.value,{property:'player-name',kind:'owner'});
     await showVariables();
     const palette = await page.evaluate(() => {
       const flyout=Blockly.getMainWorkspace().getToolbox().getFlyout();

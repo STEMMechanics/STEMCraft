@@ -1420,6 +1420,12 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 this.setTooltip('The player in the current loop, or the player who started the script outside a loop.');
                 this.setStyle(styleName('target'));
             });
+            make('player-name',function() {
+                this.appendValueInput('PLAYER').setCheck(playerInputs).appendField('name of');
+                this.setOutput(true,'StemcraftText');
+                this.setTooltip('Gets the player’s Minecraft username.');
+                this.setStyle(styleName('target'));
+            });
             for (const property of ['name','type']) make('object-'+property,function() {
                 this.appendValueInput('OBJECT').setCheck(['StemcraftBlock','StemcraftItem','StemcraftPlayer','StemcraftEntity'])
                     .appendField(property+' of');
@@ -1725,7 +1731,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         toolBlock('world-list'),...(hasPlayerLists ? [toolBlock('world-entry')] : []));
                     if (kind === 'items') contents.push(toolBlock('held-item-main'),toolBlock('held-item-off'));
                     if (kind === 'target') {
-                        contents.push(toolBlock('is-player-crouching'),toolBlock('player-team-name'),toolBlock('round-team-value'));
+                        contents.push(toolBlock('player-name'),toolBlock('is-player-crouching'),toolBlock('player-team-name'),toolBlock('round-team-value'));
                         if (!itemUseEditor) contents.push(toolBlock('player-progress-value'));
                     }
                     for (const [id,reporter] of reporters) {
@@ -1972,6 +1978,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 }
                 if (['custom-mob-id','mob-tag'].includes(value.property)) return {block:{type:name(value.property),
                     inputs:{MOB:fromMob(value.kind)}}};
+                if (value.property==='player-name') return {block:{type:name('player-name'),
+                    inputs:{PLAYER:fromPlayer(value.kind)}}};
                 if (value.kind==='npc' && value.property==='name') return {block:{type:name('npc-name'),
                     inputs:{NPC:{block:{type:name(eventBlockId('npc'))}}}}};
                 if (value.property==='variable' || value.property==='variable-type')
@@ -2351,6 +2359,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (id.startsWith('string-') && Object.hasOwn(textOps,id.slice(7)))
                     return toStringOperation(id.slice(7),block,depth);
                 if (id==='text') return block.getFieldValue('TEXT');
+                if (id==='player-name') return {property:'player-name',kind:toPlayer(linked(block,'PLAYER'))};
                 if (id==='player-team-name') return {property:'player-team',kind:toPlayer(linked(block,'PLAYER'))};
                 if (id==='player-progress-value' || id==='round-team-value') {
                     const key=block.getFieldValue('KEY').trim();

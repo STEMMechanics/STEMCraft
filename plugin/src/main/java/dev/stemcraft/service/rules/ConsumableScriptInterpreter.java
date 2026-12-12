@@ -421,6 +421,10 @@ final class ConsumableScriptInterpreter<P> {
         if (RuleVariables.TYPE.equals(property)) return values.variables().type(object);
         if (RuleVariables.IS_UNSET.equals(property)) return String.valueOf(values.variables().isUnset(object));
         if ("variable-boolean".equals(property)) return String.valueOf(values.variables().truth(object));
+        if (RuleExpressions.PLAYER_NAME.equals(property)) {
+            P player = selectPlayer(object,owner,target,values);
+            return player == null ? null : host.playerName(player);
+        }
         if (RulePlayerData.TEAM.equals(property) || property.startsWith(RulePlayerData.PROGRESS)
             || property.startsWith(RulePlayerData.ROUND_TEAM)) {
             if (!(selectPlayer(object,owner,target,values) instanceof org.bukkit.entity.Player selected)) return "";

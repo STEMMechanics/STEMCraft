@@ -4,6 +4,7 @@ import java.util.Map;
 
 /** Bounded, composable boolean operators shared by rule domains. */
 public final class RuleExpressions {
+    public static final String PLAYER_NAME = "player-name";
     public static final String LOCATION_SOLID = "location-is-solid";
     private static final int MAX_DEPTH = 7;
     private RuleExpressions() { }
@@ -141,6 +142,8 @@ public final class RuleExpressions {
                     value -> basicTextOperand(value,depth+1),value -> basicNumber(value,depth+1));
             Object property = query.get("property"), kind = query.get("kind");
             if ("block-at".equals(kind)) return blockText(query,true);
+            if (PLAYER_NAME.equals(property) || ("name".equals(property) && ("player".equals(kind) || "owner".equals(kind))))
+                return Map.of("property",PLAYER_NAME,"kind",itemTeamPlayer(kind));
             if (RulePlayerData.TEAM.equals(property))
                 return Map.of("property",property,"kind",itemTeamPlayer(kind));
             if (property instanceof String id && id.startsWith(RulePlayerData.ROUND_TEAM))
@@ -220,6 +223,8 @@ public final class RuleExpressions {
         if (raw instanceof Map<?,?> query) {
             Object property = query.get("property"), kind = query.get("kind");
             if ("block-at".equals(kind)) return blockText(query,false);
+            if (PLAYER_NAME.equals(property))
+                return Map.of("property",property,"kind",playerSource(Map.of("player",kind == null ? "" : kind)));
             if (RulePlayerData.TEAM.equals(property))
                 return Map.of("property",property,"kind",playerSource(Map.of("player",kind == null ? "" : kind)));
             if (property instanceof String id)

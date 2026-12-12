@@ -29,6 +29,7 @@ class ItemScriptVariableTest {
                     then:
                       - tell: {player: event.player, message: {kind: variable, name: current}}
                   - tell: {player: event.player, message: {kind: variable-type, name: current}}
+                  - tell: {player: event.player, message: {kind: text, value: {property: player-name, kind: owner}}}
             """);
         var field = ItemUseScriptEditor.editor(yaml.get("scriptblocks"),null);
         assertEquals("rule-list",field.type());
@@ -45,8 +46,10 @@ class ItemScriptVariableTest {
         ordered.verify(context).tell(ItemScriptProgram.MessageType.INFO,"unset");
         ordered.verify(context).tell(ItemScriptProgram.MessageType.INFO,"Alex");
         ordered.verify(context).tell(ItemScriptProgram.MessageType.INFO,"player");
+        ordered.verify(context).tell(ItemScriptProgram.MessageType.INFO,"Alex");
         ordered.verify(context).tell(ItemScriptProgram.MessageType.INFO,"unset");
         ordered.verify(context).tell(ItemScriptProgram.MessageType.INFO,"player");
+        ordered.verify(context).tell(ItemScriptProgram.MessageType.INFO,"Alex");
     }
     @Test
     void unsetBlocksRoundTripAndRunInAnOrdinaryItemScript() throws Exception {

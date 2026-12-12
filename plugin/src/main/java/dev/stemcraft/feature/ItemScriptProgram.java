@@ -263,6 +263,10 @@ final class ItemScriptProgram {
     }
 
     private static String worldText(String property,String object,Context ctx,Frame frame) {
+        if (RuleExpressions.PLAYER_NAME.equals(property)) {
+            if ("player".equals(object) && frame.loopPlayer() != null) return frame.loopPlayer().getName();
+            return ctx.playerName();
+        }
         if ("name".equals(property) || "material-of".equals(property) || "material".equals(property)) {
             if ("block".equals(object)) return ctx.eventBlockMaterial() == null ? null : ctx.eventBlockMaterial().getKey().toString();
             if ("tool".equals(object)) return ctx.projectileItem() == null ? null : ctx.projectileItem().getType().getKey().toString();
