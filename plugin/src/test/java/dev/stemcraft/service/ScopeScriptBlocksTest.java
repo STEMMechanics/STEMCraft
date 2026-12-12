@@ -1,0 +1,47 @@
+package dev.stemcraft.service;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ScopeScriptBlocksTest {
+    private static List<?> workspace(String event,List<?> body) {
+        return List.of(Map.of("type","scope-events","children",List.of(Map.of("type",event,"children",body))));
+    }
+
+    @Test
+    void readsOrderedBodiesOnlyForHatsSupportedInScope() {
+        var body = List.of(Map.of("type","say","message","Welcome!"));
+        assertEquals(List.of(body),ScopeScriptBlocks.readProgram("server",workspace("player-joined-server",body))
+            .get("player-joined-server"));
+        assertEquals(List.of(body),ScopeScriptBlocks.readProgram("world",workspace("player-entered-world",body))
+            .get("player-entered-world"));
+        assertEquals(List.of(body),ScopeScriptBlocks.readProgram("world",workspace("mob-died",body)).get("mob-died"));
+        assertThrows(IllegalArgumentException.class,
+            () -> ScopeScriptBlocks.readProgram("world",workspace("player-joined-server",body)));
+        assertThrows(IllegalArgumentException.class,
+            () -> ScopeScriptBlocks.readProgram("server",workspace("item-use",body)));
+    }
+
+    @Test
+    void scriptBudgetAppliesAcrossEventBranches() {
+        var say = Map.of("type","say","message","Hello");
+        var branch = Map.of("type","if-expression","children",Collections.nCopies(12,say),
+            "otherwise",Collections.nCopies(12,say));
+        assertThrows(IllegalArgumentException.class,
+            () -> ScopeScriptBlocks.readProgram("world",workspace("mob-spawned",List.of(branch))));
+    }
+
+    @Test
+    void usesExactWorldIdentityWithoutWildcardMatches() {
+        assertTrue(ScopeScriptBlocks.matchesWorld(null,"survival","custom:survival"));
+        assertTrue(ScopeScriptBlocks.matchesWorld("survival","survival","custom:survival"));
+        assertTrue(ScopeScriptBlocks.matchesWorld("custom:survival","survival","custom:survival"));
+        assertFalse(ScopeScriptBlocks.matchesWorld("survival*","survival","custom:survival"));
+        assertFalse(ScopeScriptBlocks.matchesWorld("survival","survival_nether","custom:survival_nether"));
+    }
+}

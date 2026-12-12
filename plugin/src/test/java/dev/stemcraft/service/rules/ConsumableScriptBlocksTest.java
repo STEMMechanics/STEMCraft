@@ -12,6 +12,40 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ConsumableScriptBlocksTest {
     @Test
+    void serverPlayerListsCanBeEditedAndToldOncePerRecipient() {
+        var messages = new ArrayList<String>();
+        var warnings = new ArrayList<String>();
+        var engine = new ConsumableScriptInterpreter<String>(new ConsumableScriptInterpreter.Host<>() {
+            public void timer(String owner, int seconds, int every, List<RuleBlock> nodes) { }
+            public void mining(String owner, int seconds, List<RuleBlock> nodes) { }
+            public Iterable<String> nearby(String owner, int radius) { return List.of(); }
+            public Iterable<String> onlinePlayers() { return List.of("Alex","Blake","Casey"); }
+            public String playerName(String player) { return player; }
+            public boolean hurt(String player) { return false; }
+            public void heal(String player, int hearts) { }
+            public void message(String player, String text) { messages.add(player + ":" + text); }
+            public void warning(String text) { warnings.add(text); }
+        });
+        var raw = List.of(
+            Map.of("type","set-player-list","name","team","list",Map.of("kind","online-players")),
+            Map.of("type","remove-player-from-list","name","team","player-name","alex"),
+            Map.of("type","add-player-to-list","name","team","player-name","BLAKE"),
+            Map.of("type","tell","recipients",Map.of("kind","list","name","team"),"message","Ready?"),
+            Map.of("type","tell","recipients",Map.of("kind","player"),"message","You too!"));
+        engine.run(ConsumableScriptBlocks.validate(raw),"Alex","Alex",false,ignored->{});
+        assertEquals(List.of("Blake:Ready?","Casey:Ready?","Alex:You too!"),messages);
+
+        var mixed = new RuleBlock("tell", Map.of("recipients",Map.of("kind","event-list","name","blocks"),
+            "message","Hello"),List.of());
+        var recipients = List.of(ConsumableScriptInterpreter.Entry.player("Casey"),
+            ConsumableScriptInterpreter.Entry.<String>block("STONE"), ConsumableScriptInterpreter.Entry.player("Casey"));
+        engine.runEvent(List.of(mixed,mixed),"Alex",Map.of("blocks",recipients));
+        assertEquals(List.of("Casey:Hello","Casey:Hello"),messages.subList(3,5));
+        assertEquals(1,warnings.size());
+        assertTrue(ConsumableScriptBlocks.editor(null).attributes().get("$catalogue").contains("recipients"));
+    }
+
+    @Test
     void roundTripsBothStacksAndPreservesExistingAbilities() {
         var original = Map.of("type", "title", "title", "Existing power");
         var item = new LinkedHashMap<String, Object>();
@@ -35,7 +69,7 @@ class ConsumableScriptBlocksTest {
             "actions", List.of(Map.of("type", "rule-program", "blocks", ConsumableScriptBlocks.starter(ConsumableScriptBlocks.ORE))))));
         var field = ConsumableScriptBlocks.editor(saved);
         assertEquals("rule-script", field.name());
-        assertTrue(field.value().contains("multiply-drops"));
+        assertTrue(field.value().contains("set-stack-amount"));
     }
 
     @Test
@@ -198,6 +232,37 @@ class ConsumableScriptBlocksTest {
     }
 
     @Test
+    void explicitStackAndBlockSocketsUseTheirBoundObjectAndKeepLegacyWorking() {
+        var stackSize = Map.of("type","say","message",Map.of("kind","number","value",
+            Map.of("reporter","entry-count","object","entry-item")));
+        var stackMaterial = Map.of("type","say","message",Map.of("kind","text","value",
+            Map.of("property","material-of","kind","entry-item")));
+        var scale = Map.of("type","scale-entry-count","factor",2,"stack","entry-item");
+        var inner = Map.of("type","for-each-player","list",Map.of("kind","event-list","name","items"),
+            "children",List.of(stackMaterial,stackSize,scale,stackSize));
+        var tree = List.of(Map.of("type","active-for","seconds",30,"children",List.of(
+            Map.of("type","on-item-drops","children",List.of(inner)))));
+        var executable = ConsumableScriptBlocks.validate(tree).getFirst().children().getFirst().children();
+        var output = new ArrayList<String>();
+        var engine = new ConsumableScriptInterpreter<String>(new ConsumableScriptInterpreter.Host<>() {
+            public void timer(String p,int seconds,int every,List<RuleBlock> rules) { fail(); }
+            public void mining(String p,int seconds,List<RuleBlock> rules) { fail(); }
+            public Iterable<String> nearby(String p,int radius) { return List.of(); }
+            public boolean hurt(String p) { return false; }
+            public void heal(String p,int hearts) { fail(); }
+            public void message(String p,String text) { output.add(text); }
+        });
+        var size = new java.util.concurrent.atomic.AtomicInteger(3);
+        engine.runEvent(executable,"Owner",Map.of("items",List.of(new ConsumableScriptInterpreter.Entry<>(
+            null,"COBBLESTONE",size::get,n -> size.updateAndGet(current -> current*n)))));
+        assertEquals(List.of("minecraft:cobblestone","3","6"),output);
+        assertThrows(IllegalArgumentException.class,() -> RuleExpressions.materialSource("entry-block",true));
+        assertThrows(ConsumableScriptBlocks.InvalidContext.class,() -> ConsumableScriptBlocks.validate(List.of(
+            Map.of("type","active-for","seconds",30,"children",List.of(
+                Map.of("type","on-item-drops","children",List.of(stackSize)))))));
+    }
+
+    @Test
     void walkingCoordinatesAndCombatChipsComposeWithoutPresetActions() {
         var from=Map.of("kind","from");
         var offset=Map.of("kind","offset","base",from,"x",1,"y",0,"z",-1);
@@ -335,11 +400,13 @@ class ConsumableScriptBlocksTest {
     }
 
     @Test
-    void mergedDropHatKeepsToolConditionsAndBulkMultiplierAlongsideItemValues() {
+    void minerStarterDoublesOnlyEligibleDropStacks() {
         var script = ConsumableScriptBlocks.starter(ConsumableScriptBlocks.ORE);
         var hat = ConsumableScriptBlocks.validate(script).getFirst().children().getFirst();
         assertEquals("on-item-drops",hat.type());
-        var bulk = new ArrayList<Integer>();
+        var amounts = new ArrayList<Integer>();
+        var drops = List.of(new ConsumableScriptInterpreter.Entry<String>(null,"FLINT",() -> 3,
+            ignored -> fail("Legacy stack multiplier ran"),null,null,amounts::add));
         var engine = new ConsumableScriptInterpreter<String>(new ConsumableScriptInterpreter.Host<>() {
             public void timer(String owner, int seconds, int every, List<RuleBlock> children) { fail(); }
             public void mining(String owner, int seconds, List<RuleBlock> children) { fail(); }
@@ -348,9 +415,9 @@ class ConsumableScriptBlocksTest {
             public void heal(String player, int hearts) { fail(); }
             public void message(String player, String message) { fail(); }
         });
-        engine.runEvent(hat.children(),"owner",Map.of("items",List.of()),"gravel","iron_shovel",bulk::add);
-        engine.runEvent(hat.children(),"owner",Map.of("items",List.of()),"dirt","iron_shovel",bulk::add);
-        assertEquals(List.of(2),bulk);
+        engine.runEvent(hat.children(),"owner",Map.of("items",drops),"gravel","iron_shovel",ignored -> fail("Legacy bulk multiplier ran"));
+        engine.runEvent(hat.children(),"owner",Map.of("items",drops),"dirt","iron_shovel",ignored -> fail("Legacy bulk multiplier ran"));
+        assertEquals(List.of(6),amounts);
     }
 
     @Test
@@ -360,9 +427,13 @@ class ConsumableScriptBlocksTest {
         lifetime.put("seconds", 35);
         @SuppressWarnings("unchecked")
         var hats = (List<Map<String,Object>>) lifetime.get("children");
-        // Verify the untouched, old saved form still executes through the compatibility hook.
-        hats.getFirst().put("type","when-block-break");
-        hats.getFirst().put("tool", "#pickaxe");
+        // Legacy packs used the bulk action under this older hat.
+        var oldHat = hats.getFirst();
+        oldHat.put("type","when-block-break");
+        oldHat.put("tool", "#pickaxe");
+        var guard = (Map<?,?>)((List<?>)oldHat.get("children")).getFirst();
+        oldHat.put("children",List.of(Map.of("type","if-expression","test",guard.get("test"),
+            "children",List.of(Map.of("type","multiply-drops","factor",2)))));
         var scheduled = new ArrayList<RuleBlock>();
         var engine = new ConsumableScriptInterpreter<String>(new ConsumableScriptInterpreter.Host<>() {
             public void timer(String owner, int seconds, int every, List<RuleBlock> nodes) { fail(); }

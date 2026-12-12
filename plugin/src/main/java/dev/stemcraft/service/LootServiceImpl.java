@@ -88,7 +88,7 @@ import java.util.logging.Level;
  * REPLACE roll never removes its source stack.</p>
  */
 public final class LootServiceImpl extends BaseService implements LootService {
-    private record BrokenTool(Location location, int tick, Material tool) { }
+    private record BrokenTool(Location location, int tick, Material tool, ItemStack stack) { }
     private final Map<java.util.UUID, BrokenTool> brokenTools = new java.util.HashMap<>();
     private record BreakKey(java.util.UUID player, Location location) { }
     private record ScriptBreak(BlockBreakEvent event, Material before, BrokenTool held) {
@@ -851,7 +851,8 @@ public final class LootServiceImpl extends BaseService implements LootService {
         boolean track = scripts != null && scripts.tracksBlockBreak(player);
         if (!event.isDropItems() && !track) return;
         Location location = event.getBlock().getLocation();
-        var held = new BrokenTool(location,org.bukkit.Bukkit.getCurrentTick(),player.getInventory().getItemInMainHand().getType());
+        var hand = player.getInventory().getItemInMainHand();
+        var held = new BrokenTool(location,org.bukkit.Bukkit.getCurrentTick(),hand.getType(),track ? hand.clone() : null);
         if (event.isDropItems()) brokenTools.put(player.getUniqueId(),held);
         if (!track) return;
         var key = new BreakKey(player.getUniqueId(),location);
@@ -860,7 +861,7 @@ public final class LootServiceImpl extends BaseService implements LootService {
         api.tasks().nextTick(() -> {
             brokenTools.remove(player.getUniqueId(),held);
             if (pendingScriptBreaks.remove(key,pending) && pending.succeeded())
-                scripts.blockBrokenWithoutDrops(player,pending.before(),pending.held().tool());
+                scripts.blockBrokenWithoutDrops(player,pending.before(),pending.held().tool(),location,pending.held().stack());
         });
     }
 
@@ -889,9 +890,13 @@ public final class LootServiceImpl extends BaseService implements LootService {
         ScriptBreak pending = pendingScriptBreaks.remove(new BreakKey(player.getUniqueId(),location));
         BrokenTool fromPlayer = brokenTools.remove(player.getUniqueId());
         BrokenTool captured = pending != null ? pending.held() : fromPlayer;
-        Material tool = captured != null && captured.tick() == org.bukkit.Bukkit.getCurrentTick() && captured.location().equals(location)
-            ? captured.tool() : player.getInventory().getItemInMainHand().getType();
-        int multiplier = Math.clamp(api.rules().consumables().map(rules -> rules.blockDrops(event, tool)).orElse(1), 1, 3);
+        boolean match = captured != null && captured.tick() == org.bukkit.Bukkit.getCurrentTick() && captured.location().equals(location);
+        Material tool = match ? captured.tool() : player.getInventory().getItemInMainHand().getType();
+        ItemStack snapshot = match ? captured.stack() : null;
+        int scriptDrops = api.rules().consumables().map(rules -> snapshot == null
+            ? rules.blockDrops(event,tool) : rules.blockDrops(event,tool,snapshot)).orElse(1);
+        if (scriptDrops == 0) return; // Clear Drops also suppresses this service's bonus loot.
+        int multiplier = Math.clamp(scriptDrops, 1, 3);
         if (multiplier > 1) {
             for (Item original : event.getItems()) {
                 ItemStack stack = original.getItemStack();

@@ -5,11 +5,17 @@ import java.util.Set;
 import java.util.function.Function;
 
 /** Value operations are pure: offsetting a position does not move a player or alter the world. */
-final class RulePositions {
-    record Point(double x,double y,double z) {
-        double coordinate(String axis) { return switch (axis) { case "x" -> x; case "y" -> y; default -> z; }; }
-        boolean samePosition(Point other) { return x == other.x && y == other.y && z == other.z; }
-        Point offset(double dx,double dy,double dz) { return new Point(x+dx,y+dy,z+dz); }
+public final class RulePositions {
+    public record Point(double x,double y,double z, java.util.UUID world) {
+        Point(double x,double y,double z) { this(x,y,z,null); }
+        public static Point of(org.bukkit.Location at) {
+            return at == null ? null : new Point(at.getX(),at.getY(),at.getZ(),at.getWorld() == null ? null : at.getWorld().getUID());
+        }
+        public boolean sameWorld(Point other) { return world == null || other.world == null || world.equals(other.world); }
+        boolean belongsTo(org.bukkit.World level) { return world == null || level != null && world.equals(level.getUID()); }
+        public double coordinate(String axis) { return switch (axis) { case "x" -> x; case "y" -> y; default -> z; }; }
+        public boolean samePosition(Point other) { return sameWorld(other) && x == other.x && y == other.y && z == other.z; }
+        Point offset(double dx,double dy,double dz) { return new Point(x+dx,y+dy,z+dz,world); }
     }
 
     private RulePositions() { }
@@ -20,20 +26,63 @@ final class RulePositions {
         return axis;
     }
 
-    static Map<String,Object> normalize(Object raw) { return normalize(raw,1); }
+    public static Map<String,Object> normalize(Object raw) { return normalize(raw,1); }
 
     private static Map<String,Object> normalize(Object raw,int depth) {
         if (!(raw instanceof Map<?,?> pos) || depth > 4)
-            throw new IllegalArgumentException("Connect a position with at most three offsets.");
+            throw new IllegalArgumentException("Connect a location with at most three offsets.");
         String kind=String.valueOf(pos.get("kind"));
         return switch (kind) {
-            case "player","owner","from","to" -> Map.of("kind",kind);
+            case "player","owner","from","to","location","npc-location","respawn-point" -> Map.of("kind",kind);
+            case "location-of" -> {
+                String object = String.valueOf(pos.get("object"));
+                if (object.startsWith("variable:") || object.startsWith("spawn:")) yield Map.of("kind",kind,"object",RuleMobActions.reference(object));
+                if (!Set.of("player","owner","npc","block","tool","damager","mob","entry-block","entry-item",
+                    "held-main","held-off","held-main-owner","held-off-owner","spawned-mob","entry-mob","target").contains(object))
+                    throw new IllegalArgumentException("Connect a player, block, item, mob or NPC.");
+                yield Map.of("kind",kind,"object",object);
+            }
+            case "location-variable" -> Map.of("kind",kind,"name",RuleVariables.name(pos.get("name")));
             case "coordinates" -> Map.of("kind",kind,"x",coord(pos.get("x"),30000000),
                 "y",coord(pos.get("y"),2048),"z",coord(pos.get("z"),30000000));
             case "offset" -> Map.of("kind",kind,"base",normalize(pos.get("base"),depth+1),
                 "x",coord(pos.get("x"),64),"y",coord(pos.get("y"),64),"z",coord(pos.get("z"),64));
-            default -> throw new IllegalArgumentException("Choose a position.");
+            default -> throw new IllegalArgumentException("Choose a location.");
         };
+    }
+
+    /** The ordinary item event supplies one actor, not combat or drop chips. */
+    public static Map<String,Object> normalizeItemLocation(Object raw) {
+        var source = normalize(raw);
+        requireItemSource(source);
+        return source;
+    }
+
+    private static void requireItemSource(Map<?,?> source) {
+        String kind = String.valueOf(source.get("kind"));
+        if ("offset".equals(kind)) {
+            requireItemSource((Map<?,?>) source.get("base"));
+        } else if ("location-of".equals(kind)
+                && !Set.of("owner","player","spawned-mob","entry-mob").contains(source.get("object"))
+                && !String.valueOf(source.get("object")).startsWith("variable:")
+                && !String.valueOf(source.get("object")).startsWith("spawn:")) {
+            throw new IllegalArgumentException("This item event does not supply that object.");
+        } else if (Set.of("from","to","npc-location").contains(kind)) {
+            throw new IllegalArgumentException("This item event does not supply that location.");
+        }
+    }
+
+    public static Map<String,Object> normalizeItemComparison(Map<?,?> raw) {
+        Object relation = raw.get("relation");
+        if (!Set.of("eq","ne").contains(relation)) throw new IllegalArgumentException("Choose equals or does not equal.");
+        return Map.of("op","position-compare","relation",relation,
+            "left",normalizeItemLocation(raw.get("left")),"right",normalizeItemLocation(raw.get("right")));
+    }
+
+    public static boolean compare(Map<?,?> expr, Function<Map<?,?>,Point> locations) {
+        Point left = locations.apply((Map<?,?>)expr.get("left"));
+        Point right = locations.apply((Map<?,?>)expr.get("right"));
+        return left != null && right != null && left.samePosition(right) != "ne".equals(expr.get("relation"));
     }
 
     private static double coord(Object raw,int max) {
@@ -42,9 +91,11 @@ final class RulePositions {
         throw new IllegalArgumentException("Choose a coordinate from −" + max + " to " + max + ".");
     }
 
-    static Point locate(Map<?,?> pos, Function<String,Point> source) {
+    public static Point locate(Map<?,?> pos, Function<String,Point> source) {
         return switch (String.valueOf(pos.get("kind"))) {
             case "coordinates" -> new Point(number(pos,"x"),number(pos,"y"),number(pos,"z"));
+            case "location-variable" -> source.apply("variable:" + pos.get("name"));
+            case "location-of" -> source.apply("object:" + pos.get("object"));
             case "offset" -> {
                 Point base=locate((Map<?,?>)pos.get("base"),source);
                 yield base == null ? null : base.offset(number(pos,"x"),number(pos,"y"),number(pos,"z"));

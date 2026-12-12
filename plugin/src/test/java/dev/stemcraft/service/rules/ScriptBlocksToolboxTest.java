@@ -1,6 +1,9 @@
 package dev.stemcraft.service.rules;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
+import org.mockbukkit.mockbukkit.MockBukkit;
 
 import java.util.List;
 import java.util.Map;
@@ -8,6 +11,9 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ScriptBlocksToolboxTest {
+    @BeforeEach void startServer() { MockBukkit.mock(); }
+    @AfterEach void stopServer() { MockBukkit.unmock(); }
+
     @Test
     void mathsCanComposeInventoryAndRounding() {
         var count = Map.of("reporter","item-count","material","minecraft:apple");
@@ -15,7 +21,7 @@ class ScriptBlocksToolboxTest {
         var round = Map.of("reporter","round","mode","nearest","value",arithmetic);
         var expression = RuleExpressions.numberOperand(round, (op,id,value) -> fail("Invalid reporter: " + id));
         assertEquals(2,RuleExpressions.numberValue(expression, reporter -> {
-            assertEquals(Map.of("reporter","item-count","material","apple"),reporter);
+            assertEquals(Map.of("reporter","item-count","material","apple","player","player"),reporter);
             return 3;
         }));
         var impossible = Map.of("reporter","arithmetic","operator","divide","left",5,"right",0);
@@ -27,7 +33,7 @@ class ScriptBlocksToolboxTest {
         var hasItem = RuleExpressions.normalize(Map.of("op","has-item","material","stemcraft:apple_pie"),
             (op,id,value) -> fail());
         assertTrue(RuleExpressions.test(hasItem,(op,id,value) -> fail(),reporter -> {
-            assertEquals(Map.of("reporter","item-count","material","stemcraft:apple_pie"),reporter);
+            assertEquals(Map.of("reporter","item-count","material","stemcraft:apple_pie","player","player"),reporter);
             return 1;
         }));
         assertFalse(RuleExpressions.test(hasItem,(op,id,value) -> fail(),reporter -> 0));

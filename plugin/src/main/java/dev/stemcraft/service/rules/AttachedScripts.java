@@ -29,8 +29,9 @@ public final class AttachedScripts {
     public static final String ACTION = "rule-attachment";
     private static final String ROOT = "attached-events";
     private static final String ATTACH = "ATTACH";
-    private static final Set<String> BODY = Set.of("if-expression", "heal", "say", "deal-damage", "cancel-hit",
-        "set-player-list", "for-each-player", "repeat-times", "give-effect");
+    private static final Set<String> BODY = Set.of(RuleVariables.SET, "if-expression", "heal", "say", "deal-damage", "cancel-hit",
+        "set-player-list", "for-each-player", "add-player-to-list", "remove-player-from-list",
+        "tell", "repeat-times", "give-effect", "set-stack-amount", "clear-list");
     private static final ThreadLocal<Boolean> RUNNING = ThreadLocal.withInitial(() -> false);
 
     public enum Hat {
@@ -83,6 +84,11 @@ public final class AttachedScripts {
         public Program { hats = Map.copyOf(hats); }
         public boolean has(Hat hat) { return !hats.getOrDefault(hat, List.of()).isEmpty(); }
         public void run(Hat hat, LivingEntity owner, Entity other, Player observer, EntityDamageEvent incoming) {
+            run(hat,owner,other,observer,incoming,null);
+        }
+
+        public void run(Hat hat, LivingEntity owner, Entity other, Player observer, EntityDamageEvent incoming,
+                        List<org.bukkit.inventory.ItemStack> drops) {
             List<RuleBlock> blocks = hats.get(hat);
             if (blocks == null || blocks.isEmpty() || running() || owner == null) return;
             RUNNING.set(true);
@@ -98,8 +104,19 @@ public final class AttachedScripts {
                                 DamageSource.builder(DamageType.GENERIC).build());
                     }, incoming.getCause().name().toLowerCase(Locale.ROOT));
                 LivingEntity target = (hat == Hat.SWORD_HIT || hat == Hat.SWORD_DAMAGED || hat == Hat.MOB_ATTACK) && other instanceof LivingEntity hit ? hit : owner;
+                var inputs = new LinkedHashMap<String,Object>();
+                var otherLocation = other == null ? null : other.getLocation();
+                var mobLocation = hat.name().startsWith("MOB_") ? owner.getLocation() : null;
+                if (otherLocation != null) { inputs.put("damager-location",otherLocation); inputs.put("damager",other); inputs.put("target",other); }
+                if (mobLocation != null) {
+                    inputs.put("mob-location",mobLocation);
+                    inputs.put("location",mobLocation);
+                    inputs.put("mob",owner);
+                }
+                Map<String,List<ConsumableScriptInterpreter.Entry<LivingEntity>>> lists = drops == null ? Map.of()
+                    : Map.of("items",ConsumableScriptProfile.stackDrops(drops));
                 interpreter.runEvent(blocks, owner, target, new ConsumableScriptInterpreter.EventValues<>(
-                    Map.of(), null, null, context));
+                    lists, null, null, context, new RuleVariables(), Map.copyOf(inputs)));
             } finally { RUNNING.remove(); }
         }
     }
@@ -159,6 +176,9 @@ public final class AttachedScripts {
             Player player = entity instanceof Player p ? p : observer;
             if (player != null && player.isOnline()) player.sendMessage(Component.text(message));
         }
+        @Override public Iterable<LivingEntity> onlinePlayers() { return List.copyOf(org.bukkit.Bukkit.getOnlinePlayers()); }
+        @Override public boolean canMessagePlayer(LivingEntity entity) { return entity instanceof Player p && p.isOnline(); }
+        @Override public void warning(String message) { org.bukkit.Bukkit.getLogger().warning(message); }
         @Override public String playerName(LivingEntity entity) { return entity == null ? "" : entity.getName(); }
         @Override public int itemCount(LivingEntity entity, String material) {
             if (!(entity instanceof Player player)) return 0;
@@ -188,7 +208,7 @@ public final class AttachedScripts {
         @Override public RulePositions.Point position(LivingEntity entity) {
             if (entity == null) return null;
             var pos = entity.getLocation();
-            return new RulePositions.Point(pos.getX(), pos.getY(), pos.getZ());
+            return RulePositions.Point.of(pos);
         }
     }
 
@@ -207,7 +227,9 @@ public final class AttachedScripts {
             Object children = node.containsKey("children") ? node.get("children") : List.of();
             var validated = ConsumableScriptBlocks.checkAttachmentBody(children, hat.damage, count);
             validateBody(validated, hat);
-            ConsumableScriptBlocks.checkAttachmentValues(validated, eventValues(hat));
+            var available = new LinkedHashMap<>(eventValues(hat));
+            if (available.containsKey("items")) available.put("items","item");
+            ConsumableScriptBlocks.checkAttachmentValues(validated,available);
             result.computeIfAbsent(hat, ignored -> new ArrayList<>()).addAll(validated);
         }
         result.replaceAll((hat, blocks) -> List.copyOf(blocks));
@@ -220,19 +242,29 @@ public final class AttachedScripts {
 
     private static void validateBody(List<RuleBlock> blocks, Hat hat) {
         for (RuleBlock block : blocks) {
-            if (!BODY.contains(block.type()) || "cancel-hit".equals(block.type()) &&
+            if (!(BODY.contains(block.type()) || RuleMobActions.ACTIONS.contains(block.type()) || "spawn-mob".equals(block.type())) || "cancel-hit".equals(block.type()) &&
                 !canCancel(hat))
                 throw new IllegalArgumentException("That action does not run under “" + hat.label + "”.");
             validateBody(block.children(), hat);
+            validateBody(block.otherwise(), hat);
         }
     }
 
     private static Map<String, String> eventValues(Hat hat) {
-        return switch (hat) {
+        Map<String,String> fields = switch (hat) {
                 case SWORD_DAMAGED -> Map.of("applied-damage", "Damage dealt", "damager", hat.entityLabel);
                 case ARMOUR_HURT, MOB_HURT -> Map.of("damage", "Damage", "damager", hat.entityLabel, "cause", "Damage cause");
                 default -> hat.damage ? Map.of("damage", "Damage", "damager", hat.entityLabel) : Map.of();
             };
+        var playerFields = new LinkedHashMap<>(fields);
+        if (hat.name().startsWith("MOB_")) {
+            playerFields.put("mob","Mob");
+            playerFields.put("location",hat == Hat.MOB_DEATH ? "Death location" : "Location");
+            if (hat == Hat.MOB_ATTACK) playerFields.put("target","Target");
+            if (hat == Hat.MOB_DEATH) playerFields.put("items","Drops");
+        }
+        else playerFields.put("player","Player using this equipment");
+        return Map.copyOf(playerFields);
     }
 
     public static WebViewField editor(String field, Object raw, Profile profile) {
@@ -246,12 +278,14 @@ public final class AttachedScripts {
                 "children", hat.damage ? "DAMAGE" : "TIMER", "event-values", eventValues(hat), "fields", List.of()));
         }
         for (Map<String, Object> block : standard)
-            if (BODY.contains(block.get("id")) && (!"cancel-hit".equals(block.get("id")) || profile != Profile.SWORD))
+            if ((BODY.contains(block.get("id")) || RuleMobActions.ACTIONS.contains(block.get("id")) || "spawn-mob".equals(block.get("id"))) && (!"cancel-hit".equals(block.get("id")) || profile != Profile.SWORD))
                 catalogue.add(block);
         var options = new LinkedHashMap<String, Object>();
         options.put("root-type", ROOT);
         options.put("root-context", ATTACH);
         options.put("root-default", Map.of("type", ROOT));
+        String target = switch (profile) { case MOB -> "mob"; case ARMOUR -> "armour"; case SWORD -> "sword"; };
+        options.put("workspace-context", Map.of("targetKind", target, "extensionsEnabled", false));
         options.put("reporters", source.get("$reporters"));
         options.put("max-blocks", 24);
         options.put("max-depth", 6);

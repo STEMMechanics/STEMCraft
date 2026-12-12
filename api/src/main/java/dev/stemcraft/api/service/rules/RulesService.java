@@ -29,4 +29,7 @@ public interface RulesService {
     /** Only the registered instance can be removed; built-in profiles are reserved. */
     boolean unregisterProfile(@NotNull RuleProfile<?, ?> profile);
     @NotNull Optional<ConsumableScripts> consumables();
+
+    /** Addon block registration and dispatch; unavailable on older or disabled services. */
+    default @NotNull ScriptBlocks scriptBlocks() { return ScriptBlocks.UNAVAILABLE; }
 }

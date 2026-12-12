@@ -76,6 +76,7 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
     private static final int MAX_PARTICLES = 64;
     private static final int MAX_FLOWERS_PER_TRIGGER = 1;
     private AttachedMobScripts mobScripts;
+    private ScopeScriptBlocks scopeScripts;
     private final Map<String, List<Ability>> abilities = new LinkedHashMap<>();
     private final Map<String, List<Ability>> previewAbilities = new HashMap<>();
     private final Map<String, Set<String>> ownedItems = new HashMap<>();
@@ -88,6 +89,8 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
     public ItemAbilityServiceImpl(STEMCraft plugin, STEMCraftAPI api) {
         super(plugin, api, "item-abilities");
     }
+
+    ScopeScriptBlocks scopeScripts() { return scopeScripts; }
 
     @Override
     public void onEnable() {
@@ -118,6 +121,8 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
         api.events().register(EntityDamageByEntityEvent.class, this::handleConfirmedSwordDamage, EventPriority.MONITOR, true);
         mobScripts = new AttachedMobScripts(plugin, api);
         mobScripts.enable();
+        scopeScripts = new ScopeScriptBlocks(plugin,api);
+        scopeScripts.enable();
         api.events().register(ProjectileLaunchEvent.class, this::handleProjectileLaunch, EventPriority.MONITOR, true);
         api.events().register(ProjectileHitEvent.class, this::handleProjectileHit, EventPriority.MONITOR, true);
         api.events().register(EntityRemoveFromWorldEvent.class,
@@ -143,6 +148,7 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
         walkAnchors.clear();
         projectileSnapshots.clear();
         previewAbilities.clear();
+        if (scopeScripts != null) scopeScripts.disable();
         if (mobScripts != null) mobScripts.disable();
     }
 

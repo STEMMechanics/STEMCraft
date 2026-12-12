@@ -88,7 +88,7 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
     private static final long SESSION_COOKIE_MAX_AGE_SECONDS = TimeUnit.DAYS.toSeconds(30);
     private static final String LOCAL_LOGIN_PATH = EDITOR_PATH + "/local-login";
     private static final long LOCAL_SESSION_SECONDS = TimeUnit.HOURS.toSeconds(1);
-    private static final Set<String> LOCAL_MODULES = Set.of("quests", "items", "loot", "packs", "components", MinigameSettingsEditor.ID, ServerSettingsEditor.ID);
+    private static final Set<String> LOCAL_MODULES = Set.of("quests", "items", "loot", "packs", "components", "worlds", "server", "scope-scripts", MinigameSettingsEditor.ID, ServerSettingsEditor.ID);
     private static final Session OPEN_PREVIEW = new Session(Long.MAX_VALUE, null,
         Set.of("quests", "items", "loot", "components"), Set.of());
     private static final String LOCAL_LOGIN_PAGE = """
@@ -148,6 +148,7 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
         minigameSettings = new MinigameSettingsEditor(api);
         registerModule(minigameSettings);
         registerModule(new ServerSettingsEditor(api));
+        registerModule(new dev.stemcraft.service.world.WorldsEditor(plugin, api));
         api.web().registerEndpointHandler(EDITOR_PATH, this::handleRequest);
         api.web().registerStreamingEndpointHandler(EDITOR_PATH, this::handleConfigStream);
         configChangeSubscription = api.config().onAnyChange(this::publishConfigChange);
@@ -683,7 +684,7 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
             if (module == null) continue;
             Map<String, Object> value = new LinkedHashMap<>();
             value.put("id", id);
-            if ("components".equals(id)) value.put("hiddenFromNavigation", true);
+            if ("components".equals(id) || "scope-scripts".equals(id)) value.put("hiddenFromNavigation", true);
             value.put("title", module.title());
             value.put("icon", module.icon());
             value.put("description", module.description());

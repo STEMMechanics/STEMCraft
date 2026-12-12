@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -36,6 +37,20 @@ import static org.mockito.Mockito.*;
 class ItemScriptBlocksFeatureTest {
     private static final String PACK = "/data-packs/stemcraft-homebound/";
     private static final String ID = "homebound-charm";
+
+    @Test
+    void itemUseCanEditTheOnlinePlayerListBeforeTellingIt() {
+        var source = List.of(Map.of("event","item-use","do",List.of(
+            Map.of("set-player-list",Map.of("name","team","list",Map.of("kind","online-players"))),
+            Map.of("remove-player-from-list",Map.of("name","team","player-name","current")),
+            Map.of("add-player-to-list",Map.of("name","team","player-name","JESS")),
+            Map.of("tell",Map.of("recipients",Map.of("kind","list","name","team"),"message","Good game!")))));
+        var context = mock(ItemScriptProgram.Context.class);
+        when(context.onlinePlayers()).thenReturn(List.of("Alex","Jess","Sam"));
+        when(context.playerName()).thenReturn("Alex");
+        ItemScriptProgram.compileEvents(source,"test").get(ItemScriptProgram.Trigger.USE).program().run(context);
+        verify(context).tellPlayers(ItemScriptProgram.MessageType.INFO,"Good game!",java.util.Set.of("Jess","Sam"));
+    }
 
     @Test void bundledPackHasValidScriptRecipeAndInventoryTexture() throws Exception {
         var yaml = new YamlConfiguration();
@@ -210,6 +225,172 @@ class ItemScriptBlocksFeatureTest {
         } finally { MockBukkit.unmock(); }
     }
 
+    @Test void rootItemsCanHaveIndependentHeldAndCarriedEventsAndDoNotStack(@TempDir Path root) throws Exception {
+        MockBukkit.mock();
+        try {
+            Path config = root.resolve("config.yml");
+            Files.writeString(config, """
+                custom-items:
+                  green-shard:
+                    material: EMERALD
+                    scriptblocks:
+                      - event: item-hold-start
+                        do:
+                          - tell: {player: event.player, message: Held now}
+                      - event: item-while-held
+                        interval-ticks: 10
+                        do:
+                          - once:
+                              - tell: {player: event.player, message: New hold}
+                          - effect: {player: event.player, id: minecraft:speed, duration-ticks: 30, amplifier: 0}
+                      - event: item-while-carried
+                        interval-ticks: 5
+                        do:
+                          - once:
+                              - tell: {player: event.player, message: New carry}
+                          - throttle:
+                              ticks: 20
+                              do:
+                                - effect: {player: event.player, id: minecraft:night_vision, duration-ticks: 30, amplifier: 0}
+                """);
+            var api = mock(STEMCraftAPI.class);
+            var items = mock(ItemService.class);
+            var messages = mock(MessageService.class);
+            when(api.items()).thenReturn(items);
+            when(api.messages()).thenReturn(messages);
+            var emerald = new ItemStack(Material.EMERALD, 2);
+            when(items.getCustomItemId(emerald)).thenReturn("green-shard");
+            var player = mock(Player.class);
+            var inventory = mock(PlayerInventory.class);
+            var world = mock(World.class);
+            when(world.getName()).thenReturn("survival");
+            when(player.getWorld()).thenReturn(world);
+            when(player.getInventory()).thenReturn(inventory);
+            when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+            when(player.isOnline()).thenReturn(true);
+            when(inventory.getStorageContents()).thenReturn(new ItemStack[]{emerald, emerald});
+            var feature = new ItemScriptBlocksFeature(api);
+            feature.reloadPacks(root.resolve("data-packs"), config, ignored -> true, false);
+
+            feature.advanceHeld(player, 0); // Only carried, with duplicate stacks.
+            verify(player).addPotionEffect(argThat(effect -> effect.getType().getKey().getKey().equals("night_vision")));
+            verify(messages, never()).info(eq(player), eq("Held now"), any(Object[].class));
+            verify(messages, never()).info(eq(player), eq("New hold"), any(Object[].class));
+            verify(messages).info(eq(player), eq("New carry"), any(Object[].class));
+
+            when(inventory.getItemInMainHand()).thenReturn(emerald);
+            when(inventory.getItemInOffHand()).thenReturn(emerald);
+            feature.advanceHeld(player, 5);
+            feature.advanceHeld(player, 10);
+            feature.advanceHeld(player, 15);
+            verify(messages).info(eq(player), eq("Held now"), any(Object[].class));
+            verify(messages).info(eq(player), eq("New hold"), any(Object[].class));
+            verify(messages).info(eq(player), eq("New carry"), any(Object[].class));
+            verify(player, times(2)).addPotionEffect(argThat(effect -> effect.getType().getKey().getKey().equals("speed")));
+
+            when(inventory.getItemInMainHand()).thenReturn(null);
+            feature.advanceHeld(player, 20); // Moving to off-hand isn't a second hold start.
+            verify(messages).info(eq(player), eq("Held now"), any(Object[].class));
+            verify(player, times(2)).addPotionEffect(argThat(effect -> effect.getType().getKey().getKey().equals("night_vision")));
+
+            when(inventory.getItemInOffHand()).thenReturn(null);
+            when(inventory.getStorageContents()).thenReturn(new ItemStack[0]);
+            feature.advanceHeld(player, 30);
+            feature.advanceHeld(player, 40);
+            verify(player, times(4)).addPotionEffect(any());
+
+            when(inventory.getItemInMainHand()).thenReturn(emerald);
+            feature.advanceHeld(player, 45);
+            verify(messages, times(2)).info(eq(player), eq("Held now"), any(Object[].class));
+            verify(messages, times(2)).info(eq(player), eq("New hold"), any(Object[].class));
+            verify(messages, times(2)).info(eq(player), eq("New carry"), any(Object[].class));
+        } finally { MockBukkit.unmock(); }
+    }
+
+    @Test void validatesPassiveActionsAndItemUseWithoutLegacyPolicy() throws Exception {
+        var yaml = new YamlConfiguration();
+        yaml.loadFromString("""
+            scriptblocks:
+              - event: item-use
+                do:
+                  - tell: {player: event.player, message: Used}
+            """);
+        var definition = ItemScriptBlocksFeature.compile(yaml, "emerald");
+        assertTrue(definition.policy().allows("any_world"));
+        var context = mock(ItemScriptProgram.Context.class);
+        definition.program().run(context);
+        verify(context).tell(ItemScriptProgram.MessageType.INFO, "Used");
+
+        var raw = yaml.getList("scriptblocks");
+        var passive = new java.util.ArrayList<java.util.Map<String, Object>>();
+        passive.add(java.util.Map.of("event", "item-while-carried", "do",
+            ((java.util.Map<?, ?>) raw.getFirst()).get("do")));
+        assertTrue(assertThrows(IllegalArgumentException.class, () ->
+            ItemScriptBlocksFeature.validateScriptBlocks(passive, "emerald")).getMessage().contains("tell is not supported"));
+    }
+
+    @Test void guardsAreReachedIndependentlyAndThrottleRunsImmediatelyThenWaits() throws Exception {
+        var yaml = new YamlConfiguration();
+        yaml.loadFromString("""
+            scriptblocks:
+              - event: item-while-held
+                do:
+                  - if: {has-respawn-point: {player: event.player}}
+                    then:
+                      - once:
+                          - tell: {player: event.player, message: Found bed}
+                  - throttle:
+                      ticks: 25
+                      do:
+                        - if: {has-respawn-point: {player: event.player}}
+                          then: []
+                  - throttle:
+                      ticks: 10
+                      do:
+                        - if: {has-respawn-point: {player: event.player}}
+                          then: []
+            """);
+        var compiled = ItemScriptProgram.compileEvents(yaml.get("scriptblocks"), "guards");
+        assertEquals(20, compiled.get(ItemScriptProgram.Trigger.WHILE_HELD).intervalTicks());
+        var runtime = compiled.get(ItemScriptProgram.Trigger.WHILE_HELD).program();
+        var player = mock(ItemScriptProgram.Context.class);
+        var guards = new ItemScriptProgram.GuardState();
+        runtime.run(player, guards, 0);
+        verify(player, times(3)).respawnPoint(); // Outer condition plus both immediate throttles.
+        verify(player, never()).tell(any(), any());
+        when(player.respawnPoint()).thenReturn(new Location(null, 1, 2, 3));
+        runtime.run(player, guards, 5);
+        runtime.run(player, guards, 10);
+        runtime.run(player, guards, 24);
+        runtime.run(player, guards, 25);
+        verify(player, times(10)).respawnPoint(); // Only one throttle per due path, no catch-up runs.
+        verify(player).tell(ItemScriptProgram.MessageType.INFO, "Found bed");
+        runtime.run(player, new ItemScriptProgram.GuardState(), 26);
+        verify(player, times(13)).respawnPoint();
+        verify(player, times(2)).tell(ItemScriptProgram.MessageType.INFO, "Found bed");
+    }
+
+    @Test void throttleValidatesTicksAndDoesNotAlonePermitRepeatingChat() throws Exception {
+        var yaml = new YamlConfiguration();
+        String source = """
+            scriptblocks:
+              - event: item-while-carried
+                do:
+                  - throttle:
+                      ticks: 5
+                      do:
+                        - tell: {player: event.player, message: Again}
+            """;
+        yaml.loadFromString(source);
+        assertTrue(assertThrows(IllegalArgumentException.class,
+            () -> ItemScriptBlocksFeature.validateScriptBlocks(yaml.get("scriptblocks"), "emerald"))
+            .getMessage().contains("outside a once block"));
+        yaml.loadFromString(source.replace("ticks: 5", "ticks: 4.5"));
+        assertTrue(assertThrows(IllegalArgumentException.class,
+            () -> ItemScriptBlocksFeature.validateScriptBlocks(yaml.get("scriptblocks"), "emerald"))
+            .getMessage().contains(".throttle.ticks"));
+    }
+
     private static ItemScriptProgram program() throws Exception {
         var yaml = new YamlConfiguration();
         yaml.loadFromString(source());
@@ -221,4 +402,13 @@ class ItemScriptBlocksFeatureTest {
             return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
         }
     }
+    @Test void registeredExtensionActionUsesTheNativeEventProgram() {
+        var source = List.of(Map.of("event","item-use","do", List.of(Map.of("extension",
+            Map.of("id","example:nearby_npc","args",Map.of("message","Hello"))))));
+        var program = ItemScriptProgram.compileEvents(source,"test").get(ItemScriptProgram.Trigger.USE).program();
+        var context = mock(ItemScriptProgram.Context.class);
+        program.run(context);
+        verify(context).extension("example:nearby_npc",Map.of("message","Hello"));
+    }
+
 }

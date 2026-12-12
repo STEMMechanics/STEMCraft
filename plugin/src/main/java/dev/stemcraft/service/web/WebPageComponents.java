@@ -148,22 +148,34 @@ public final class WebPageComponents {
     }
 
     public static @NotNull String editorPage(boolean preview, boolean noAuth, boolean console) {
+        String sidebarCollapse = "M4 5h16v14H4z M9 5v14m7-10-3 3 3 3";
+        String sidebarExpand = "M4 5h16v14H4z M9 5v14m4-10 3 3-3 3";
+        Node navigation = node("nav").attr("id", "moduleNav").attr("class", "module-nav").attr("aria-label", "Editor pages")
+            .child(node("div").attr("id", "moduleNavGroups").attr("class", "module-nav-groups"));
         Node sidebar = node("aside").attr("id", "editorSidebar").attr("class", "sidebar")
             .child(node("div").attr("class", "sidebar-brand")
                 .child(node("a").attr("class", "sidebar-logo-link").attr("href", "/")
                     .attr("aria-label", "STEMCraft home")
-                    .child(node("img").attr("class", "sidebar-logo").attr("src", "/assets/logo.png").attr("alt", "STEMCraft")))
-                .child(iconButton("sidebarClose", "Close navigation", "M6 6l12 12M18 6 6 18", "sidebar-close")))
-            .child(node("nav").attr("id", "moduleNav").attr("class", "module-nav").attr("aria-label", "Editor pages"));
-        if (console) sidebar.child(node("a").attr("class", "button").attr("href", "/editor/console")
-            .attr("target", "_blank").attr("rel", "noopener noreferrer").text("Server console"));
+                    .child(node("img").attr("class", "sidebar-logo").attr("src", "/assets/logo.png").attr("alt", ""))
+                    .child(node("span").attr("class", "sidebar-square-logo").attr("aria-hidden", "true").text("SC"))))
+            .child(navigation);
+        if (console) navigation.child(node("a").attr("class", "module-nav-link sidebar-console").attr("href", "/editor/console")
+            .attr("target", "_blank").attr("rel", "noopener noreferrer").attr("aria-label", "Server console").attr("title", "Server console")
+            .child(node("span").attr("class", "module-icon").attr("aria-hidden", "true")
+                .child(node("svg").attr("class", "ui-icon module-icon-svg").attr("viewBox", "0 0 24 24").attr("focusable", "false")
+                    .child(node("path").attr("d", "M4 5h16v14H4z M7 9l3 3-3 3m6 0h4"))))
+            .child(node("span").text("Server console")));
+        sidebar.child(node("div").attr("class", "sidebar-tools").attr("role", "group").attr("aria-label", "Sidebar controls")
+            .child(iconButton("sidebarRailToggle", "Collapse editor menu", sidebarCollapse, "sidebar-rail-toggle"))
+            .child(iconButton("sidebarClose", "Close editor menu", sidebarCollapse, "sidebar-close")));
         Node workspace = node("section").attr("id", "workspace").attr("class", "workspace")
             .child(node("div").attr("class", "loading").attr("role", "status")
                 .child(node("span").attr("class", "loading-spinner").attr("aria-hidden", "true"))
                 .child(node("span").text("Loading editor…")));
         Node main = node("main").attr("class", "main")
             .child(node("header").attr("class", "topbar")
-                .child(iconButton("sidebarToggle", "Show editor menu", "M4 6h16M4 12h16M4 18h16", "sidebar-toggle"))
+                .child(node("div").attr("class", "topbar-leading")
+                    .child(node("div").attr("id", "topbarBack").attr("hidden", "hidden")))
                 .child(node("div").attr("class", "topbar-content")
                     .child(node("h1").attr("id", "pageTitle").text("STEMCraft Editor")))
                 .child(node("div").attr("id", "topbarActions").attr("class", "topbar-actions")))
@@ -173,7 +185,8 @@ public final class WebPageComponents {
         Node app = node("div").attr("class", "app editor-shell")
             .child(sidebar)
             .child(node("div").attr("id", "sidebarBackdrop").attr("class", "backdrop").attr("aria-hidden", "true"))
-            .child(main);
+            .child(main)
+            .child(iconButton("sidebarToggle", "Open editor menu", sidebarExpand, "sidebar-toggle"));
         Node document = node("html").attr("lang", "en")
             .child(head("STEMCraft Editor", false, false)
                 .child(node("link").attr("rel", "stylesheet").attr("href", editorAsset("editor.css")))
@@ -221,14 +234,13 @@ public final class WebPageComponents {
     private static @NotNull Node iconButton(@NotNull String id, @NotNull String label, @NotNull String path,
                                              @NotNull String extraClass) {
         String classes = "icon-button" + (extraClass.isBlank() ? "" : " " + extraClass);
-        boolean toggle = id.equals("sidebarToggle");
+        boolean toggle = !id.equals("sidebarClose");
         Node button = node("button").attr("id", id).attr("class", classes).attr("type", "button")
-            .attr("aria-label", label).attr("aria-expanded", toggle ? "false" : null)
+            .attr("aria-label", label).attr("title", label).attr("aria-expanded", toggle ? "false" : null)
             .attr("aria-controls", "editorSidebar")
             .child(node("svg").attr("class", "icon-button-svg").attr("viewBox", "0 0 24 24")
                 .attr("focusable", "false").attr("aria-hidden", "true")
                 .child(node("path").attr("d", path)));
-        if (toggle) button.child(node("span").text("Menu"));
         return button;
     }
 

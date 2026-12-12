@@ -1,6 +1,11 @@
 package dev.stemcraft.feature;
 
+import dev.stemcraft.STEMCraft;
 import dev.stemcraft.api.STEMCraftAPI;
+import dev.stemcraft.api.service.rules.ScriptEvent;
+import dev.stemcraft.service.rules.ItemUseScriptEditor;
+import dev.stemcraft.api.service.config.ConfigSubscription;
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Particle;
@@ -22,6 +27,8 @@ import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -36,10 +43,13 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 public final class ItemScriptBlocksFeature extends BaseFeature {
+    private static final String HOLD_TASK = "item-scriptblocks:holding";
+    private static final long HOLD_SCAN_TICKS = 5L;
     private static final long COOLDOWN_FEEDBACK_INTERVAL_MS = 2_000L;
     record Feedback(String cooldownSound, String warmUpSound, Particle warmUpParticle) { }
 
@@ -47,7 +57,27 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
         boolean allows(String world) { return worlds.stream().anyMatch(pattern -> pattern.matcher(world).matches()); }
     }
 
-    record Definition(boolean deathDrop, Policy policy, ItemScriptProgram program) { }
+    private enum HoldScope { HELD, CARRIED }
+
+    record Definition(boolean deathDrop, Policy policy, Map<ItemScriptProgram.Trigger, ItemScriptProgram.EventProgram> events,
+                      HoldScope scope, Map<String, Object> source) {
+        ItemScriptProgram program() {
+            var use = events.get(ItemScriptProgram.Trigger.USE);
+            return use == null ? null : use.program();
+        }
+        boolean passive() {
+            return events.containsKey(ItemScriptProgram.Trigger.HOLD_START)
+                || events.containsKey(ItemScriptProgram.Trigger.WHILE_HELD)
+                || events.containsKey(ItemScriptProgram.Trigger.WHILE_CARRIED);
+        }
+
+        boolean carried(ItemScriptProgram.Trigger trigger) {
+            return trigger == ItemScriptProgram.Trigger.WHILE_CARRIED || scope == HoldScope.CARRIED;
+        }
+    }
+
+    private record HeldKey(String item, ItemScriptProgram.Trigger trigger) { }
+    private record HeldState(Definition definition, long nextTick, ItemScriptProgram.GuardState guards) { }
     private record Running(String item, Definition definition) { }
     private record Cooldown(UUID player, String item) { }
     private record CooldownState(long expiresAt, long nextFeedbackAt) { }
@@ -55,6 +85,13 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
     private Map<Path, Map<String, Definition>> known = Map.of();
     private Map<String, Definition> definitions = Map.of();
     private final Map<UUID, Running> casting = new HashMap<>();
+    private final Map<UUID, Map<HeldKey, HeldState>> held = new HashMap<>();
+    private boolean hasPassiveScripts;
+    private boolean hasCarriedScripts;
+    private long holdingTick;
+    private boolean live;
+    private boolean reloadQueued;
+    private ConfigSubscription rootSubscription;
     private final Map<Cooldown, CooldownState> cooldowns = new HashMap<>();
     private final LongSupplier nowMillis;
     private final Set<String> reportedRuntimeErrors = new HashSet<>();
@@ -69,7 +106,18 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
     @Override public boolean isEnabled() { return true; }
 
     @Override public void onEnable() {
-        reloadPacks();
+        live = true;
+        reloadScripts();
+        var content = STEMCraft.getPlugin().contentPacks();
+        if (content != null) {
+            content.registerHandler("item-scriptblocks", id -> {
+                queueScriptReload();
+                return true;
+            }, id -> queueScriptReload());
+        }
+        api.config().watch("config.yml");
+        rootSubscription = api.config().onChange("config.yml", "custom-items", event -> queueScriptReload());
+        api.tasks().repeating(HOLD_TASK, HOLD_SCAN_TICKS, HOLD_SCAN_TICKS, this::tickHeld);
         api.events().register(PlayerInteractEvent.class, this::interact, EventPriority.HIGH, false);
         api.events().register(PlayerMoveEvent.class, event -> {
             Running cast = casting.get(event.getPlayer().getUniqueId());
@@ -86,20 +134,29 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
         api.events().register(PlayerTeleportEvent.class, event -> cancel(event.getPlayer(), true),
             EventPriority.MONITOR, true);
         api.events().register(PlayerChangedWorldEvent.class, event -> cancel(event.getPlayer(), false));
-        api.events().register(PlayerQuitEvent.class, event -> cancel(event.getPlayer(), false));
+        api.events().register(PlayerQuitEvent.class, event -> {
+            cancel(event.getPlayer(), false);
+            held.remove(event.getPlayer().getUniqueId());
+        });
         // Run before the graves feature reads the vanilla death-drop list.
         api.events().register(PlayerDeathEvent.class, event -> {
             cancel(event.getEntity(), false);
+            held.remove(event.getEntity().getUniqueId());
             if (!event.getKeepInventory()) event.getDrops().removeIf(this::suppressDeathDrop);
         }, EventPriority.LOWEST, false);
     }
 
     @Override public void onReload() {
         super.onReload();
-        reloadPacks();
+        reloadScripts();
     }
 
     @Override public void onDisable() {
+        live = false;
+        reloadQueued = false;
+        if (rootSubscription != null) rootSubscription.close();
+        api.tasks().cancel(HOLD_TASK);
+        held.clear();
         for (UUID player : casting.keySet()) stopTasks(player);
         casting.clear();
         cooldowns.clear();
@@ -111,19 +168,48 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
         return definition != null && !definition.deathDrop();
     }
 
-    private void reloadPacks() {
-        reloadPacks(api.getDataFolder().toPath().resolve("data-packs"));
+    private void queueScriptReload() {
+        if (!live || reloadQueued) return;
+        reloadQueued = true;
+        // The content-pack service may still be reconciling or rolling back the pack.
+        api.tasks().nextTick(() -> {
+            reloadQueued = false;
+            if (live) reloadScripts();
+        });
+    }
+
+    /** Re-read validated active packs and root items without a plugin restart. */
+    public void reloadScripts() {
+        Path data = api.getDataFolder().toPath();
+        var service = api.contentPacks();
+        if (service == null || service == dev.stemcraft.api.service.contentpack.ContentPackService.UNAVAILABLE) {
+            reloadPacks(data.resolve("data-packs"), data.resolve("config.yml"), ignored -> true, false);
+        } else {
+            reloadPacks(data.resolve("data-packs"), data.resolve("config.yml"), pack -> {
+                var info = service.find(pack.getFileName().toString());
+                return info != null && info.enabled() && info.valid();
+            }, true);
+        }
     }
 
     void reloadPacks(Path root) {
-        if (!Files.isDirectory(root)) {
-            known = Map.of();
-            definitions = Map.of();
-            return;
-        }
+        reloadPacks(root, null, ignored -> true, false);
+    }
+
+    void reloadPacks(Path root, Path rootConfig, Predicate<Path> active, boolean managedPacks) {
         Map<Path, Map<String, Definition>> next = new LinkedHashMap<>();
+        if (rootConfig != null && Files.isRegularFile(rootConfig)) {
+            try {
+                next.put(rootConfig, compileFile(rootConfig.getParent(), rootConfig, readYaml(rootConfig)));
+            } catch (IOException | InvalidConfigurationException error) {
+                Map<String, Definition> previous = known.getOrDefault(rootConfig, Map.of());
+                warnReload(rootConfig.getParent(), rootConfig, error.getMessage(), !previous.isEmpty());
+                next.put(rootConfig, previous);
+            }
+        }
         try {
-            for (Path pack : paths(root, true)) {
+            for (Path pack : Files.isDirectory(root) ? paths(root, true) : List.<Path>of()) {
+                if (!active.test(pack)) continue;
                 Path descriptor = pack.resolve("config.yml");
                 if (!Files.isRegularFile(descriptor)) continue;
                 YamlConfiguration packYaml;
@@ -135,7 +221,7 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
                     warnReload(root, descriptor, error.getMessage(), !noPriorPack(pack));
                     continue;
                 }
-                if (!packYaml.getBoolean("pack.enabled", true)) continue;
+                if (!managedPacks && !packYaml.getBoolean("pack.enabled", true)) continue;
                 next.put(descriptor, compileFile(root, descriptor, packYaml));
                 Path config = pack.resolve("configs");
                 if (!Files.isDirectory(config)) continue;
@@ -163,6 +249,10 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
         duplicates.forEach(merged::remove);
         known = next;
         definitions = Map.copyOf(merged);
+        hasPassiveScripts = definitions.values().stream().anyMatch(Definition::passive);
+        hasCarriedScripts = definitions.values().stream().anyMatch(d -> d.passive()
+            && (d.scope() == HoldScope.CARRIED || d.events().containsKey(ItemScriptProgram.Trigger.WHILE_CARRIED)));
+        if (!hasPassiveScripts) held.clear();
         reportedRuntimeErrors.clear();
     }
 
@@ -192,11 +282,13 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
             ConfigurationSection item = items.getConfigurationSection(id);
             if (item == null || !(item.contains("scriptblocks") || item.contains("death-drop"))) continue;
             try {
-                result.put(id, compile(item, id));
+                var old = previous.get(id);
+                var source = scriptSource(item);
+                result.put(id, old != null && source.equals(old.source()) ? old : compile(item, id));
             } catch (IllegalArgumentException error) {
                 Definition old = previous.get(id);
                 if (old != null) result.put(id, old);
-                else if (Boolean.FALSE.equals(item.get("death-drop"))) result.put(id, new Definition(false, null, null));
+                else if (Boolean.FALSE.equals(item.get("death-drop"))) result.put(id, new Definition(false, null, Map.of(), HoldScope.HELD, Map.of()));
                 warnReload(root, file, error.getMessage(), old != null);
             }
         }
@@ -208,30 +300,60 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
             + (retained ? " (kept the last working version)" : " (invalid script not activated)"));
     }
 
+    /** Validate the saved native event list before replacing a working item script. */
+    public static void validateScriptBlocks(Object source, String itemId) {
+        ItemScriptProgram.compileEvents(source, itemId + ".scriptblocks");
+    }
+
+    private static Map<String, Object> scriptSource(ConfigurationSection item) {
+        Map<String, Object> values = new LinkedHashMap<>();
+        item.getValues(true).forEach((key, value) -> {
+            if (!(value instanceof ConfigurationSection) && (key.equals("death-drop") || key.equals("scriptblocks")
+                    || key.startsWith("item-use.") || key.startsWith("item-hold.") || key.equals("item-use")
+                    || key.equals("item-hold"))) values.put(key, value);
+        });
+        return Map.copyOf(values);
+    }
+
     static Definition compile(ConfigurationSection item, String id) {
         Object drops = item.get("death-drop", true);
         if (!(drops instanceof Boolean deathDrop)) throw new IllegalArgumentException(id + ".death-drop: expected true or false");
-        if (!item.contains("scriptblocks")) return new Definition(deathDrop, null, null);
+        var source = scriptSource(item);
+        if (!item.contains("scriptblocks")) return new Definition(deathDrop, null, Map.of(), HoldScope.HELD, source);
+        var events = ItemScriptProgram.compileEvents(item.get("scriptblocks"), id + ".scriptblocks");
         ConfigurationSection use = item.getConfigurationSection("item-use");
-        if (use == null) throw new IllegalArgumentException(id + ".item-use: expected use settings and worlds");
-        String path = id + ".item-use";
-        if (!Set.of("worlds", "warm-up-seconds", "cooldown-seconds", "cancel-on", "feedback").containsAll(use.getKeys(false))) {
-            throw new IllegalArgumentException(path + ": unexpected setting");
+        if (use == null && item.contains("item-use"))
+            throw new IllegalArgumentException(id + ".item-use: expected use settings");
+        HoldScope scope = HoldScope.HELD;
+        if (item.contains("item-hold")) {
+            var hold = item.getConfigurationSection("item-hold");
+            if (hold == null || !Set.of("scope").containsAll(hold.getKeys(false)))
+                throw new IllegalArgumentException(id + ".item-hold: expected scope");
+            Object configured = hold.get("scope", "held");
+            if ("carried".equals(configured)) scope = HoldScope.CARRIED;
+            else if (!"held".equals(configured))
+                throw new IllegalArgumentException(id + ".item-hold.scope: expected held or carried");
         }
-        List<String> worlds = strings(use, "worlds", path);
-        if (worlds.isEmpty()) throw new IllegalArgumentException(path + ".worlds: at least one world required");
-        List<Pattern> patterns = worlds.stream().map(rule -> {
-            if (rule.startsWith("regex:")) return Pattern.compile(rule.substring(6));
-            return Pattern.compile(String.join(".*", Arrays.stream(rule.split("\\*", -1)).map(Pattern::quote).toList()));
-        }).toList();
-        List<String> cancel = strings(use, "cancel-on", path);
-        if (!Set.of("move", "damage").containsAll(cancel)) {
-            throw new IllegalArgumentException(path + ".cancel-on: expected move or damage");
+        Policy policy = new Policy(List.of(Pattern.compile(".*")), 0, 0, false, false, new Feedback(null, null, null));
+        if (use != null) {
+            String path = id + ".item-use";
+            if (!Set.of("worlds", "warm-up-seconds", "cooldown-seconds", "cancel-on", "feedback").containsAll(use.getKeys(false))) {
+                throw new IllegalArgumentException(path + ": unexpected setting");
+            }
+            List<String> worlds = use.contains("worlds") ? strings(use, "worlds", path) : List.of("*");
+            if (worlds.isEmpty()) throw new IllegalArgumentException(path + ".worlds: at least one world required");
+            List<Pattern> patterns = worlds.stream().map(rule -> {
+                if (rule.startsWith("regex:")) return Pattern.compile(rule.substring(6));
+                return Pattern.compile(String.join(".*", Arrays.stream(rule.split("\\*", -1)).map(Pattern::quote).toList()));
+            }).toList();
+            List<String> cancel = strings(use, "cancel-on", path);
+            if (!Set.of("move", "damage").containsAll(cancel))
+                throw new IllegalArgumentException(path + ".cancel-on: expected move or damage");
+            policy = new Policy(patterns, seconds(use, "warm-up-seconds", path, 60),
+                seconds(use, "cooldown-seconds", path, 86400), cancel.contains("move"), cancel.contains("damage"),
+                feedback(use, path + ".feedback"));
         }
-        Policy policy = new Policy(patterns, seconds(use, "warm-up-seconds", path, 60),
-            seconds(use, "cooldown-seconds", path, 86400), cancel.contains("move"), cancel.contains("damage"),
-            feedback(use, path + ".feedback"));
-        return new Definition(deathDrop, policy, ItemScriptProgram.compile(item.get("scriptblocks"), id + ".scriptblocks"));
+        return new Definition(deathDrop, policy, events, scope, source);
     }
 
     private static Feedback feedback(ConfigurationSection use, String path) {
@@ -372,40 +494,139 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
             && running.definition().policy().allows(player.getWorld().getName());
     }
 
+    private void tickHeld() {
+        if (!hasPassiveScripts) return;
+        holdingTick += HOLD_SCAN_TICKS;
+        for (Player player : Bukkit.getOnlinePlayers()) advanceHeld(player, holdingTick);
+    }
+
+    void advanceHeld(Player player, long tick) {
+        UUID uuid = player.getUniqueId();
+        if (!hasPassiveScripts || !player.isOnline() || player.isDead()) {
+            held.remove(uuid);
+            return;
+        }
+        var inventory = player.getInventory();
+        // Record every matching custom ID once, regardless of stack size or number of slots.
+        Map<String, Boolean> present = new LinkedHashMap<>();
+        addHeldId(present, inventory.getItemInMainHand(), true);
+        addHeldId(present, inventory.getItemInOffHand(), true);
+        if (hasCarriedScripts) {
+            for (ItemStack stack : inventory.getStorageContents()) addHeldId(present, stack, false);
+        }
+        if (present.isEmpty()) {
+            held.remove(uuid);
+            return;
+        }
+        Map<HeldKey, HeldState> states = held.computeIfAbsent(uuid, ignored -> new HashMap<>());
+        Set<HeldKey> active = new HashSet<>();
+        String world = player.getWorld().getName();
+        for (var presentItem : present.entrySet()) {
+            String id = presentItem.getKey();
+            var definition = definitions.get(id);
+            if (!definition.policy().allows(world)) continue;
+            for (var trigger : ItemScriptProgram.Trigger.values()) {
+                if (trigger == ItemScriptProgram.Trigger.USE || (!presentItem.getValue() && !definition.carried(trigger)))
+                    continue;
+                var event = definition.events().get(trigger);
+                if (event == null) continue;
+                var key = new HeldKey(id, trigger);
+                active.add(key);
+                var state = states.get(key);
+                boolean fresh = state == null || state.definition() != definition;
+                if (fresh || tick >= state.nextTick()) {
+                    var guards = fresh ? new ItemScriptProgram.GuardState() : state.guards();
+                    long next = trigger.repeats() ? tick + event.intervalTicks() : Long.MAX_VALUE;
+                    states.put(key, new HeldState(definition, next, guards));
+                    execute(player, id, trigger, event.program(), guards, tick);
+                }
+            }
+        }
+        states.keySet().retainAll(active);
+        if (states.isEmpty()) held.remove(uuid);
+    }
+
+    private void addHeldId(Map<String, Boolean> present, ItemStack stack, boolean hand) {
+        if (stack == null || stack.isEmpty()) return;
+        String id = api.items().getCustomItemId(stack);
+        if (id == null) return;
+        var definition = definitions.get(id);
+        if (definition != null && definition.passive()) present.putIfAbsent(id, hand);
+    }
+
     private void run(Player player, Running running) {
         if (!canFinish(player, running)) return;
         Definition definition = running.definition();
+        if (execute(player, running.item(), ItemScriptProgram.Trigger.USE, definition.program(), new ItemScriptProgram.GuardState(), 0L)
+                && definition.policy().cooldown() > 0) {
+            cooldowns.put(new Cooldown(player.getUniqueId(), running.item()),
+                new CooldownState(nowMillis.getAsLong() + definition.policy().cooldown() * 1000L, 0L));
+        }
+    }
+
+    private boolean execute(Player player, String id, ItemScriptProgram.Trigger trigger, ItemScriptProgram program, ItemScriptProgram.GuardState guards,
+                            long tick) {
         class RuntimeContext implements ItemScriptProgram.Context {
             private boolean teleported;
             @Override public Location respawnPoint() { return validBedLanding(player); }
+            @Override public Location playerLocation() { return player.getLocation(); }
             @Override public boolean teleport(Location location) {
                 boolean success = player.teleport(location, PlayerTeleportEvent.TeleportCause.PLUGIN);
                 teleported |= success;
                 return success;
             }
-            @Override public void tell(ItemScriptProgram.MessageType type, String message) {
+            @Override public void tell(ItemScriptProgram.MessageType type, String message) { send(player,type,message); }
+            @Override public org.bukkit.World loadedWorld(String name) {
+                return dev.stemcraft.service.rules.RuleWorlds.loaded(name);
+            }
+            @Override public List<org.bukkit.World> loadedWorlds() {
+                return Bukkit.getWorlds().stream().sorted(java.util.Comparator.comparing(org.bukkit.World::getName)).toList();
+            }
+            @Override public org.bukkit.entity.Player player() { return player; }
+            @Override public org.bukkit.entity.Entity spawnMobResult(String mob, dev.stemcraft.service.rules.RulePositions.Point point) {
+                return dev.stemcraft.service.rules.RuleMobSpawns.spawn(player,mob,point);
+            }
+            @Override public double heldAmount(boolean offHand) {
+                var hands = player.getInventory();
+                return (offHand ? hands.getItemInOffHand() : hands.getItemInMainHand()).getAmount();
+            }
+            @Override public String playerName() { return player.getName(); }
+            @Override public List<String> onlinePlayers() {
+                return org.bukkit.Bukkit.getOnlinePlayers().stream().map(Player::getName).toList();
+            }
+            @Override public void tellPlayers(ItemScriptProgram.MessageType type, String message, Set<String> names) {
+                if (names.isEmpty()) return;
+                var recipients = names.stream().map(name -> name.toLowerCase(java.util.Locale.ROOT)).collect(java.util.stream.Collectors.toSet());
+                for (Player online : org.bukkit.Bukkit.getOnlinePlayers())
+                    if (recipients.contains(online.getName().toLowerCase(java.util.Locale.ROOT))) send(online,type,message);
+            }
+            private void send(Player to, ItemScriptProgram.MessageType type, String message) {
                 switch (type) {
-                    case INFO -> api.messages().info(player, message);
-                    case SUCCESS -> api.messages().success(player, message);
-                    case WARNING -> api.messages().warn(player, message);
-                    case ERROR -> api.messages().error(player, message);
+                    case INFO -> api.messages().info(to, message);
+                    case SUCCESS -> api.messages().success(to, message);
+                    case WARNING -> api.messages().warn(to, message);
+                    case ERROR -> api.messages().error(to, message);
                 }
+            }
+            @Override public void extension(String action, Map<String,Object> args) {
+                api.rules().scriptBlocks().execute(action,
+                    new ScriptEvent(ItemUseScriptEditor.context(id),trigger.id,Map.of("player",player)),args);
+            }
+            @Override public void effect(PotionEffectType effect, int durationTicks, int amplifier) {
+                player.addPotionEffect(new PotionEffect(effect, durationTicks, amplifier, true, false));
             }
         }
         RuntimeContext context = new RuntimeContext();
         try {
-            definition.program().run(context);
+            program.run(context, guards, tick);
         } catch (ItemScriptProgram.ScriptFailure error) {
-            if (reportedRuntimeErrors.add(running.item() + ":" + error.getMessage())) {
-                api.messages().warn("Item ScriptBlocks: " + running.item() + " failed at " + error.getMessage(), error.getCause());
+            if (reportedRuntimeErrors.add(id + ":" + error.getMessage())) {
+                api.messages().warn("Item ScriptBlocks: " + id + " failed at " + error.getMessage(), error.getCause());
+                api.messages().error(player, "That item action couldn’t finish.");
             }
-            api.messages().error(player, "That item action couldn’t finish.");
-            return;
+            return false;
         }
-        if (context.teleported && definition.policy().cooldown() > 0) {
-            cooldowns.put(new Cooldown(player.getUniqueId(), running.item()),
-                new CooldownState(nowMillis.getAsLong() + definition.policy().cooldown() * 1000L, 0L));
-        }
+        return context.teleported;
     }
 
     static Location validBedLanding(Player player) {

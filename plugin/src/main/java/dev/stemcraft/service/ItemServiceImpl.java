@@ -1138,7 +1138,7 @@ public class ItemServiceImpl extends BaseService implements ItemService {
         return result;
     }
 
-    private static String formatCustomItemCompletionId(String id) {
+    static String formatCustomItemCompletionId(String id) {
         int separator = id.indexOf(':');
         String namespace = separator < 0 ? "stemcraft" : id.substring(0, separator);
         String path = separator < 0 ? id : id.substring(separator + 1);
