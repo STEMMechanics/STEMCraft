@@ -34,7 +34,8 @@ class EditorWebLocalAccessTest {
 
     @Test
     void noAuthAllowsAllEditorModulesOnlyThroughSameOriginBrowserRequests() {
-        var sameOrigin = Map.of("Sec-Fetch-Site", List.of("same-origin"));
+        var sameOrigin = Map.of("Sec-Fetch-Site", List.of("same-origin"),
+            "X-STEMCraft-Editor-Version", List.of("test-version"));
         assertTrue(noAuth("GET", "/editor", Map.of()));
         assertTrue(noAuth("GET", "/editor/api/items/view", sameOrigin));
         assertTrue(noAuth("GET", "/editor/api/settings/view", sameOrigin));
@@ -72,8 +73,12 @@ class EditorWebLocalAccessTest {
     }
 
     private static boolean noAuth(String method, String path, Map<String, List<String>> headers) {
-        return EditorWebServiceImpl.permitsNoAuthPath(
-            new WebServiceRequest(method, path, path, Map.of(), headers, new byte[0], "/127.0.0.1:51000"));
+        var browser = new java.util.LinkedHashMap<>(headers);
+        browser.put("Host", List.of(HOST));
+        if (!"GET".equals(method)) browser.put("Origin", List.of(ORIGIN));
+        return NoLoginEditorAccess.permits(
+            new WebServiceRequest(method, path, path, Map.of(), browser, new byte[0], "/127.0.0.1:51000"),
+            new java.net.InetSocketAddress("127.0.0.1", 8950), "", "test-version");
     }
 
     private static boolean allowed(String method, String remote, Map<String, List<String>> headers, String origin) {

@@ -476,8 +476,9 @@ web-server:
   public-url: ""
   editor:
     # link = private link; code = local facilitator login; open = local read-only preview.
-    # none = full editor without sign-in, loopback only. Never expose through a proxy.
-    # code/open/none require ip 127.0.0.1 and a blank public-url.
+    # code/open require ip 127.0.0.1 and a blank public-url.
+    # none = full editor without sign-in on any listen address or configured public URL.
+    # Anyone who can reach it can edit. Use an isolated network, or keep link for public access.
     auth-type: link
     # Server Mac only; uses the editor auth type above.
     console-enabled: false

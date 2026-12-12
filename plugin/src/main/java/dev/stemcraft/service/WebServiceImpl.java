@@ -284,6 +284,16 @@ public class WebServiceImpl extends BaseService implements WebService {
         return "http://127.0.0.1:" + address.getPort();
     }
 
+    InetSocketAddress editorListener() {
+        HttpServer server = httpServer;
+        return server == null ? null : server.getAddress();
+    }
+
+    String configuredEditorUrl() {
+        String url = getConfigSection().getString("public-url", "").trim();
+        return url.isEmpty() || url.startsWith("http://") || url.startsWith("https://") ? url : "http://" + url;
+    }
+
     /**
      * Check if the web server is currently running.
      *
@@ -1507,12 +1517,8 @@ public class WebServiceImpl extends BaseService implements WebService {
     public @NotNull String getPublicUrl() {
         loadSettings();
 
-        String publicUrl = getConfigSection().getString("public-url", "").trim();
+        String publicUrl = configuredEditorUrl();
         if(!publicUrl.isEmpty()) {
-            if(!publicUrl.startsWith("http://") && !publicUrl.startsWith("https://")) {
-                publicUrl = "http://" + publicUrl;
-            }
-
             if(publicUrl.endsWith("/")) {
                 publicUrl = publicUrl.substring(0, publicUrl.length() - 1);
             }

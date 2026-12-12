@@ -195,6 +195,13 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
             plugin.getLogger().warning("[editor-web] Unknown editor auth-type; falling back to private links.");
             authType = "link";
         }
+        if ("none".equals(authType)) {
+            var publicUrl = root.getString("web-server.public-url", "");
+            var bind = root.getString("web-server.ip", "127.0.0.1");
+            if ((publicUrl != null && !publicUrl.isBlank()) || (!"127.0.0.1".equals(bind) && !"::1".equals(bind))) {
+                plugin.getLogger().severe("[editor-web] auth-type: none: anyone who can reach this editor can edit the server. Isolate the listener or use auth-type: link.");
+            }
+        }
         localAccess = new LocalAccess(authType, "code".equals(authType) ? code : "");
         consoleEnabled = root.getBoolean("web-server.editor.console-enabled", false);
     }
@@ -345,7 +352,8 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
     }
 
     private void openEditor(CommandContext context) {
-        String url = createSession(context.getSender());
+        boolean noLogin = "none".equals(localAccess.type());
+        String url = noLogin ? api.web().getPublicUrl() + EDITOR_PATH : createSession(context.getSender());
         if (url.isBlank()) {
             context.returnError("No web editors are available for your permissions.");
             return;
@@ -354,6 +362,7 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
             .append(Component.text(url, NamedTextColor.AQUA)
                 .clickEvent(ClickEvent.openUrl(url))
                 .hoverEvent(HoverEvent.showText(Component.text("Open the STEMCraft editor")))));
+        if (noLogin) return;
         if (context.getSender() instanceof Player) {
             context.getSender().sendMessage(Component.text(
                 "This link stays logged in until you use /editor logout.", NamedTextColor.GRAY));
@@ -389,7 +398,8 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
                         Map.of("X-Frame-Options", "DENY"));
                 }
                 return response(new EditorWebResponse(403, "text/plain; charset=utf-8",
-                    "Open your private editor link to sign in."));
+                    "none".equals(localAccess.type()) ? "Open the editor using its configured address."
+                        : "Open your private editor link to sign in."));
             }
             return "GET".equalsIgnoreCase(request.method())
                 ? response(new EditorWebResponse(200, "text/html; charset=utf-8",
@@ -556,7 +566,10 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
     }
 
     private boolean isNoAuthRequest(WebServiceRequest request) {
-        return "none".equals(localAccess.type()) && directLocalRequest(request) && permitsNoAuthPath(request);
+        if (!"none".equals(localAccess.type())) return false;
+        var web = plugin.web();
+        return web != null && NoLoginEditorAccess.permits(request, web.editorListener(),
+            web.configuredEditorUrl(), WebPageComponents.editorVersion());
     }
 
     static boolean matchesEditorVersion(WebServiceRequest request) {
@@ -567,18 +580,6 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
             return request.firstHeader("Sec-Fetch-Site") == null;
         }
         return WebPageComponents.editorVersion().equals(received);
-    }
-
-    static boolean permitsNoAuthPath(WebServiceRequest request) {
-        String path = request.path();
-        boolean get = "GET".equalsIgnoreCase(request.method());
-        if (get && (EDITOR_PATH.equals(path) || (EDITOR_PATH + "/").equals(path))) return true;
-        if (!path.startsWith(EDITOR_PATH + "/api/") || (EDITOR_PATH + "/api/events").equals(path)) return false;
-        // The full no-login editor is browser-only. Require a same-origin browser fetch
-        // on these endpoints, in addition to the loopback, Host and Origin checks.
-        if (!"same-origin".equals(request.firstHeader("Sec-Fetch-Site"))) return false;
-        if (get) return true;
-        return Set.of("POST", "PUT", "PATCH", "DELETE").contains(request.method().toUpperCase(java.util.Locale.ROOT));
     }
 
     private static boolean isPreviewPath(String path) {

@@ -257,6 +257,27 @@ Older `editor-web.local-test` settings are read only when the new
 `web-server.editor.auth-type` is absent. Move the existing code if you want
 to retain it. Do not share the facilitator code with students.
 
+### Sign-in-free workshop editor
+
+On an isolated workshop LAN, bind a LAN address or use a wildcard listener.
+For example:
+
+```yaml
+web-server:
+  ip: "0.0.0.0"
+  port: 8950
+  public-url: ""
+  editor:
+    auth-type: none
+    console-enabled: false
+```
+
+Participants open `http://192.168.50.10:8950/editor` (replace the IP with
+the server's LAN address). No game login or private link is needed. The mode
+also works through the configured public URL: anyone who can reach the editor
+can edit. The server logs a prominent warning for non-loopback or public
+configurations. The console stays loopback-only. Use `link` for private links.
+
 The shared web editor is opened in-game with `/editor`. The first private link
 contains the bootstrap key, then exchanges it for an HttpOnly cookie and
 redirects to the clean `/editor` URL. It provides common controls for Quests,
