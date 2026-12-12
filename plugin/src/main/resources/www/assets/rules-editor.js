@@ -1161,7 +1161,10 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         this.setTooltip('Sets the connected player on fire for up to 30 seconds. Protection rules can block it.');
                     }
                     if (spec.id === 'heal') {
-                        this.appendValueInput('PLAYER').setCheck(['StemcraftPlayer','StemcraftItemEventPlayer']).appendField('hearts for');
+                        this.appendValueInput('PLAYER').setCheck(itemUseEditor
+                            ? ['StemcraftPlayer','StemcraftItemEventPlayer']
+                            : ['StemcraftPlayer','StemcraftItemEventPlayer','StemcraftEntity']).appendField('hearts for');
+                        if (!itemUseEditor) this.setTooltip('Restore hearts to a player or living mob.');
                     }
                 }
                 if (spec.fields.some(f => f.kind === 'recipients')) {
@@ -2262,7 +2265,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     else if (f.kind === 'expression') out.inputs.TEST = {block:fromExpr(node[f.id])};
                     else if (f.kind === 'recipients') out.inputs.RECIPIENTS = ['player','owner'].includes(node[f.id]?.kind)
                         ? fromPlayer(node[f.id].kind==='owner') : {block:fromPlayerList(node[f.id])};
-                    else if (f.kind === 'heal-target') out.inputs.PLAYER = fromPlayer(node[f.id]);
+                    else if (f.kind === 'heal-target') out.inputs.PLAYER = node.type==='heal' && !itemUseEditor &&
+                        typeof node[f.id]==='string' && !['current','owner'].includes(node[f.id]) ? fromMob(node[f.id]) : fromPlayer(node[f.id]);
                     else if (f.kind === 'player-list') out.inputs.LIST = {block:fromPlayerList(node[f.id])};
                     else if (f.kind === 'position') out.inputs.POSITION = {block:fromPosition(node[f.id])};
                     else if (f.kind === 'mutable-stack') out.inputs.STACK = fromItemObject(node[f.id] || 'entry-item');
@@ -2800,8 +2804,11 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                                     ? {kind:toPlayer(recipient)} : toPlayerList(recipient);
                             }
                             else if (f.kind === 'heal-target') {
-                                const player=toPlayer(linked(block,'PLAYER'));
-                                node[f.id] = isProcedureValue(player) ? player : player==='owner' ? 'owner' : 'current';
+                                const recipient=linked(block,'PLAYER');
+                                const player=spec.id==='heal' && !itemUseEditor &&
+                                    recipient?.outputConnection?.getCheck()?.includes('StemcraftEntity')
+                                        ? toMob(recipient) : toPlayer(recipient);
+                                node[f.id] = player==='player' ? 'current' : player;
                             }
                             else if (f.kind === 'player-list') node[f.id] = toPlayerList(linked(block,'LIST'));
                             else if (f.kind === 'position') node[f.id] = toPosition(linked(block,'POSITION'));

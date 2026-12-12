@@ -20,6 +20,37 @@ class AttachedScriptsTest {
     }
 
     @Test
+    void mobHurtCanHealTheZombieOrTheAttackerByExplicitReference() {
+        var zombie = mock(LivingEntity.class);
+        when(zombie.getLocation()).thenReturn(new org.bukkit.Location(null,0,64,0));
+        when(zombie.getType()).thenReturn(org.bukkit.entity.EntityType.ZOMBIE);
+        when(zombie.getName()).thenReturn("Zombie");
+        var attacker = mock(org.bukkit.entity.Player.class);
+        when(attacker.getLocation()).thenReturn(new org.bukkit.Location(null,1,64,0));
+        var max = mock(org.bukkit.attribute.AttributeInstance.class);
+        when(max.getValue()).thenReturn(20d);
+        for (var entity : List.of(zombie,attacker)) {
+            when(entity.isValid()).thenReturn(true);
+            when(entity.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH)).thenReturn(max);
+            when(entity.getHealth()).thenReturn(17d);
+        }
+        var hit = mock(EntityDamageEvent.class);
+        when(hit.getCause()).thenReturn(EntityDamageEvent.DamageCause.ENTITY_ATTACK);
+        when(hit.getFinalDamage()).thenReturn(4d);
+        var executable = AttachedScripts.compile(program("mob-hurt",
+            Map.of("type","heal","who","mob","hearts",Map.of("reporter","damage"))), AttachedScripts.Profile.MOB);
+        executable.runMob(AttachedScripts.Hat.MOB_HURT,zombie,attacker,attacker,hit,null,new RuleVariables());
+        verify(zombie).setHealth(20d);
+        verify(attacker,never()).setHealth(anyDouble());
+        var healingAttacker = AttachedScripts.compile(program("mob-hurt",
+            Map.of("type","heal","who","damager","hearts",1)), AttachedScripts.Profile.MOB);
+        healingAttacker.runMob(AttachedScripts.Hat.MOB_HURT,zombie,attacker,attacker,hit,null,new RuleVariables());
+        verify(attacker).setHealth(19d);
+        assertThrows(IllegalArgumentException.class,() -> AttachedScripts.compile(program("mob-spawn",
+            Map.of("type","heal","who","damager","hearts",1)),AttachedScripts.Profile.MOB));
+    }
+
+    @Test
     void armourDamageHatsKeepAdditionalChipsOutOfTheSentence() {
         var catalogue = JsonParser.parseString(AttachedScripts.editor("rules", null, AttachedScripts.Profile.ARMOUR)
             .attributes().get("$catalogue")).getAsJsonArray();

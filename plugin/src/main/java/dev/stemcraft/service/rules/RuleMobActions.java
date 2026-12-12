@@ -159,6 +159,14 @@ public final class RuleMobActions {
         }
     }
 
+    static void heal(org.bukkit.entity.LivingEntity entity,double hearts) {
+        if (!exists(entity) || !Double.isFinite(hearts) || hearts <= 0) return;
+        var maximum = entity.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH);
+        if (maximum == null) return;
+        double health = entity.getHealth(), max = maximum.getValue();
+        if (health < max) entity.setHealth(Math.min(max, health + hearts * 2));
+    }
+
     public static boolean exists(Entity entity) {
         return entity != null && entity.isValid() && !entity.isDead();
     }

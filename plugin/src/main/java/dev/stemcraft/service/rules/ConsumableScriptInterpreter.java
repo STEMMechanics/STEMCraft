@@ -985,8 +985,15 @@ final class ConsumableScriptInterpreter<P> {
                 case "heal" -> {
                     double hearts = RuleExpressions.numberValue(block.args().get("hearts"),v -> number(v,owner,target,lists,values,entry),
                             objectValues(owner,target,brokenBlock,heldTool,values,entry,lists));
-                    P recipient = selectPlayer(block.args().get("who"),owner,target,values);
-                    if (recipient != null && Double.isFinite(hearts) && hearts > 0) host.healExact(recipient,hearts);
+                    if (!Double.isFinite(hearts) || hearts <= 0) break;
+                    String who = block.text("who");
+                    if (!Set.of("owner","current").contains(who) &&
+                        entity(who,owner,target,values,entry) instanceof org.bukkit.entity.LivingEntity recipient) {
+                        RuleMobActions.heal(recipient,hearts);
+                    } else if ("owner".equals(who) || "current".equals(who) || TypedProcedures.isAlias(who)) {
+                        P recipient = selectPlayer(who,owner,target,values);
+                        if (recipient != null) host.healExact(recipient,hearts);
+                    }
                 }
                 case "say" -> host.message(target,message(block.args().get("message"),owner,target,brokenBlock,heldTool,lists,values,entry));
                 case "if-ore" -> {

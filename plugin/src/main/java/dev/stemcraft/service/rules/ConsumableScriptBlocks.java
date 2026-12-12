@@ -657,6 +657,8 @@ final class ConsumableScriptBlocks {
             if (RuleInventory.TAKE.equals(kind) && !event.containsKey("opened-container"))
                 throw new InvalidContext("Use Take from opened container under the Container opened event.");
             if ("clear-list".equals(kind)) listType((Map<?,?>)block.args().get("list"),event,locals);
+            if ("heal".equals(kind) && block.args().get("who") instanceof String ref && !Set.of("owner","current").contains(ref))
+                checkMobReference(ref,event,entry);
             for (String field : List.of("subject","mount")) {
                 if (block.args().get(field) instanceof String ref) checkMobReference(ref,event,entry);
             }
@@ -915,8 +917,10 @@ final class ConsumableScriptBlocks {
                     args.put(field.id(), list.stream().map(v -> selector(v, BLOCK_CATEGORIES, "block")).toList());
                 } else if ("who".equals(field.id())) {
                     if (value == null) value = "current";
-                    if (!Set.of("owner","current").contains(value) && !TypedProcedures.isAlias(value))
-                        throw new IllegalArgumentException("Choose me or the current target.");
+                    if (!Set.of("owner","current").contains(value) && !TypedProcedures.isAlias(value)) {
+                        if (!"heal".equals(kind)) throw new IllegalArgumentException("Choose me or the current target.");
+                        value = RuleMobActions.reference(value);
+                    }
                     args.put("who",value);
                 } else if ("mob".equals(field.id())) {
                     args.put(field.id(),RuleMobSpawns.vanillaSource(value,false));
