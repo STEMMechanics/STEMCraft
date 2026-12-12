@@ -12,6 +12,7 @@ import dev.stemcraft.api.service.editor.EditorWebModule;
 import dev.stemcraft.api.service.editor.EditorWebResponse;
 import dev.stemcraft.api.service.editor.WebView;
 import dev.stemcraft.api.service.editor.WebViewEmpty;
+import io.papermc.paper.plugin.configuration.PluginMeta;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -60,6 +61,9 @@ class WebServiceTransportTest {
     void setUp() {
         server = MockBukkit.mock();
         plugin = mock(STEMCraft.class);
+        PluginMeta metadata = mock(PluginMeta.class);
+        when(metadata.getVersion()).thenReturn("26.3-test");
+        when(plugin.getPluginMeta()).thenReturn(metadata);
         api = mock(STEMCraftAPI.class, RETURNS_DEEP_STUBS);
         when(plugin.getServer()).thenReturn(server);
         when(plugin.getDataFolder()).thenReturn(dataFolder.toFile());
@@ -328,6 +332,7 @@ class WebServiceTransportTest {
         HttpResponse<String> editorPage = client.send(cleanPage, HttpResponse.BodyHandlers.ofString());
         assertEquals(200, editorPage.statusCode());
         assertTrue(editorPage.body().contains("/assets/editor.js"));
+        assertTrue(editorPage.body().contains("title=\"STEMCraft 26.3-test\">26.3-test</span>"));
         assertFalse(editorPage.body().contains("editor.html"));
 
         HttpRequest modules = HttpRequest.newBuilder(URI.create(service.getPublicUrl() + "/editor/api/modules"))
