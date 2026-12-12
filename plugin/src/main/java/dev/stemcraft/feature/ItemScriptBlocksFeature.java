@@ -583,6 +583,17 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
                 return Bukkit.getWorlds().stream().sorted(java.util.Comparator.comparing(org.bukkit.World::getName)).toList();
             }
             @Override public org.bukkit.entity.Player player() { return player; }
+            @Override public Player onlinePlayer(String name) { return Bukkit.getPlayerExact(name); }
+            @Override public List<Player> nearbyPlayers(dev.stemcraft.service.rules.RulePositions.Point point,
+                                                         int radius,boolean excludeOwner) {
+                if (point == null || (point.world() != null && !point.world().equals(player.getWorld().getUID()))) return List.of();
+                var at = new Location(player.getWorld(),point.x(),point.y(),point.z());
+                if (at.distanceSquared(player.getLocation()) > 32 * 32) return List.of();
+                return at.getNearbyPlayers(radius).stream().filter(other ->
+                    (!excludeOwner || !other.equals(player)) && other.isOnline() && !other.isDead()
+                    && other.getGameMode() != org.bukkit.GameMode.SPECTATOR
+                    && other.getLocation().distanceSquared(at) <= radius * radius).limit(24).toList();
+            }
             @Override public org.bukkit.entity.Entity spawnMobResult(String mob, dev.stemcraft.service.rules.RulePositions.Point point) {
                 return dev.stemcraft.service.rules.RuleMobSpawns.spawn(player,mob,point);
             }

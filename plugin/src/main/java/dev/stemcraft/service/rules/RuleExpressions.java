@@ -100,6 +100,7 @@ public final class RuleExpressions {
                 return RuleTextOperations.normalize(query,id,false,
                     value -> basicTextOperand(value,depth+1),value -> basicNumber(value,depth+1));
             Object property = query.get("property"), kind = query.get("kind");
+            if ("custom-mob-id".equals(property)) return Map.of("property",property,"kind",RuleMobActions.reference(kind));
             if (("world".equals(property) || "world-of-event-player".equals(property))
                 && java.util.Set.of("name","dimension","weather","biome").contains(String.valueOf(kind)))
                 return Map.of("property",property,"kind",kind);
@@ -152,7 +153,7 @@ public final class RuleExpressions {
 
     static Object textOperand(Object raw) {
         return textOperand(raw,(op,reporter,ignored) -> {
-            if (!java.util.Set.of("damage","applied-damage","entry-count","player-health","player-max-health","world-time").contains(reporter))
+            if (!java.util.Set.of("damage","applied-damage","entry-count","player-health","player-max-health","player-air","player-max-air","player-food","player-max-food","world-time").contains(reporter))
                 throw new IllegalArgumentException("Choose a number value.");
             return reporter;
         },1);
@@ -164,6 +165,7 @@ public final class RuleExpressions {
             return RuleTextOperations.normalize(query,id,false,v -> textOperand(v,values,depth+1),v -> numberOperand(v,values,depth+1));
         if (raw instanceof Map<?,?> query) {
             Object property = query.get("property"), kind = query.get("kind");
+            if ("custom-mob-id".equals(property)) return Map.of("property",property,"kind",RuleMobActions.reference(kind));
             if (RuleVariables.GET.equals(property) || RuleVariables.TYPE.equals(property))
                 return Map.of("property",property,"kind",RuleVariables.name(kind));
             if ("material-of".equals(property)) return Map.of("property",property,"kind",materialSource(kind,false));
@@ -219,17 +221,21 @@ public final class RuleExpressions {
         return numberOperand(raw,values,depth,false);
     }
 
+    static final String STOPWATCH_SECONDS = "stopwatch-seconds";
+    private static final long STOPWATCH_START = System.nanoTime();
+
     private static Object numberOperand(Object raw, ValueNormalizer values, int depth, boolean basic) {
         if (depth > MAX_DEPTH) throw new IllegalArgumentException("Use at most seven nested maths blocks.");
         if (raw instanceof Number n && Double.isFinite(n.doubleValue()) && Math.abs(n.doubleValue()) <= 100000)
             return n.doubleValue();
         if (raw instanceof Map<?,?> reporter && reporter.get("reporter") instanceof String id) {
             if (RuleVariables.GET.equals(id)) return Map.of("reporter",id,"name",RuleVariables.name(reporter.get("name")));
+            if (STOPWATCH_SECONDS.equals(id)) return Map.of("reporter",id);
             if (RuleTextOperations.NUMBER.contains(id))
                 return RuleTextOperations.normalize(reporter,id,true,
                     v -> basic ? basicTextOperand(v,depth+1) : textOperand(v,values,depth+1),
                     v -> numberOperand(v,values,depth+1,basic));
-            if (basic && !java.util.Set.of("round","sqrt","arithmetic","distance","coordinate","world-time","entry-count").contains(id))
+            if (basic && !java.util.Set.of("round","sqrt","arithmetic","random-integer","distance","coordinate","world-time","entry-count","player-health","player-max-health","player-air","player-max-air","player-food","player-max-food").contains(id))
                 throw new IllegalArgumentException("Connect a number or a maths block.");
             if ("world-time".equals(id) && Boolean.TRUE.equals(reporter.get("world-entry")))
                 return Map.of("reporter",id,"world-entry",true);
@@ -243,8 +249,14 @@ public final class RuleExpressions {
             if ("entry-count".equals(id) && reporter.containsKey("object"))
                 return Map.of("reporter",id,"object",materialSource(reporter.get("object"),true));
             if ("item-count".equals(id)) return Map.of("reporter",id,"material",itemId(reporter.get("material")),"player",playerSource(reporter));
+            if (RulePlayerLevels.REPORTERS.contains(id)) {
+                Object player = playerSource(reporter);
+                if (basic && !java.util.Set.of("player","owner","current").contains(player))
+                    throw new IllegalArgumentException("Connect the player from this event.");
+                return Map.of("reporter",id,"player",player);
+            }
             if (java.util.Set.of("player-health","player-max-health").contains(id) && reporter.containsKey("player"))
-                return Map.of("reporter",values.normalize("number-compare",id,null),"player",playerSource(reporter));
+                return Map.of("reporter",basic ? id : values.normalize("number-compare",id,null),"player",playerSource(reporter));
             if ("sqrt".equals(id))
                 return Map.of("reporter",id,"value",numberOperand(reporter.get("value"),values,depth+1,basic));
             if ("round".equals(id)) {
@@ -259,6 +271,9 @@ public final class RuleExpressions {
                 return Map.of("reporter",id,"operator",operator,"left",numberOperand(reporter.get("left"),values,depth+1,basic),
                     "right",numberOperand(reporter.get("right"),values,depth+1,basic));
             }
+            if ("random-integer".equals(id)) return Map.of("reporter",id,
+                "left",numberOperand(reporter.get("left"),values,depth+1,basic),
+                "right",numberOperand(reporter.get("right"),values,depth+1,basic));
             if ("distance".equals(id)) return Map.of("reporter",id,"left",numericPosition(reporter.get("left"),basic),
                 "right",numericPosition(reporter.get("right"),basic));
             if ("coordinate".equals(id)) return Map.of("reporter",id,
@@ -275,6 +290,8 @@ public final class RuleExpressions {
     static double numberValue(Object operand, NumberLookup numbers, ObjectTextLookup objects) {
         if (operand instanceof Number n) return n.doubleValue();
         var reporter = (Map<?,?>) operand;
+        if (STOPWATCH_SECONDS.equals(reporter.get("reporter")))
+            return (System.nanoTime() - STOPWATCH_START) / 1_000_000_000.0;
         if (reporter.get("reporter") instanceof String id && RuleTextOperations.NUMBER.contains(id))
             return RuleTextOperations.number(reporter,id,v -> textValue(v,objects,numbers));
         if ("sqrt".equals(reporter.get("reporter")))
@@ -297,6 +314,15 @@ public final class RuleExpressions {
                 default -> left % right;
             };
             return Double.isFinite(result) ? result : Double.NaN;
+        }
+        if ("random-integer".equals(reporter.get("reporter"))) {
+            double first = numberValue(reporter.get("left"),numbers,objects);
+            double last = numberValue(reporter.get("right"),numbers,objects);
+            // The sockets accept expressions, so check the evaluated values too.
+            if (!Double.isFinite(first) || !Double.isFinite(last) || Math.abs(first) > 100_000 || Math.abs(last) > 100_000
+                || first != Math.rint(first) || last != Math.rint(last)) return Double.NaN;
+            int min = (int)Math.min(first,last), max = (int)Math.max(first,last);
+            return java.util.concurrent.ThreadLocalRandom.current().nextInt(min,max+1);
         }
         return numbers.value(reporter);
     }
@@ -330,7 +356,7 @@ public final class RuleExpressions {
     public static double basicNumberValue(Object operand, RuleVariables variables,
                                           java.util.function.Function<Map<?,?>, RulePositions.Point> positions,
                                           NumberLookup extraNumbers,ObjectTextLookup extraText) {
-        return numberValue(operand,value -> java.util.Set.of("world-time","entry-count").contains(value.get("reporter"))
+        return numberValue(operand,value -> (java.util.Set.of("world-time","entry-count","player-health","player-max-health").contains(value.get("reporter")) || RulePlayerLevels.REPORTERS.contains(value.get("reporter")))
             ? extraNumbers.value(value) : basicReporter(value,variables,positions),
             (property,object) -> basicText(property,object,variables,extraText));
     }
@@ -343,7 +369,7 @@ public final class RuleExpressions {
     public static boolean testBasicNumberCompare(Map<?,?> expression, RuleVariables variables,
                                                  java.util.function.Function<Map<?,?>, RulePositions.Point> positions,
                                                  NumberLookup extraNumbers,ObjectTextLookup extraText) {
-        return numeric(expression,value -> java.util.Set.of("world-time","entry-count").contains(value.get("reporter"))
+        return numeric(expression,value -> (java.util.Set.of("world-time","entry-count","player-health","player-max-health").contains(value.get("reporter")) || RulePlayerLevels.REPORTERS.contains(value.get("reporter")))
             ? extraNumbers.value(value) : basicReporter(value,variables,positions),
             (property,object) -> basicText(property,object,variables,extraText));
     }

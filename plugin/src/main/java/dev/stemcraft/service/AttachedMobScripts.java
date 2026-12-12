@@ -7,6 +7,7 @@ import dev.stemcraft.api.service.editor.*;
 import dev.stemcraft.api.service.web.WebServiceRequest;
 import dev.stemcraft.api.service.rules.ScriptWorkspaceNotes;
 import dev.stemcraft.service.rules.AttachedScripts;
+import dev.stemcraft.service.rules.RuleMobSpawns;
 import net.kyori.adventure.text.Component;
 import org.bukkit.NamespacedKey;
 import org.bukkit.attribute.Attribute;
@@ -53,6 +54,11 @@ final class AttachedMobScripts implements EditorWebModule {
     void enable() {
         if (plugin.contentPacks() == null) return;
         plugin.contentPacks().registerHandler("custom-mobs", this::reload, this::unload, this::validate);
+        RuleMobSpawns.registerCustomMobs(id -> {
+            var definition = definitions.get(id);
+            return definition == null ? null : new RuleMobSpawns.CustomMob(definition.type(),
+                (spawned, actor) -> configure(definition,spawned,actor));
+        }, entity -> entity.getPersistentDataContainer().get(mobKey,PersistentDataType.STRING));
         if (api.editorWeb() != null) api.editorWeb().registerModule(this);
         api.events().register(EntityDeathEvent.class, this::died, EventPriority.MONITOR, false);
         api.commands().create("workshopmob")
@@ -72,20 +78,27 @@ final class AttachedMobScripts implements EditorWebModule {
                 if (!(player.getWorld().spawnEntity(target, mob.type()) instanceof LivingEntity spawned)) {
                     ctx.returnError("This mob could not spawn here."); return;
                 }
-                spawned.getPersistentDataContainer().set(mobKey, PersistentDataType.STRING, mob.key());
-                spawned.customName(Component.text(mob.name()));
-                spawned.setCustomNameVisible(true);
-                var health = spawned.getAttribute(Attribute.MAX_HEALTH);
-                if (health != null) {
-                    health.setBaseValue(mob.hearts() * 2);
-                    spawned.setHealth(health.getValue());
-                }
-                mob.program().run(AttachedScripts.Hat.MOB_SPAWN, spawned, null, player, null);
+                configure(mob,spawned,player);
                 player.sendMessage(Component.text("Spawned " + mob.name() + "."));
             }).register(plugin);
     }
 
-    void disable() { definitions.clear(); }
+    void disable() {
+        RuleMobSpawns.registerCustomMobs(ignored -> null,ignored -> null);
+        definitions.clear();
+    }
+
+    private void configure(Definition mob, LivingEntity spawned, Player player) {
+        spawned.getPersistentDataContainer().set(mobKey,PersistentDataType.STRING,mob.key());
+        spawned.customName(Component.text(mob.name()));
+        spawned.setCustomNameVisible(true);
+        var health = spawned.getAttribute(Attribute.MAX_HEALTH);
+        if (health != null) {
+            health.setBaseValue(mob.hearts() * 2);
+            spawned.setHealth(health.getValue());
+        }
+        mob.program().run(AttachedScripts.Hat.MOB_SPAWN,spawned,null,player,null);
+    }
 
     private List<String> validate(String pack) {
         try { load(pack); return List.of(); }

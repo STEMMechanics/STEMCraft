@@ -45,4 +45,18 @@ class RuleExpressionsTest {
         return RuleExpressions.test(condition,(op,source,value) -> false,r -> Double.NaN,(property,obj) -> null,
             pos -> new RulePositions.Point(4,64,"from".equals(pos.get("kind")) ? 6 : toZ));
     }
+
+    @Test
+    void randomWholeNumberAcceptsExpressionsAndChecksEvaluatedBounds() {
+        var reporter = Map.of("reporter","random-integer","left",Map.of("reporter","arithmetic",
+            "operator","add","left",2,"right",2),"right",4);
+        assertEquals(4, RuleExpressions.numberValue(RuleExpressions.basicNumber(reporter), x -> Double.NaN));
+        var reversed = Map.of("reporter","random-integer","left",4,"right",1);
+        for (int sample = 0; sample < 40; sample++) {
+            double value = RuleExpressions.numberValue(RuleExpressions.basicNumber(reversed), x -> Double.NaN);
+            assertTrue(value >= 1 && value <= 4 && value == Math.rint(value));
+        }
+        var fractional = Map.of("reporter","random-integer","left",1.5,"right",4);
+        assertTrue(Double.isNaN(RuleExpressions.numberValue(RuleExpressions.basicNumber(fractional), x -> Double.NaN)));
+    }
 }

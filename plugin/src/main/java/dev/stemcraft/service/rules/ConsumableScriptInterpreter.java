@@ -307,6 +307,8 @@ final class ConsumableScriptInterpreter<P> {
             }
             case "player-health" -> host.health(selected);
             case "player-max-health" -> host.maxHealth(selected);
+            case "player-air", "player-max-air", "player-food", "player-max-food" ->
+                RulePlayerLevels.read(String.valueOf(value.get("reporter")),selected);
             case "entry-count" -> {
                 String object = String.valueOf(value.get("object"));
                 if (!value.containsKey("object") || "entry-item".equals(object)) yield entry == null ? Double.NaN : entry.quantity();
@@ -348,6 +350,7 @@ final class ConsumableScriptInterpreter<P> {
     }
 
     private String objectText(String property,String object,P owner,P target,String brokenBlock,String heldTool,EventValues<P> values,Entry<P> entry) {
+        if ("custom-mob-id".equals(property)) return RuleMobSpawns.customIdOf(entity(object,owner,target,values,entry));
         if ("mob-exists".equals(property)) return String.valueOf(RuleMobActions.exists(entity(object,owner,target,values,entry)));
         if ("material-of".equals(property)) return materialOf(object,owner,target,brokenBlock,heldTool,values,entry);
         if (RuleVariables.GET.equals(property)) return values.variables().textValue(object);
@@ -689,6 +692,14 @@ final class ConsumableScriptInterpreter<P> {
                             values.variables().set(name,RuleVariables.list(List.of()));
                     }
                 }
+                case "set-player-air", "set-player-food" -> {
+                    P chosen = selectPlayer(block.args().get("who"),owner,target,values);
+                    if (!(chosen instanceof org.bukkit.entity.Player player) || !player.isOnline() || player.isDead()) break;
+                    double amount = RuleExpressions.numberValue(block.args().get("amount"),
+                        v -> number(v,owner,target,values,entry),
+                        (property,object) -> objectText(property,object,owner,target,brokenBlock,heldTool,values,entry));
+                    RulePlayerLevels.write(block.type(),chosen,amount);
+                }
                 case "set-stack-amount" -> {
                     if (entry != null && entry.setAmount() != null) {
                         double amount = RuleExpressions.numberValue(block.args().get("amount"),
@@ -740,11 +751,12 @@ final class ConsumableScriptInterpreter<P> {
                     for (int i=0;i<block.number("times") && fuel[STEPS]>=0;i++)
                         execute(block.children(),owner,target,brokenBlock,heldTool,multiplier,lists,values,entry,fuel);
                 }
-                case "spawn-mob" -> {
+                case "spawn-mob", RuleMobSpawns.CUSTOM -> {
+                    String mob = RuleMobSpawns.CUSTOM.equals(block.type()) ? block.text("custom-id") : block.text("mob");
                     var point=position((Map<?,?>)block.args().get("position"),owner,target,values,entry);
                     var anchor = owner instanceof org.bukkit.entity.Entity actor ? actor : entity("mob",owner,target,values,entry);
-                    values.spawn().last = point == null ? null : owner != null ? host.spawnMobResult(owner,block.text("mob"),point)
-                        : RuleMobSpawns.spawn(anchor,null,block.text("mob"),point);
+                    values.spawn().last = point == null ? null : owner != null ? host.spawnMobResult(owner,mob,point)
+                        : RuleMobSpawns.spawn(anchor,null,mob,point);
                     if (block.args().containsKey("result")) values.spawn().byBlock.put(block.text("result"),values.spawn().last);
                 }
                 case "teleport-entity", "equip-mob", "clear-mob-slot", "mount-entity", "dismount-entity" -> {
@@ -752,6 +764,9 @@ final class ConsumableScriptInterpreter<P> {
                     RuleMobActions.run(block.type(),block.args(),key -> entity(key,owner,target,values,entry),point,
                         key -> itemStack(key,owner,target,values));
                 }
+                case "play-sound", "show-particles" -> RuleSignals.run(block.type(), block.args(),
+                    entity("owner",owner,target,values,entry),
+                    position((Map<?,?>)block.args().get("position"),owner,target,values,entry));
                 case "give-effect" -> host.giveEffect(target,block.text("effect"),block.number("level"),block.number("duration"));
                 case "plant-flower" -> {
                     var point=position((Map<?,?>)block.args().get("position"),owner,target,values,entry);

@@ -55,4 +55,10 @@ class RuleTextOperationsTest {
     private static double number(Object raw) {
         return RuleExpressions.numberValue(RuleExpressions.numberOperand(raw,(op,reporter,value) -> reporter),NUMBERS,OBJECTS);
     }
+    @Test void numberToTextComposesWithJoinWithoutAddingTrailingZeros() {
+        var formatted = Map.of("text-op", "number-as-text", "number", Map.of("reporter", "damage"));
+        assertEquals("Damage: 2", text(Map.of("text-op", "join", "text", "Damage: ", "other", formatted)));
+        assertEquals("-0.25", text(Map.of("text-op", "number-as-text", "number", -0.25)));
+        assertNull(text(Map.of("text-op", "number-as-text", "number", Map.of("reporter","entry-count"))));
+    }
 }

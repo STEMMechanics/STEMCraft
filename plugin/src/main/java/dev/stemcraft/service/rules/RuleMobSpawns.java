@@ -15,7 +15,48 @@ import java.util.UUID;
 
 /** One passive mob spawn budget per player, shared across ScriptBlocks editors and hats. */
 public final class RuleMobSpawns {
-    public static final List<String> TYPES = List.of("chicken","pig","sheep","cow","rabbit","zombie","skeleton","spider");
+    public static final List<String> TYPES = List.of("chicken","pig","sheep","cow","rabbit","frog","zombie","skeleton","spider");
+    public static final String CUSTOM = "spawn-custom-mob";
+
+    /** Defines the allowed entity and applies the content-pack metadata after bounded spawning. */
+    public record CustomMob(EntityType type, java.util.function.BiConsumer<org.bukkit.entity.LivingEntity, Player> configure) {}
+
+    private static java.util.function.Function<String, CustomMob> customMobs = ignored -> null;
+
+    private static java.util.function.Function<org.bukkit.entity.Entity, String> mobIdentity = ignored -> null;
+
+    public static void registerCustomMobs(java.util.function.Function<String, CustomMob> lookup,
+                                          java.util.function.Function<org.bukkit.entity.Entity, String> identity) {
+        customMobs = lookup;
+        mobIdentity = identity;
+    }
+
+    public static String customIdOf(org.bukkit.entity.Entity mob) {
+        String identity = mob == null ? null : mobIdentity.apply(mob);
+        return identity == null ? "" : identity;
+    }
+
+    public static String customId(Object value) {
+        if (value instanceof String id && id.matches("[a-z0-9][a-z0-9_-]{0,59}/[a-z0-9][a-z0-9_-]{0,59}")) return id;
+        throw new IllegalArgumentException("Enter a custom mob ID like workshop/super-zombie.");
+    }
+
+    static Map<String,Object> customBlock(List<String> contexts) {
+        return Map.of("id", CUSTOM, "label", "spawn custom mob", "category", "mobs", "contexts", contexts, "children", "",
+            "fields", List.of(Map.of("id", "custom-id", "kind", "text", "label", "", "initial", "workshop/super-zombie"),
+                Map.of("id", "position", "kind", "position", "label", "at")));
+    }
+
+    public static boolean isSpawn(Object action) { return "spawn-mob".equals(action) || CUSTOM.equals(action); }
+
+    public static Map<String,Object> validateCustom(Map<?,?> row, boolean item) {
+        var args = new java.util.LinkedHashMap<String,Object>();
+        args.put("custom-id", customId(row.get("custom-id")));
+        args.put("position", item ? RulePositions.normalizeItemLocation(row.get("position")) : RulePositions.normalize(row.get("position")));
+        if (row.containsKey("result")) args.put("result", RuleMobActions.spawnId(row.get("result")));
+        return Map.copyOf(args);
+    }
+
     private static final Map<UUID,Budget> budgets = new HashMap<>();
     private static int lastPrune;
     private record Budget(int window, int count) { }
@@ -28,16 +69,20 @@ public final class RuleMobSpawns {
     }
 
     static org.bukkit.entity.LivingEntity spawn(org.bukkit.entity.Entity anchor, Player player, String mob, RulePositions.Point point) {
+        // A slash distinguishes a custom content-pack ID from the small vanilla allowlist.
+        CustomMob custom = mob.contains("/") ? customMobs.apply(mob) : null;
+        if (custom == null && !TYPES.contains(mob)) return null;
+        var type = custom == null ? EntityType.valueOf(mob.toUpperCase(Locale.ROOT)) : custom.type();
         if (anchor == null || player != null && (!player.isOnline() || player.isDead() || player.getGameMode() == GameMode.SPECTATOR)
-            || !TYPES.contains(mob) || point == null) return null;
+            || point == null) return null;
         var world = anchor.getWorld();
         if (!point.belongsTo(world)) return null;
         var at = new Location(world,point.x(),point.y(),point.z());
         if (at.getBlockY() < world.getMinHeight() || at.getBlockY() >= world.getMaxHeight()-1
             || at.distanceSquared(anchor.getLocation()) > 256 || !world.isChunkLoaded(at.getBlockX() >> 4,at.getBlockZ() >> 4)
             || !at.getBlock().isPassable()) return null;
-        EntityType type = EntityType.valueOf(mob.toUpperCase(Locale.ROOT));
-        if (world.getDifficulty() == org.bukkit.Difficulty.PEACEFUL && List.of("zombie","skeleton","spider").contains(mob)) return null;
+        if (world.getDifficulty() == org.bukkit.Difficulty.PEACEFUL
+            && type.getEntityClass() != null && org.bukkit.entity.Monster.class.isAssignableFrom(type.getEntityClass())) return null;
         UUID budgetKey = player != null ? player.getUniqueId() : world.getUID();
         int tick=Bukkit.getCurrentTick();
         if (tick-lastPrune >= 600) {
@@ -54,6 +99,7 @@ public final class RuleMobSpawns {
         var spawned = world.spawnEntity(at,type,CreatureSpawnEvent.SpawnReason.CUSTOM);
         if (!(spawned instanceof org.bukkit.entity.LivingEntity living) || !RuleMobActions.exists(living)) return null;
         living.addScoreboardTag(tag);
+        if (custom != null) custom.configure().accept(living,player);
         return living;
     }
 }

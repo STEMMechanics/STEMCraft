@@ -15,6 +15,20 @@ class ScriptBlocksToolboxTest {
     @AfterEach void stopServer() { MockBukkit.unmock(); }
 
     @Test
+    void stopwatchIsAContextFreeMonotonicNumericReporterInSharedAndItemBodies() {
+        var stopwatch = Map.of("reporter","stopwatch-seconds");
+        var full = RuleExpressions.numberOperand(stopwatch,(op,id,value) -> fail("Unexpected context lookup"));
+        var item = RuleExpressions.basicNumber(stopwatch);
+        assertEquals(stopwatch,full);
+        assertEquals(stopwatch,item);
+        double first = RuleExpressions.numberValue(full,reporter -> fail("Unexpected context lookup"));
+        double second = RuleExpressions.basicNumberValue(item,new RuleVariables(),point -> fail("Unexpected location lookup"));
+        assertTrue(first >= 0 && second >= first);
+        assertTrue(ConsumableScriptBlocks.reporters().stream().anyMatch(row ->
+            "stopwatch-seconds".equals(row.get("id")) && "math".equals(row.get("category"))));
+    }
+
+    @Test
     void mathsCanComposeInventoryAndRounding() {
         var count = Map.of("reporter","item-count","material","minecraft:apple");
         var arithmetic = Map.of("reporter","arithmetic","operator","divide","left",count,"right",2);

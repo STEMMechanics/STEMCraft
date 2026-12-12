@@ -1,5 +1,6 @@
 package dev.stemcraft.service.rules;
 
+import com.google.gson.JsonParser;
 import org.bukkit.Material;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.event.entity.EntityDamageEvent;
@@ -16,6 +17,27 @@ class AttachedScriptsTest {
     private static List<?> program(String hat, Map<String,Object> action) {
         return List.of(Map.of("type", "attached-events", "children",
             List.of(Map.of("type", hat, "children", List.of(action)))));
+    }
+
+    @Test
+    void armourDamageHatsKeepAdditionalChipsOutOfTheSentence() {
+        var catalogue = JsonParser.parseString(AttachedScripts.editor("rules", null, AttachedScripts.Profile.ARMOUR)
+            .attributes().get("$catalogue")).getAsJsonArray();
+        for (var raw : catalogue) {
+            var entry = raw.getAsJsonObject();
+            String id = entry.get("id").getAsString();
+            if (!List.of("armour-hurt", "armour-fire").contains(id)) continue;
+            var heading = entry.getAsJsonArray("event-heading");
+            assertEquals("{player}", heading.get(1).getAsString());
+            assertEquals(3, heading.size());
+            assertFalse(heading.get(2).getAsString().contains("damage"));
+            var values = entry.getAsJsonObject("event-values");
+            assertTrue(values.has("damage"));
+            assertTrue(values.has("damager"));
+            assertEquals(id.equals("armour-hurt"), values.has("cause"));
+        }
+        assertEquals(2, catalogue.asList().stream().filter(raw -> List.of("armour-hurt", "armour-fire")
+            .contains(raw.getAsJsonObject().get("id").getAsString())).count());
     }
 
     @Test
@@ -49,6 +71,36 @@ class AttachedScriptsTest {
         assertFalse(executable.has(AttachedScripts.Hat.ARMOUR_HURT));
         assertThrows(IllegalArgumentException.class, () -> AttachedScripts.compile(
             program("armour-worn", Map.of("type", "cancel-hit")), AttachedScripts.Profile.ARMOUR));
+    }
+
+    @Test
+    void walkingArmourCanPlantAtThePreviousLocation() {
+        var action = Map.<String,Object>of("type", "plant-flower", "flower", "poppy", "position", Map.of("kind","from"));
+        var script = program("armour-walk",action);
+        assertTrue(AttachedScripts.compile(script,AttachedScripts.Profile.ARMOUR).has(AttachedScripts.Hat.ARMOUR_WALK));
+        assertThrows(IllegalArgumentException.class, () -> AttachedScripts.compile(script,AttachedScripts.Profile.SWORD));
+        assertThrows(IllegalArgumentException.class, () -> AttachedScripts.compile(program("armour-worn",action),
+            AttachedScripts.Profile.ARMOUR));
+        var catalogue = AttachedScripts.editor("test",script,AttachedScripts.Profile.ARMOUR).attributes().get("$catalogue");
+        assertTrue(catalogue.contains("armour-walk"));
+        assertTrue(catalogue.contains("previous location"));
+    }
+
+    @Test
+    void playerLevelActionsRunFromAnArmourEvent() {
+        var player = mock(org.bukkit.entity.Player.class);
+        when(player.isOnline()).thenReturn(true);
+        when(player.getMaximumAir()).thenReturn(240);
+        when(player.getSaturation()).thenReturn(5F);
+        var air = AttachedScripts.compile(program("armour-worn", Map.of("type","set-player-air","who","owner",
+            "amount",Map.of("reporter","player-max-air","player","owner"))), AttachedScripts.Profile.ARMOUR);
+        var food = AttachedScripts.compile(program("armour-worn", Map.of("type","set-player-food","who","owner","amount",-3)),
+            AttachedScripts.Profile.ARMOUR);
+        air.run(AttachedScripts.Hat.ARMOUR_WORN,player,null,player,null);
+        food.run(AttachedScripts.Hat.ARMOUR_WORN,player,null,player,null);
+        verify(player).setRemainingAir(240);
+        verify(player).setFoodLevel(0);
+        verify(player).setSaturation(0F);
     }
 
     @Test

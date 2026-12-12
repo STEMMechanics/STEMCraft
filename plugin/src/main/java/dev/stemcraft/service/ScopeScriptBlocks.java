@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import dev.stemcraft.STEMCraft;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.service.editor.*;
+import dev.stemcraft.api.service.rules.ScriptBlocks;
 import dev.stemcraft.api.service.rules.ScriptContext;
 import dev.stemcraft.api.service.rules.ScriptEvent;
 import dev.stemcraft.api.service.rules.ScriptHat;
@@ -20,6 +21,9 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerMoveEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
+import org.bukkit.event.world.WorldUnloadEvent;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
@@ -28,6 +32,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 /** ScriptBlocks attached to one named world, or to the entire server, by an enabled pack. */
 public final class ScopeScriptBlocks implements EditorWebModule {
@@ -42,6 +47,13 @@ public final class ScopeScriptBlocks implements EditorWebModule {
     private static final String BODY_CONTEXT = "SCOPE_EVENT";
     private static final String JOIN = "player-joined-server";
     private static final String ENTER = "player-entered-world";
+    private static final String LEAVE = "player-left-world";
+    private static final String WALK = "player-walked";
+    private static final String SUNRISE = "world-sunrise";
+    private static final String SUNSET = "world-sunset";
+    private static final String CLOCK_TASK = "scriptblocks:world-clock";
+    private static final Map<String,String> WALK_VALUES = Map.of("player","player","from","previous location","to","new location");
+    private static final Set<String> PLAYER_EVENTS = Set.of(JOIN,ENTER,LEAVE,WALK);
     private static final int MAX_DEFINITIONS_PER_PACK = 24;
     private static final int MAX_BODY_BLOCKS = 24;
     private static final int MAX_RUNS_PER_EVENT = 32;
@@ -49,8 +61,14 @@ public final class ScopeScriptBlocks implements EditorWebModule {
     private static final List<ScriptHat> HATS = List.of(
         hat(JOIN,"when a player joins the server",Map.of("player","Player"),SERVER),
         hat(ENTER,"when a player enters a world",Map.of("player","Player"),SERVER,WORLD),
+        hat(LEAVE,"when a player leaves a world",Map.of("player","Player"),SERVER,WORLD),
+        hat(WALK,"when a player walks to another block",WALK_VALUES,SERVER,WORLD),
+        hat(SUNRISE,"when the sun rises",Map.of("location","world spawn"),WORLD),
+        hat(SUNSET,"when the sun sets",Map.of("location","world spawn"),WORLD),
         playerHat(JOIN,"joins the server"),
         playerHat(ENTER,"enters a world"),
+        playerHat(LEAVE,"leaves a world"),
+        new ScriptHat(WALK,"When"," walks to another block",BODY_CONTEXT,WALK_VALUES,Set.of(kind(PLAYER))),
         hat("mob-spawned","when a mob appears",Map.of("mob","Mob","location","Spawn location"),SERVER,WORLD),
         hat("mob-hurt","when a mob takes damage",Map.of("mob","Mob","damage","Damage","cause","Cause","damager","Attacker","location","Location"),SERVER,WORLD),
         hat("mob-attacked","when a mob attacks",Map.of("mob","Mob","target","Target","damage","Damage","location","Location"),SERVER,WORLD),
@@ -60,6 +78,9 @@ public final class ScopeScriptBlocks implements EditorWebModule {
     private final STEMCraft plugin;
     private final STEMCraftAPI api;
     private final Map<String,Definition> definitions = new LinkedHashMap<>();
+    /** Each world script has an independent instance for each visitor, only for that visit. */
+    private final Map<UUID,Map<String,ScriptBlocks.SharedSession>> visits = new LinkedHashMap<>();
+    private final Map<UUID,ScriptWorldClock> clocks = new LinkedHashMap<>();
     private final Set<String> logged = new LinkedHashSet<>();
     private final List<Listener> listeners = new ArrayList<>();
     private AutoCloseable mobSubscription;
@@ -103,15 +124,28 @@ public final class ScopeScriptBlocks implements EditorWebModule {
             dispatch(JOIN,player.getWorld(),Map.of("player",player,"location",player.getLocation()));
             enter(player);
         },EventPriority.MONITOR,false));
-        listeners.add(api.events().register(PlayerChangedWorldEvent.class,event -> enter(event.getPlayer()),EventPriority.MONITOR,false));
-        listeners.add(api.events().register(PlayerQuitEvent.class,event ->
-            sharedPlayerScript.reset(event.getPlayer().getUniqueId()),EventPriority.MONITOR,false));
+        listeners.add(api.events().register(PlayerChangedWorldEvent.class,event -> {
+            var player = event.getPlayer();
+            if (player.hasMetadata("NPC")) return;
+            leave(player,event.getFrom());
+            enter(player);
+        },EventPriority.MONITOR,false));
+        listeners.add(api.events().register(PlayerQuitEvent.class,event -> {
+            var player = event.getPlayer();
+            leave(player,player.getWorld());
+            sharedPlayerScript.reset(player.getUniqueId());
+        },EventPriority.MONITOR,false));
+        listeners.add(api.events().register(PlayerMoveEvent.class,this::walk,EventPriority.MONITOR,true));
+        listeners.add(api.events().register(WorldUnloadEvent.class,event -> clocks.remove(event.getWorld().getUID()),
+            EventPriority.MONITOR,true));
+        api.tasks().repeating(CLOCK_TASK,10L,10L,this::tickClocks);
         mobSubscription = MobScriptEvents.listen(this::mob);
     }
 
     void disable() {
         listeners.forEach(HandlerList::unregisterAll);
         listeners.clear();
+        api.tasks().cancel(CLOCK_TASK);
         api.editorWeb().unregisterModule(this);
         if (serverEditor != null) api.editorWeb().unregisterModule(serverEditor);
         if (playerEditor != null) {
@@ -127,12 +161,50 @@ public final class ScopeScriptBlocks implements EditorWebModule {
             catch (Exception failure) { plugin.getLogger().warning("Could not detach world mob scripts: " + failure.getMessage()); }
         }
         definitions.clear();
+        visits.clear();
+        clocks.clear();
         logged.clear();
     }
 
     private void enter(Player player) {
         if (player.hasMetadata("NPC")) return;
         dispatch(ENTER,player.getWorld(),Map.of("player",player,"location",player.getLocation()));
+    }
+
+    private void leave(Player player,World formerWorld) {
+        if (player.hasMetadata("NPC")) return;
+        try {
+            dispatch(LEAVE,formerWorld,Map.of("player",player));
+        } finally {
+            visits.remove(player.getUniqueId());
+        }
+    }
+
+    private void walk(PlayerMoveEvent event) {
+        var player = event.getPlayer();
+        var from = event.getFrom();
+        var to = event.getTo();
+        if (event instanceof PlayerTeleportEvent || to == null || !event.hasChangedBlock()
+            || !from.getWorld().equals(to.getWorld()) || player.hasMetadata("NPC")) return;
+        if (!hasWorldOrServerEvent(WALK) && !sharedPlayerScript.hasEvent(WALK)) return;
+        dispatch(WALK,to.getWorld(),Map.of("player",player,"from",from.clone(),"to",to.clone(),"location",to.clone()));
+    }
+
+    private boolean hasWorldOrServerEvent(String name) {
+        return definitions.values().stream().anyMatch(definition -> definition.events().containsKey(name));
+    }
+
+    private void tickClocks() {
+        if (!hasWorldOrServerEvent(SUNRISE) && !hasWorldOrServerEvent(SUNSET)) {
+            clocks.clear();
+            return;
+        }
+        for (World world : Bukkit.getWorlds()) {
+            var clock = clocks.computeIfAbsent(world.getUID(),ignored -> new ScriptWorldClock());
+            for (var crossing : clock.advance(world.getFullTime())) {
+                dispatch(crossing == ScriptWorldClock.Crossing.DAWN ? SUNRISE : SUNSET,world,Map.of("location",world.getSpawnLocation()));
+            }
+        }
     }
 
     private void mob(MobScriptEvents.Signal signal) {
@@ -167,8 +239,14 @@ public final class ScopeScriptBlocks implements EditorWebModule {
                 for (List<?> program : definition.events().getOrDefault(event,List.of())) {
                     if (--limit < 0) break scoped;
                     try {
-                        api.rules().scriptBlocks().runShared(program,
-                            new ScriptEvent(context(definition,event),event,data));
+                        var blocks = api.rules().scriptBlocks();
+                        var invocation = new ScriptEvent(context(definition,event),event,data);
+                        if (WORLD.equals(definition.scope()) && PLAYER_EVENTS.contains(event) && data.get("player") instanceof Player player) {
+                            var instances = visits.computeIfAbsent(player.getUniqueId(),ignored -> new LinkedHashMap<>());
+                            instances.computeIfAbsent(definition.key(),ignored -> blocks.openSharedSession()).run(program,invocation);
+                        } else {
+                            blocks.runShared(program,invocation);
+                        }
                     } catch (RuntimeException failure) {
                         String key = definition.key() + ":" + event;
                         if (logged.size() >= 128) logged.clear();
@@ -178,7 +256,7 @@ public final class ScopeScriptBlocks implements EditorWebModule {
                 }
             }
             // Shared player scripts use the same reentry guard as world/server scripts.
-            if (sharedPlayerScript != null && (JOIN.equals(event) || ENTER.equals(event)) && data.get("player") instanceof Player player)
+            if (sharedPlayerScript != null && PLAYER_EVENTS.contains(event) && data.get("player") instanceof Player player)
                 sharedPlayerScript.dispatch(event,player,data);
         } finally { running = false; }
     }
@@ -209,7 +287,9 @@ public final class ScopeScriptBlocks implements EditorWebModule {
     }
 
     private void unload(String pack) {
-        definitions.values().removeIf(d -> d.pack().equals(pack));
+        var removed = definitions.values().stream().filter(d -> d.pack().equals(pack)).map(Definition::key).toList();
+        removed.forEach(definitions::remove);
+        visits.values().forEach(instances -> removed.forEach(instances::remove));
         logged.removeIf(key -> key.contains("/" + pack + "/"));
     }
 
@@ -286,9 +366,18 @@ public final class ScopeScriptBlocks implements EditorWebModule {
         return budget;
     }
 
+    static Set<String> playerEventCapabilities(String event) {
+        return switch (event) {
+            case LEAVE -> Set.of("player");
+            case WALK -> Set.of("player","location","from","to");
+            default -> Set.of("player","location");
+        };
+    }
+
     private static ScriptContext context(Definition definition,String event) {
-        Set<String> values = event != null && event.startsWith("player-") ? Set.of("player","location") :
-            event == null ? Set.of("player","mob","location") : switch (event) {
+        Set<String> values = event == null ? Set.of("player","mob","location","from","to") :
+            PLAYER_EVENTS.contains(event) ? playerEventCapabilities(event) : switch (event) {
+                case SUNRISE, SUNSET -> Set.of();
                 case "mob-hurt" -> Set.of("mob","location","damager","damage","cause");
                 case "mob-attacked" -> Set.of("mob","location","target","damage");
                 case "mob-died" -> Set.of("mob","location","items");

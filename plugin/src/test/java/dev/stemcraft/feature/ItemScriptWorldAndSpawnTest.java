@@ -50,6 +50,27 @@ class ItemScriptWorldAndSpawnTest {
             ItemScriptProgram.compileEvents(events(List.of(Map.of("spawn-mob",Map.of("mob","wither","position",coordinates)))),"spawn"));
     }
 
+
+    @Test void customSpawnAndIdReporterRoundTripAndExecuteOnTheItemUseEntryPoint() {
+        var coordinates = Map.of("kind","coordinates","x",11,"y",64,"z",20);
+        var actor = mock(ItemScriptProgram.Context.class);
+        var mob = mock(org.bukkit.entity.LivingEntity.class);
+        when(actor.spawnMobResult("workshop/super-zombie",new RulePositions.Point(11,64,20,null))).thenReturn(mob);
+        dev.stemcraft.service.rules.RuleMobSpawns.registerCustomMobs(id -> null,
+            candidate -> candidate == mob ? "workshop/super-zombie" : null);
+        try {
+            var spawn = Map.of("spawn-custom-mob",Map.of("custom-id","workshop/super-zombie","position",coordinates,"result","my-spawn"));
+            var name = tell("text",Map.of("property","custom-mob-id","kind","spawn:my-spawn"));
+            compile(List.of(spawn,name)).run(actor);
+            verify(actor).spawnMobResult("workshop/super-zombie",new RulePositions.Point(11,64,20,null));
+            verify(actor).tell(ItemScriptProgram.MessageType.INFO,"workshop/super-zombie");
+        } finally {
+            dev.stemcraft.service.rules.RuleMobSpawns.registerCustomMobs(id -> null, ignored -> null);
+        }
+        assertThrows(IllegalArgumentException.class, () -> ItemScriptProgram.compileEvents(events(List.of(
+            Map.of("spawn-custom-mob",Map.of("custom-id","minecraft:warden","position",coordinates)))),"world-and-spawn"));
+    }
+
     private static Map<String,Object> tell(String kind, Object value) {
         return Map.of("tell",Map.of("player","event.player","message",Map.of("kind",kind,"value",value)));
     }

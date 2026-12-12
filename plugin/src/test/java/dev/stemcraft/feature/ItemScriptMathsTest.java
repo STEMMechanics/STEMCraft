@@ -62,6 +62,54 @@ class ItemScriptMathsTest {
         verify(context, never()).tell(ItemScriptProgram.MessageType.INFO,"wrong");
     }
 
+    @Test void itemPlayerLevelsRoundTripAndExecute() {
+        var visual = List.of(Map.of("type","item-events","children",List.of(Map.of("type","item-use",
+            "children",List.of(Map.of("type","set-player-air","who","owner",
+                "amount",Map.of("reporter","player-max-air","player","owner")),
+                Map.of("type","set-player-food","who","owner","amount",30))))));
+        var saved = ItemUseScriptEditor.toNative(visual);
+        var field = ItemUseScriptEditor.editor(saved,null);
+        assertEquals("rule-list",field.type());
+        var reopened = ItemUseScriptEditor.toNative(new Gson().fromJson(field.value(),List.class));
+        var context = mock(ItemScriptProgram.Context.class);
+        var player = mock(org.bukkit.entity.Player.class);
+        when(context.player()).thenReturn(player);
+        when(player.isOnline()).thenReturn(true);
+        when(player.getMaximumAir()).thenReturn(240);
+        ItemScriptProgram.compileEvents(reopened,"item").get(ItemScriptProgram.Trigger.USE).program().run(context);
+        verify(player).setRemainingAir(240);
+        verify(player).setFoodLevel(20);
+    }
+
+    @Test void heldItemCanThrottleHalfHeartHealingForNearbyPlayers() {
+        var heal = Map.of("heal",Map.of("player","current","hearts",0.5));
+        var nearby = Map.of("kind","players-in-range","radius",5,"exclude-owner",true,
+            "position",Map.of("kind","owner"));
+        var loop = Map.of("for-each-world",Map.of("list",nearby,"do",List.of(heal)));
+        var nativeScript = List.of(Map.of("event","item-while-held","do",
+            List.of(Map.of("throttle",Map.of("ticks",20,"do",List.of(loop))))));
+        var field = ItemUseScriptEditor.editor(nativeScript,null);
+        assertEquals("rule-list",field.type());
+        var reopened = ItemUseScriptEditor.toNative(new Gson().fromJson(field.value(),List.class));
+        var program = ItemScriptProgram.compileEvents(reopened,"lantern").get(ItemScriptProgram.Trigger.WHILE_HELD).program();
+        var context = mock(ItemScriptProgram.Context.class);
+        var wearer = mock(org.bukkit.entity.Player.class);
+        var nearbyPlayer = mock(org.bukkit.entity.Player.class);
+        var health = mock(org.bukkit.attribute.AttributeInstance.class);
+        when(context.player()).thenReturn(wearer);
+        when(context.nearbyPlayers(isNull(),eq(5),eq(true))).thenReturn(List.of(nearbyPlayer));
+        when(nearbyPlayer.isOnline()).thenReturn(true);
+        when(nearbyPlayer.getHealth()).thenReturn(18D);
+        when(nearbyPlayer.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH)).thenReturn(health);
+        when(health.getValue()).thenReturn(20D);
+        var guard = new ItemScriptProgram.GuardState();
+        program.run(context,guard,0);
+        program.run(context,guard,5);
+        program.run(context,guard,20);
+        verify(nearbyPlayer,times(2)).setHealth(19D);
+        verify(wearer,never()).setHealth(anyDouble());
+    }
+
     @Test void undefinedMathDoesNotBecomeAComparableNumber() {
         var vars=new RuleVariables();
         var squareRoot=RuleExpressions.basicNumber(Map.of("reporter","sqrt","value",-1));

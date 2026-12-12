@@ -1,5 +1,6 @@
 package dev.stemcraft.service.rules;
 
+import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Map;
@@ -10,7 +11,7 @@ import java.util.function.ToDoubleFunction;
 /** Text operations over code points (not UTF-16 indices), with bounded output. */
 final class RuleTextOperations {
     private static final int MAX = 512;
-    static final Set<String> TEXT = Set.of("uppercase","lowercase","title-case","substring","character-at","join");
+    static final Set<String> TEXT = Set.of("uppercase","lowercase","title-case","substring","character-at","join","number-as-text");
     static final Set<String> NUMBER = Set.of("text-length","find-text");
 
     private RuleTextOperations() { }
@@ -19,6 +20,7 @@ final class RuleTextOperations {
                                        Function<Object,Object> text, Function<Object,Object> number) {
         String key = numeric ? "reporter" : "text-op";
         return switch (id) {
+            case "number-as-text" -> Map.of(key,id,"number",number.apply(node.get("number")));
             case "join" -> Map.of(key,id,"text",text.apply(node.get("text")),"other",text.apply(node.get("other")));
             case "find-text" -> Map.of(key,id,"text",text.apply(node.get("text")),"search",text.apply(node.get("search")));
             case "substring" -> Map.of(key,id,"text",text.apply(node.get("text")),
@@ -29,6 +31,10 @@ final class RuleTextOperations {
     }
 
     static String text(Map<?,?> node, String id, Function<Object,String> text, ToDoubleFunction<Object> number) {
+        if ("number-as-text".equals(id)) {
+            double value = number.applyAsDouble(node.get("number"));
+            return Double.isFinite(value) ? BigDecimal.valueOf(value).stripTrailingZeros().toPlainString() : null;
+        }
         String input = bound(text.apply(node.get("text")));
         if (input == null) return null;
         return switch (id) {

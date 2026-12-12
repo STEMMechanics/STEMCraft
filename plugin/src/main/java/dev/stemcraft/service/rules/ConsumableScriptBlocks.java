@@ -78,6 +78,10 @@ final class ConsumableScriptBlocks {
         new Block("give-effect", "give", "target", PEOPLE, null, List.of(
             new Field("effect","Effect",1,40,"speed"),num("level","Level",1,3,1),
             num("duration","Duration",1,30,10))),
+        new Block("set-player-air", "set air of", "target", PEOPLE, null, List.of(
+            new Field("who","Player",0,0,"owner"), num("amount","Air ticks",0,Integer.MAX_VALUE,300))),
+        new Block("set-player-food", "set food level of", "target", PEOPLE, null, List.of(
+            new Field("who","Player",0,0,"owner"), num("amount","Food points",0,20,20))),
         new Block("plant-flower", "plant", "world", PEOPLE, null, List.of(
             new Field("flower","Flower",1,40,"poppy"),new Field("position","Position",0,0,Map.of()))),
         new Block("cancel-hit", "cancel incoming damage", "action", Set.of(Context.DAMAGE), null, List.of()),
@@ -149,7 +153,11 @@ final class ConsumableScriptBlocks {
     }
 
     static List<Map<String,Object>> catalogue(String consumeLabel) {
-        return java.util.stream.Stream.concat(RuleMobActions.catalogue(PEOPLE.stream().map(Context::name).sorted().toList()).stream(),
+        var contexts = PEOPLE.stream().map(Context::name).sorted().toList();
+        var actions = new java.util.ArrayList<>(RuleMobActions.catalogue(contexts));
+        actions.addAll(RuleSignals.catalogue(contexts));
+        actions.add(RuleMobSpawns.customBlock(contexts));
+        return java.util.stream.Stream.concat(actions.stream(),
             BLOCKS.stream().filter(block -> !LEGACY_PALETTE.contains(block.id())).<Map<String, Object>>map(block -> Map.of(
             "id", block.id(), "label", "when-started".equals(block.id()) ? consumeLabel : block.label(), "category", block.category(),
             "contexts", block.contexts().stream().map(Context::name).sorted().toList(),
@@ -177,9 +185,9 @@ final class ConsumableScriptBlocks {
             case "when-ended" -> List.of("When scripts stop for", "{player}");
             case "while-active" -> List.of("While scripts are active for", "{player}", ", every");
             case "on-walk" -> List.of("When", "{player}", "walks from", "{from}", "to", "{to}");
-            case "on-damage" -> List.of("When", "{player}", "takes", "{damage}", "damage from", "{damager}");
+            case "on-damage" -> List.of("When", "{player}", "is hurt");
             case "on-explosion" -> List.of("When an explosion near", "{player}", "breaks", "{blocks}");
-            case "on-item-drops" -> List.of("When", "{player}", "breaks", "{block}", "with", "{tool}", "and drops", "{items}");
+            case "on-item-drops" -> List.of("When", "{player}", "breaks", "{block}");
             default -> List.of();
         };
         return eventHeading(block, parts);
@@ -202,6 +210,8 @@ final class ConsumableScriptBlocks {
 
     static List<Map<String,Object>> reporters() {
         return List.of(
+                    Map.of("id",RuleExpressions.STOPWATCH_SECONDS,"label","stopwatch seconds","kind","number","category","math",
+                        "tooltip","Save this value at the start, then subtract it from a new reading to measure elapsed seconds."),
                     Map.of("id","entry-material","label","material of","kind","text","category","list",
                         "tooltip","Connect a block or item stack to read its Minecraft material ID."),
                     Map.of("id","entry-count","label","amount of","kind","number","category","list",
@@ -211,7 +221,11 @@ final class ConsumableScriptBlocks {
                     Map.of("id","entry-item","label","item stack in loop","kind","item-object","category","list","entry-types",List.of("item"),
                         "warning","Use the item stack from a loop over items."),
                     Map.of("id","player-health","label","player health","kind","number","category","target","tooltip","Current player’s health in hearts.","entry-types",List.of("player")),
-                    Map.of("id","player-max-health","label","player max health","kind","number","category","target","tooltip","Current player’s maximum health in hearts.","entry-types",List.of("player")));
+                    Map.of("id","player-max-health","label","player max health","kind","number","category","target","tooltip","Current player’s maximum health in hearts.","entry-types",List.of("player")),
+                    Map.of("id","player-air","label","air ticks of","kind","number","category","target"),
+                    Map.of("id","player-max-air","label","maximum air ticks of","kind","number","category","target"),
+                    Map.of("id","player-food","label","food level of","kind","number","category","target"),
+                    Map.of("id","player-max-food","label","maximum food level of","kind","number","category","target"));
     }
 
     static List<Map<String,Object>> sharedCatalogue(String branchContext) {
@@ -383,7 +397,7 @@ final class ConsumableScriptBlocks {
     private static Map<String,Object> expression(Object raw, Context context, boolean checkContext) {
         return RuleExpressions.normalize(raw, (op,source,value) -> {
             if ("number-compare".equals(op)) {
-                if (!Set.of("player-health","player-max-health","entry-count","damage","applied-damage","world-time").contains(source))
+                if (!Set.of("player-health","player-max-health","player-air","player-max-air","player-food","player-max-food","entry-count","damage","applied-damage","world-time").contains(source))
                     throw new IllegalArgumentException("Choose a number value.");
                 return source;
             }
@@ -413,7 +427,7 @@ final class ConsumableScriptBlocks {
         Object value = switch (kind) {
             case "mob-reference" -> RuleMobActions.reference(input);
             case "number" -> RuleExpressions.numberOperand(input, (op,reporter,ignored) -> {
-                if (!Set.of("damage","applied-damage","entry-count","player-health","player-max-health","world-time").contains(reporter))
+                if (!Set.of("damage","applied-damage","entry-count","player-health","player-max-health","player-air","player-max-air","player-food","player-max-food","world-time").contains(reporter))
                     throw new IllegalArgumentException("Choose a number value.");
                 return reporter;
             });
@@ -561,7 +575,7 @@ final class ConsumableScriptBlocks {
     // have per-call IDs, disallow defining that block in a reusable procedure.
     private static void checkProcedureBody(List<RuleBlock> blocks) {
         for (var block : blocks) {
-            if (Set.of("spawn-mob", "repeat", "on-mine").contains(block.type()))
+            if ((RuleMobSpawns.isSpawn(block.type()) || Set.of("repeat", "on-mine").contains(block.type())))
                 throw new IllegalArgumentException("My Blocks cannot contain a spawn block or start another event.");
             checkProcedureBody(block.children());
             checkProcedureBody(block.otherwise());
@@ -730,8 +744,8 @@ final class ConsumableScriptBlocks {
             throw new InvalidContext("Entry material needs a loop over blocks or items.");
         if ("entry-count".equals(reporter) && !node.containsKey("object") && !"item".equals(entry))
             throw new InvalidContext("Item count needs a loop over items.");
-        if (Set.of("player-health","player-max-health").contains(reporter) && entry != null && !"player".equals(entry) && !"unknown".equals(entry))
-            throw new InvalidContext("Player health needs a player, not a block or item.");
+        if (Set.of("player-health","player-max-health","player-air","player-max-air","player-food","player-max-food").contains(reporter) && entry != null && !"player".equals(entry) && !"unknown".equals(entry))
+            throw new InvalidContext("This value needs a player, not a block or item.");
         for (Object child : node.values()) checkEntryValues(child,entry);
     }
 
@@ -740,7 +754,11 @@ final class ConsumableScriptBlocks {
     }
 
     static List<RuleBlock> checkAttachmentBody(Object raw, boolean damage, int[] count) {
-        return check(raw, damage ? Context.DAMAGE : Context.TIMER, 3, count, true, false);
+        return checkAttachmentBody(raw, damage, false, count);
+    }
+
+    static List<RuleBlock> checkAttachmentBody(Object raw, boolean damage, boolean walking, int[] count) {
+        return check(raw, walking ? Context.WALK : damage ? Context.DAMAGE : Context.TIMER, 3, count, true, false);
     }
 
     static List<RuleBlock> sharedBody(List<?> raw, Map<String,String> eventValues, java.util.function.BiConsumer<String, Map<String, Object>> extension) {
@@ -809,6 +827,16 @@ final class ConsumableScriptBlocks {
                 result.add(new RuleBlock(kind,RuleMobActions.validate(kind,row,false),List.of()));
                 continue;
             }
+            if (RuleMobSpawns.CUSTOM.equals(kind)) {
+                if (!PEOPLE.contains(context)) throw new InvalidContext("Put Spawn Custom Mob under an event.");
+                result.add(new RuleBlock(kind,RuleMobSpawns.validateCustom(row,false),List.of()));
+                continue;
+            }
+            if (RuleSignals.ACTIONS.contains(kind)) {
+                if (!PEOPLE.contains(context)) throw new InvalidContext("Put this action under an event.");
+                result.add(new RuleBlock(kind,RuleSignals.validate(kind,row,false),List.of()));
+                continue;
+            }
             Block block = BLOCKS.stream().filter(b -> b.id().equals(kind)).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("Unknown block: " + kind));
             boolean event = block.contexts().contains(Context.ACTIVE);
@@ -829,11 +857,11 @@ final class ConsumableScriptBlocks {
                     "clear-list".equals(kind) ? RuleListValues.clearSource(value) : RuleListValues.normalize(value));
                 else if ("amount".equals(field.id())) {
                     var amount = RuleExpressions.numberOperand(value,(op,reporter,input) -> {
-                        if (!Set.of("damage","applied-damage","entry-count","player-health","player-max-health","world-time").contains(reporter))
+                        if (!Set.of("damage","applied-damage","entry-count","player-health","player-max-health","player-air","player-max-air","player-food","player-max-food","world-time").contains(reporter))
                             throw new IllegalArgumentException("Connect a number or an amount block.");
                         return reporter;
                     });
-                    if (amount instanceof Number n && (n.doubleValue() < 0 || n.doubleValue() != Math.rint(n.doubleValue())))
+                    if ("set-stack-amount".equals(kind) && amount instanceof Number n && (n.doubleValue() < 0 || n.doubleValue() != Math.rint(n.doubleValue())))
                         throw new IllegalArgumentException("Enter a non-negative whole amount.");
                     args.put("amount",amount);
                 }
@@ -876,7 +904,7 @@ final class ConsumableScriptBlocks {
                     args.put(field.id(),Map.of("kind","damager"));
                 } else if ("hearts".equals(field.id()) && Set.of("heal","deal-damage").contains(kind)) {
                     var amount = RuleExpressions.numberOperand(value,(op,reporter,input) -> {
-                        if (!Set.of("damage","applied-damage","entry-count","player-health","player-max-health","world-time").contains(reporter))
+                        if (!Set.of("damage","applied-damage","entry-count","player-health","player-max-health","player-air","player-max-air","player-food","player-max-food","world-time").contains(reporter))
                             throw new IllegalArgumentException("Connect a number, such as Damage.");
                         return reporter;
                     });

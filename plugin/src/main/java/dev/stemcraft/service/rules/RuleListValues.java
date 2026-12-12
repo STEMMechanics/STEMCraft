@@ -44,8 +44,8 @@ public final class RuleListValues {
     /** List sources common to the item-use and attached script runtimes. */
     public static Map<String,Object> basicSource(Object value) {
         var normalized = normalize(value);
-        if (!Set.of("online-players","world-list","empty-list","list","mobs-in-range",RuleVariables.GET).contains(normalized.get("kind")))
-            throw new IllegalArgumentException("Connect online players, loaded worlds, an empty list, or a named list.");
+        if (!Set.of("online-players","world-list","empty-list","list","mobs-in-range","players-in-range",RuleVariables.GET).contains(normalized.get("kind")))
+            throw new IllegalArgumentException("Connect a list of players, mobs or worlds, an empty list, or a named list.");
         return normalized;
     }
 

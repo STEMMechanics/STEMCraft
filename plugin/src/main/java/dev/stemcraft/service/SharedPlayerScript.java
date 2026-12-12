@@ -25,7 +25,7 @@ final class SharedPlayerScript {
     private static final String SECTION = "shared";
     private static final String BLOCKS = "blocks";
     private static final String PATH = SECTION + "." + BLOCKS;
-    private static final ScriptContext WORKSPACE = new ScriptContext("minecraft:player","players/shared",Set.of("player","location"));
+    private static final ScriptContext WORKSPACE = new ScriptContext("minecraft:player","players/shared",Set.of("player","location","from","to"));
     private static final Program EMPTY = new Program(List.of(),Map.of());
 
     private final STEMCraft plugin;
@@ -90,7 +90,7 @@ final class SharedPlayerScript {
         ScriptWorkspaceNotes.fromWorkspace(blocks);
         var events = ScopeScriptBlocks.readProgram(ScopeScriptBlocks.PLAYER,blocks);
         events.forEach((event,bodies) -> {
-            for (var body : bodies) scripts.validateShared(body,WORKSPACE,event);
+            for (var body : bodies) scripts.validateShared(body,eventContext(event),event);
         });
         return new Program(List.copyOf(blocks),events);
     }
@@ -124,6 +124,12 @@ final class SharedPlayerScript {
     /** Called before a real player's join hat, and whenever that player leaves. */
     void reset(UUID id) { sessions.remove(id); }
 
+    private static ScriptContext eventContext(String event) {
+        return new ScriptContext(WORKSPACE.targetKind(),WORKSPACE.targetId(),ScopeScriptBlocks.playerEventCapabilities(event));
+    }
+
+    boolean hasEvent(String event) { return program.events().containsKey(event); }
+
     void dispatch(String event,Player player,Map<String,Object> data) {
         if (!player.isOnline() || player.hasMetadata("NPC")) return;
         List<List<?>> bodies = program.events().getOrDefault(event,List.of());
@@ -131,7 +137,7 @@ final class SharedPlayerScript {
         UUID id = player.getUniqueId();
         var inputs = new LinkedHashMap<>(data);
         inputs.put("player",player);
-        var invocation = new ScriptEvent(WORKSPACE,event,inputs);
+        var invocation = new ScriptEvent(eventContext(event),event,inputs);
         try {
             var instance = sessions.computeIfAbsent(id,key -> scripts.openSharedSession());
             for (var body : bodies) instance.run(body,invocation);

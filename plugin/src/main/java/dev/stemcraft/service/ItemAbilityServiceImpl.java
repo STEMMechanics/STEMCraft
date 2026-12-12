@@ -47,6 +47,7 @@ import org.bukkit.event.player.PlayerItemConsumeEvent;
 import org.bukkit.event.player.PlayerItemHeldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerSwapHandItemsEvent;
@@ -393,6 +394,12 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
 
     private void runAttachment(Player wearer, ItemStack item, EquipmentSlot slot, String trigger,
                                AttachedScripts.Hat hat, Entity other, EntityDamageEvent event) {
+        runAttachment(wearer,item,slot,trigger,hat,other,event,null,null);
+    }
+
+    private void runAttachment(Player wearer, ItemStack item, EquipmentSlot slot, String trigger,
+                               AttachedScripts.Hat hat, Entity other, EntityDamageEvent event,
+                               Location from, Location to) {
         boolean fire = hat == AttachedScripts.Hat.ARMOUR_HURT && event != null && switch (event.getCause()) {
             case FIRE, FIRE_TICK, LAVA, HOT_FLOOR -> true;
             default -> false;
@@ -408,7 +415,8 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
                 if (!relevantAttachment(action, hat, fire) || !roll(action.values().get("chance"), 1D) ||
                     event != null && event.isCancelled()) continue;
                 if (fire) action.attachment().run(AttachedScripts.Hat.ARMOUR_FIRE, wearer, other, wearer, event);
-                if (event == null || !event.isCancelled()) action.attachment().run(hat, wearer, other, wearer, event);
+                if (hat == AttachedScripts.Hat.ARMOUR_WALK) action.attachment().walk(wearer,from,to);
+                else if (event == null || !event.isCancelled()) action.attachment().run(hat, wearer, other, wearer, event);
             }
         }
     }
@@ -464,7 +472,13 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
         if (!event.hasChangedBlock() || event.getTo() == null) return;
         Player player = event.getPlayer();
         Location previous = event.getFrom().clone();
+        Location to = event.getTo();
+        boolean walking = !(event instanceof PlayerTeleportEvent) && previous.getWorld() == to.getWorld()
+            && !player.isInsideVehicle() && !player.isFlying() && player.isOnGround()
+            && (previous.getBlockX() != to.getBlockX() || previous.getBlockZ() != to.getBlockZ());
         for (Equipped equipped : equipped(player)) {
+            if (walking && wornArmour(equipped)) runAttachment(player,equipped.item(),equipped.slot(),"on-hurt",
+                AttachedScripts.Hat.ARMOUR_WALK,null,null,previous,to);
             String id = api.items().getCustomItemId(equipped.item());
             if (id == null) continue;
             for (Ability ability : abilitiesFor(equipped.item())) {

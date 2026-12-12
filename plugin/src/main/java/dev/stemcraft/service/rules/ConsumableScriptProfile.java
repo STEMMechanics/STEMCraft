@@ -218,7 +218,10 @@ final class ConsumableScriptProfile implements ConsumableScripts {
         }
         try {
             new ConsumableScriptInterpreter<>(session ? sessionHost : playerHost,extensions).runEvent(program,actor,actor,
-                new ConsumableScriptInterpreter.EventValues<>(lists,null,null,damage,variables,inputs),variables);
+                new ConsumableScriptInterpreter.EventValues<>(lists,
+                    inputs.get("from") instanceof Location from ? point(from) : null,
+                    inputs.get("to") instanceof Location to ? point(to) : null,
+                    damage,variables,inputs),variables);
         } finally {
             // Persistent variables must not retain live item mutations past the event.
             if (session) variables.detachEventLists();

@@ -5,6 +5,7 @@ import dev.stemcraft.service.rules.RuleVariables;
 import dev.stemcraft.service.rules.RulePositions;
 import dev.stemcraft.service.rules.RuleMobSpawns;
 import dev.stemcraft.service.rules.RuleMobActions;
+import dev.stemcraft.service.rules.RuleSignals;
 import dev.stemcraft.service.rules.RuleWorlds;
 import org.bukkit.World;
 import dev.stemcraft.service.rules.RuleExpressions;
@@ -48,6 +49,8 @@ final class ItemScriptProgram {
         default org.bukkit.entity.Player player() { return null; }
         default double heldAmount(boolean offHand) { return Double.NaN; }
         default List<String> onlinePlayers() { return List.of(); }
+        default org.bukkit.entity.Player onlinePlayer(String name) { return null; }
+        default List<org.bukkit.entity.Player> nearbyPlayers(RulePositions.Point at,int radius,boolean excludeOwner) { return List.of(); }
         default void tellPlayers(MessageType type, String message, Set<String> names) { }
         void effect(PotionEffectType effect, int durationTicks, int amplifier);
         default void extension(String id, Map<String,Object> args) {
@@ -72,7 +75,7 @@ final class ItemScriptProgram {
     }
 
     private record Frame(GuardState guards, long tick, Map<String,List<Object>> lists, RuleVariables variables,
-                         World loopWorld, org.bukkit.entity.Entity loopMob, Map<String,org.bukkit.entity.Entity> spawned, int[] steps) { }
+                         World loopWorld, org.bukkit.entity.Entity loopMob, org.bukkit.entity.Player loopPlayer, Map<String,org.bukkit.entity.Entity> spawned, int[] steps) { }
 
     private static org.bukkit.entity.Entity entity(String ref,Context ctx,Frame frame) {
         if (ref.startsWith("spawn:")) return frame.spawned().get(ref.substring(6));
@@ -128,7 +131,7 @@ final class ItemScriptProgram {
     }
 
     void run(Context ctx, GuardState guards, long tick) {
-        run(statements, ctx, new Frame(guards, tick, new HashMap<>(),new RuleVariables(),null,null,new HashMap<>(),new int[]{1024}));
+        run(statements, ctx, new Frame(guards, tick, new HashMap<>(),new RuleVariables(),null,null,null,new HashMap<>(),new int[]{1024}));
     }
 
     private static void run(List<Statement> branch, Context ctx, Frame frame) {
@@ -162,6 +165,9 @@ final class ItemScriptProgram {
             case "world-list" -> new java.util.ArrayList<>(ctx.loadedWorlds());
             case "mobs-in-range" -> new java.util.ArrayList<>(RuleMobActions.nearby(ctx.player(),
                 location((Map<?,?>)source.get("position"),ctx,frame),((Number)source.get("radius")).intValue()));
+            case "players-in-range" -> new java.util.ArrayList<>(ctx.nearbyPlayers(
+                location((Map<?,?>)source.get("position"),ctx,frame),((Number)source.get("radius")).intValue(),
+                Boolean.TRUE.equals(source.get("exclude-owner"))));
             case "empty-list" -> new java.util.ArrayList<>();
             case RuleVariables.GET -> {
                 var selected = frame.variables().get((String)source.get("name"));
@@ -231,6 +237,7 @@ final class ItemScriptProgram {
     }
 
     private static String worldText(String property,String object,Context ctx,Frame frame) {
+        if ("custom-mob-id".equals(property)) return RuleMobSpawns.customIdOf(entity(object,ctx,frame));
         if (property.startsWith("named-world:")) return RuleWorlds.text(ctx.loadedWorld(object),property.substring(12));
         if (property.startsWith("entry-world:")) return RuleWorlds.text(frame.loopWorld(),property.substring(12));
         if (!"world".equals(property) && !"world-of-event-player".equals(property)) return null;
@@ -241,7 +248,21 @@ final class ItemScriptProgram {
         return RuleWorlds.text(playerWorld(ctx),object);
     }
 
+    private static org.bukkit.entity.Player selectedPlayer(Object source,Context ctx,Frame frame) {
+        return "current".equals(source) && frame.loopPlayer() != null ? frame.loopPlayer() : ctx.player();
+    }
+
     private static double extraNumber(Map<?,?> source, Context ctx, Frame frame) {
+        String reporter = String.valueOf(source.get("reporter"));
+        if ("player-health".equals(reporter) || "player-max-health".equals(reporter)) {
+            var player = selectedPlayer(source.get("player"),ctx,frame);
+            if (player == null) return Double.NaN;
+            if ("player-health".equals(reporter)) return player.getHealth() / 2.0;
+            var max = player.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH);
+            return max == null ? Double.NaN : max.getValue() / 2.0;
+        }
+        if (dev.stemcraft.service.rules.RulePlayerLevels.REPORTERS.contains(reporter))
+            return dev.stemcraft.service.rules.RulePlayerLevels.read(reporter,selectedPlayer(source.get("player"),ctx,frame));
         if ("entry-count".equals(source.get("reporter"))) {
             return switch (String.valueOf(source.get("object"))) {
                 case "held-main", "held-main-owner" -> ctx.heldAmount(false);
@@ -421,10 +442,13 @@ final class ItemScriptProgram {
             return (ctx,frame) -> {
                 for (Object entry : list(source,ctx,frame)) {
                     if (--frame.steps()[0] < 0) throw new IllegalStateException("Script exceeded its per-event step limit.");
-                    if (entry instanceof World || entry instanceof org.bukkit.entity.Entity)
+                    var player = entry instanceof org.bukkit.entity.Player member ? member
+                        : entry instanceof String name ? ctx.onlinePlayer(name) : null;
+                    if (entry instanceof World || entry instanceof org.bukkit.entity.Entity || player != null)
                         run(body,ctx,new Frame(frame.guards(),frame.tick(),frame.lists(),frame.variables(),
-                            entry instanceof World world ? world : frame.loopWorld(), entry instanceof org.bukkit.entity.Entity mob ? mob : frame.loopMob(),
-                            frame.spawned(),frame.steps()));
+                            entry instanceof World world ? world : frame.loopWorld(),
+                            entry instanceof org.bukkit.entity.Entity mob && player == null ? mob : frame.loopMob(),
+                            player == null ? frame.loopPlayer() : player,frame.spawned(),frame.steps()));
                 }
             };
         }
@@ -434,6 +458,21 @@ final class ItemScriptProgram {
             return (ctx,frame) -> RuleMobActions.run(action,args,key -> entity(key,ctx,frame),
                 args.get("position") instanceof Map<?,?> pos ? location(pos,ctx,frame) : null,
                 key -> ctx.player() == null ? null : key.startsWith("held-off") ? ctx.player().getInventory().getItemInOffHand() : ctx.player().getInventory().getItemInMainHand());
+        }
+        for (String action : RuleSignals.ACTIONS) if (block.containsKey(action)) {
+            keys(block,at,Set.of(action));
+            var args = RuleSignals.validate(action,map(block.get(action),at),true);
+            return (ctx,frame) -> RuleSignals.run(action,args,ctx.player(),location((Map<?,?>)args.get("position"),ctx,frame));
+        }
+        if (block.containsKey(RuleMobSpawns.CUSTOM)) {
+            keys(block,at,Set.of(RuleMobSpawns.CUSTOM));
+            var args = RuleMobSpawns.validateCustom(map(block.get(RuleMobSpawns.CUSTOM),at),true);
+            return (ctx,frame) -> {
+                var point = location((Map<?,?>)args.get("position"),ctx,frame);
+                var spawned = point == null ? null : ctx.spawnMobResult((String)args.get("custom-id"),point);
+                frame.spawned().put("",spawned);
+                if (args.get("result") instanceof String id) frame.spawned().put(id,spawned);
+            };
         }
         if (block.containsKey("spawn-mob")) {
             keys(block,at,Set.of("spawn-mob"));
@@ -467,6 +506,32 @@ final class ItemScriptProgram {
                     ctx.onlinePlayers().stream().filter(player::equalsIgnoreCase).findFirst().ifPresent(values::add);
                 else if (!add) values.removeIf(value -> value instanceof String nameValue && player.equalsIgnoreCase(nameValue));
             };
+        }
+        if (block.containsKey("heal")) {
+            keys(block,at,Set.of("heal"));
+            var args = map(block.get("heal"),at);
+            keys(args,at,Set.of("player","hearts"));
+            String source = string(args.get("player"),at);
+            if (!Set.of("owner","current").contains(source)) throw invalid(at,"choose the item event player or current player");
+            var hearts = RuleExpressions.basicNumber(args.get("hearts"));
+            return (ctx,frame) -> {
+                var player = selectedPlayer(source,ctx,frame);
+                if (player == null || !player.isOnline() || player.isDead() ||
+                    player.getGameMode() == org.bukkit.GameMode.SPECTATOR) return;
+                double value = numberValue(hearts,ctx,frame);
+                var max = player.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH);
+                if (Double.isFinite(value) && value > 0 && max != null && player.getHealth() < max.getValue())
+                    player.setHealth(Math.min(max.getValue(),player.getHealth() + Math.min(10,value) * 2));
+            };
+        }
+        for (String setter : dev.stemcraft.service.rules.RulePlayerLevels.SETTERS) if (block.containsKey(setter)) {
+            keys(block,at,Set.of(setter));
+            var args = map(block.get(setter),at+"."+setter);
+            keys(args,at,Set.of("player","amount"));
+            Object source = args.get("player");
+            if (!"current".equals(source) && !"owner".equals(source)) player(source,at);
+            var amount = RuleExpressions.basicNumber(args.get("amount"));
+            return (ctx,frame) -> dev.stemcraft.service.rules.RulePlayerLevels.write(setter,selectedPlayer(source,ctx,frame),numberValue(amount,ctx,frame));
         }
         if (block.containsKey("effect")) {
             keys(block, at, Set.of("effect"));

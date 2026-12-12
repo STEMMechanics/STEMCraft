@@ -80,6 +80,8 @@ public final class ItemUseScriptEditor {
         collectEffects(visual,effectOptions);
         List<Map<String, Object>> catalogue = new ArrayList<>(extensions.eventCatalogue(context, CONTEXT, ITEM_HATS));
         catalogue.addAll(RuleMobActions.catalogue(ANY));
+        catalogue.addAll(RuleSignals.catalogue(ANY));
+        catalogue.add(RuleMobSpawns.customBlock(ANY));
         catalogue.addAll(List.of(
             block("if-expression", "if", "control", ANY, List.of(Map.of("id","test","kind","expression")), true),
             block(ONCE, "debounce", "control", PASSIVE, List.of(), true),
@@ -97,9 +99,12 @@ public final class ItemUseScriptEditor {
             block("spawn-mob", "spawn", "mobs", ANY,
                 List.of(choice("mob","",RuleMobSpawns.TYPES.getFirst(),RuleMobSpawns.TYPES),
                     Map.of("id","position","kind","position")), false),
+            block("heal","heal","target",ANY,List.of(Map.of("id","who","kind","heal-target"),
+                Map.of("id","hearts","kind","number-value")),false),
             block("clear-list", "clear", "list", ANY, List.of(Map.of("id","list","kind","player-list")), false),
             block("set-stack-amount", "set amount of", "items", ANY, List.of(Map.of("id","stack","kind","mutable-stack"),
                 Map.of("id","amount","kind","number-value")), false),
+            playerLevelSetter("set-player-air","set air of",300), playerLevelSetter("set-player-food","set food level of",20),
             listChange("add-player-to-list","add player","to list"),
             listChange("remove-player-from-list","remove player","from list"),
             block("teleport", "teleport", "action", List.of(USE), List.of(eventPlayer(), Map.of("id","position","kind","position")), false),
@@ -109,7 +114,7 @@ public final class ItemUseScriptEditor {
         return RuleWorkspace.field(FIELD, visual, catalogue, Map.of("root-type", ROOT, "root-context", CONTEXT,
             "root-default", Map.of("type", ROOT), "max-blocks", 128, "max-depth", 16, "item-use-editor", "true",
             "workspace-context", context, "reporters", ConsumableScriptBlocks.reporters().stream()
-                .filter(row -> Set.of("entry-count","entry-item").contains(row.get("id"))).toList(), "instructions", "Add an event, then snap the actions underneath."));
+                .filter(row -> Set.of("entry-count","entry-item","player-health","player-max-health",RuleExpressions.STOPWATCH_SECONDS).contains(row.get("id")) || RulePlayerLevels.REPORTERS.contains(row.get("id"))).toList(), "instructions", "Add an event, then snap the actions underneath."));
     }
 
     private static void collectEffects(Object node, Set<String> effects) {
@@ -256,6 +261,16 @@ public final class ItemUseScriptEditor {
                     ? Map.<String,Object>of("type",key,"name",name,"list",RuleListValues.basicSource(inputs.get("list")))
                     : Map.<String,Object>of("type",key,"name",name,"player-name",string(inputs.get("player-name")));
             }
+            if (row.containsKey("heal")) {
+                var inputs = map(row.get("heal"));
+                return Map.<String,Object>of("type","heal","who",healPlayer(inputs.get("player")),
+                    "hearts",RuleExpressions.basicNumber(inputs.get("hearts")));
+            }
+            for (String setter : RulePlayerLevels.SETTERS) if (row.containsKey(setter)) {
+                var inputs = map(row.get(setter));
+                String who = "event.player".equals(inputs.get("player")) ? "owner" : healPlayer(inputs.get("player"));
+                return Map.<String,Object>of("type",setter,"who",who,"amount",RuleExpressions.basicNumber(inputs.get("amount")));
+            }
             if (row.containsKey("clear-list"))
                 return Map.<String,Object>of("type","clear-list","list",RuleListValues.clearSource(row.get("clear-list")));
             if (row.containsKey("for-each-world")) {
@@ -266,6 +281,16 @@ public final class ItemUseScriptEditor {
             for (String action : RuleMobActions.ACTIONS) if (row.containsKey(action)) {
                 var visual = new LinkedHashMap<>(RuleMobActions.validate(action,map(row.get(action)),true));
                 visual.put("type",action);
+                return Map.copyOf(visual);
+            }
+            for (String action : RuleSignals.ACTIONS) if (row.containsKey(action)) {
+                var visual = new LinkedHashMap<>(RuleSignals.validate(action,map(row.get(action)),true));
+                visual.put("type",action);
+                return Map.copyOf(visual);
+            }
+            if (row.containsKey(RuleMobSpawns.CUSTOM)) {
+                var visual = new LinkedHashMap<>(RuleMobSpawns.validateCustom(map(row.get(RuleMobSpawns.CUSTOM)),true));
+                visual.put("type",RuleMobSpawns.CUSTOM);
                 return Map.copyOf(visual);
             }
             if (row.containsKey("spawn-mob")) {
@@ -359,10 +384,16 @@ public final class ItemUseScriptEditor {
                     "list",RuleListValues.basicSource(node.get("list"))));
                 case "add-player-to-list", "remove-player-from-list" -> Map.<String,Object>of(type, Map.of(
                     "name",RuleListValues.name(node.get("name")),"player-name",string(node.get("player-name"))));
+                case "heal" -> Map.<String,Object>of(type,Map.of("player",healPlayer(node.get("who")),
+                    "hearts",RuleExpressions.basicNumber(node.get("hearts"))));
+                case "set-player-air", "set-player-food" -> Map.<String,Object>of(type,Map.of(
+                    "player","owner".equals(healPlayer(node.get("who"))) ? PLAYER.get("player") : "current",
+                    "amount",RuleExpressions.basicNumber(node.get("amount"))));
                 case "clear-list" -> Map.<String,Object>of(type,RuleListValues.clearSource(node.get("list")));
                 case "set-stack-amount" -> throw invalid("Connect a writable stack from an event’s Drops list.");
                 case "for-each-world" -> Map.<String,Object>of(type,Map.of("list",RuleListValues.basicSource(node.get("list")),
                     "do",nativeBlocks(node.get("children"),event,guardedOnce,depth+1,count)));
+                case RuleMobSpawns.CUSTOM -> Map.<String,Object>of(type,RuleMobSpawns.validateCustom(node,true));
                 case "spawn-mob" -> {
                     var args = new LinkedHashMap<String,Object>(Map.of("mob",string(node.get("mob")),
                         "position",RulePositions.normalizeItemLocation(node.get("position"))));
@@ -377,6 +408,7 @@ public final class ItemUseScriptEditor {
                 }
                 default -> {
                     if (RuleMobActions.ACTIONS.contains(type)) yield Map.<String,Object>of(type,RuleMobActions.validate(type,node,true));
+                    if (RuleSignals.ACTIONS.contains(type)) yield Map.<String,Object>of(type,RuleSignals.validate(type,node,true));
                     if (!type.matches("[a-z0-9_.-]+:[a-z0-9_./-]+")) throw invalid("Unknown item action: " + type + ".");
                     yield Map.<String,Object>of("extension", Map.of("id", type, "args", extensionArguments(node)));
                 }
@@ -418,6 +450,17 @@ public final class ItemUseScriptEditor {
     private static ScriptHat event(String id, String label, String suffix) {
         return new ScriptHat(id, label, suffix, id, Map.of("player", "player"), Set.of(ScriptContext.ITEM));
     }
+    private static String healPlayer(Object player) {
+        if ("owner".equals(player)) return "owner";
+        if ("current".equals(player)) return "current";
+        throw invalid("Connect the item event player or the current player in a loop.");
+    }
+
+    private static Map<String,Object> playerLevelSetter(String id,String label,int initial) {
+        return block(id,label,"target",ANY,List.of(Map.of("id","who","kind","heal-target"),
+            Map.of("id","amount","kind","number-value","initial",initial)),false);
+    }
+
     private static Map<String,Object> listChange(String id, String title, String direction) {
         return block(id,title,"list",ANY,List.of(Map.of("id","player-name","kind","text","initial","current"),
             Map.of("id","name","kind","list-name","label",direction,"initial","team")),false);

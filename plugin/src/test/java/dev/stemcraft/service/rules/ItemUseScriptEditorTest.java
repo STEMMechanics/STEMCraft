@@ -110,4 +110,27 @@ class ItemUseScriptEditorTest {
         assertEquals(unchanged,item);
     }
 
+
+    @Test
+    void itemSignalsAndRandomRoundTripThroughValidatedEditorSave() {
+        var here = Map.of("kind","location-of","object","owner");
+        var random = Map.of("reporter","random-integer","left",1,"right",4);
+        var tell = Map.of("type","tell","message-type","info","message",Map.of("kind","number","value",random));
+        var sound = Map.of("type","play-sound","sound","bell","position",here);
+        var particles = Map.of("type","show-particles","particle","sparkles","position",here);
+        var use = Map.of("type","item-use","children",List.of(sound,particles,tell));
+        var visual = List.of(Map.of("type","item-events","children",List.of(use)));
+        var item = new LinkedHashMap<String,Object>();
+        ItemUseScriptEditor.save(item,visual,"party-wand");
+        var saved = (List<?>)item.get("scriptblocks");
+        var reopened = ItemUseScriptEditor.editor(saved,null);
+        assertEquals("rule-list",reopened.type());
+        assertTrue(reopened.value().contains("play-sound"));
+        assertTrue(reopened.value().contains("show-particles"));
+        assertTrue(reopened.value().contains("random-integer"));
+        ItemUseScriptEditor.save(item,new Gson().fromJson(reopened.value(),List.class),"party-wand");
+        assertEquals(saved,item.get("scriptblocks"));
+        assertThrows(IllegalArgumentException.class, () -> RuleSignals.validate("play-sound",
+            Map.of("sound","minecraft:entity.ender_dragon.death","position",here),true));
+    }
 }

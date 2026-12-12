@@ -41,6 +41,22 @@ class ScopeScriptBlocksTest {
     }
 
     @Test
+    void authoringAcceptsWalkingAndExitInPlayerAndWorldScriptsWithoutAnImplicitClockPlayer() {
+        var body = List.of(Map.of("type","say","message","Hello"));
+        for (String scope : List.of("player","world","server")) {
+            assertEquals(List.of(body),ScopeScriptBlocks.readProgram(scope,workspace("player-left-world",body))
+                .get("player-left-world"));
+            assertEquals(List.of(body),ScopeScriptBlocks.readProgram(scope,workspace("player-walked",body))
+                .get("player-walked"));
+        }
+        assertEquals(java.util.Set.of("player","location","from","to"),ScopeScriptBlocks.playerEventCapabilities("player-walked"));
+        assertEquals(java.util.Set.of("player"),ScopeScriptBlocks.playerEventCapabilities("player-left-world"));
+        assertEquals(List.of(body),ScopeScriptBlocks.readProgram("world",workspace("world-sunset",body)).get("world-sunset"));
+        for (String scope : List.of("player","server"))
+            assertThrows(IllegalArgumentException.class,() -> ScopeScriptBlocks.readProgram(scope,workspace("world-sunset",body)));
+    }
+
+    @Test
     void scriptBudgetAppliesAcrossEventBranches() {
         var say = Map.of("type","say","message","Hello");
         var branch = Map.of("type","if-expression","children",Collections.nCopies(12,say),
