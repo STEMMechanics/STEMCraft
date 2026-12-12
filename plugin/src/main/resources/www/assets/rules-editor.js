@@ -3,6 +3,9 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
     const mounts = new Map();
     let observer, scratchTheme;
     const workspaceNoteLimit = 12;
+    const notesRoots = new Set(['active-for','item-events','attached-events','scope-events']);
+    // An older Citizens companion cannot validate notes on its workspace root.
+    const supportsNotes = opts => notesRoots.has(opts['root-type']) || opts['workspace-notes'] === 'true';
     const noteSupport = new WeakMap();
     const noteRegistries = new WeakSet();
     const filterWorkspaceNoteMenu = (B,workspace,enabled) => {
@@ -52,14 +55,14 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
 
     function render(field, value, common, disabled) {
         const program = Array.isArray(value) ? JSON.stringify(value) : value;
-        const options = Object.fromEntries(['catalogue','tool-choices','block-choices','max-blocks','max-depth','root-type','root-context','root-default','reporters','instructions','item-use-editor','extension-only','workspace-context']
+        const options = Object.fromEntries(['catalogue','tool-choices','block-choices','max-blocks','max-depth','root-type','root-context','root-default','reporters','instructions','item-use-editor','extension-only','workspace-context','workspace-notes']
             .map(key => [key,field.attributes?.['$'+key] || '']));
         return '<div class="webview-field wide stemcraft-rules" data-rule-list data-rule-options="' +
             esc(JSON.stringify(options)) + '"' + (disabled ? ' data-read-only' : '') + '>' +
             '<input type="hidden"' + common + ' value="' + esc(program || '[]') + '"' + disabled + '>' +
             '<section class="blockly-studio"><div class="blockly-stem-toolbar"><span class="blockly-stem-controls">' +
             (disabled ? '' : '<button type="button" class="button small" data-rule-undo disabled>Undo</button>' +
-            (options['root-type'] === 'active-for' ? '<button type="button" class="button small" data-rule-add-note>Add note</button>' : '')) +
+            (supportsNotes(options) ? '<button type="button" class="button small" data-rule-add-note>Add note</button>' : '')) +
             '<button type="button" class="button small" data-rule-expand aria-pressed="false">Fullscreen</button></span></div>' +
             '<div class="blockly-stem-canvas"><div class="blockly-stem-mount" aria-label="Rules workspace"></div>' +
             '</div><p class="blockly-stem-status" data-rule-status role="status" aria-live="polite" hidden></p></section></div>';
@@ -168,7 +171,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             const specs = JSON.parse(opts.catalogue || '[]');
             const blockChoices = JSON.parse(opts['block-choices'] || '{}');
             const rootType = opts['root-type'];
-            const notesEnabled = rootType === 'active-for' && !!B.serialization.workspaceComments;
+            const notesEnabled = supportsNotes(opts) && !!B.serialization.workspaceComments;
             const rootContext = opts['root-context'];
             const rootDefault = JSON.parse(opts['root-default'] || '{}');
             const reporters = new Map(JSON.parse(opts.reporters || '[]').map(x => [x.id,x]));

@@ -1,12 +1,12 @@
-package dev.stemcraft.service.rules;
+package dev.stemcraft.api.service.rules;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 /** Bounded, plain-text Blockly note metadata, not part of a running script. */
-final class ScriptWorkspaceNotes {
-    static final String KEY = "notes";
+public final class ScriptWorkspaceNotes {
+    public static final String KEY = "notes";
     private static final int MAX_NOTES = 12;
     private static final int MAX_TEXT = 1000;
     private static final int MAX_POSITION = 100_000;
@@ -14,7 +14,15 @@ final class ScriptWorkspaceNotes {
 
     private ScriptWorkspaceNotes() { }
 
-    static List<Map<String, Object>> normalize(Object raw) {
+    /** Read and validate notes from a single authoring workspace, ignoring executable blocks. */
+    public static List<Map<String, Object>> fromWorkspace(Object raw) {
+        if (raw instanceof List<?> roots && roots.size() == 1 && roots.getFirst() instanceof Map<?, ?> root
+            && root.containsKey(KEY)) return normalize(root.get(KEY));
+        return List.of();
+    }
+
+    /** Validate untrusted note content and geometry before storing it. */
+    public static List<Map<String, Object>> normalize(Object raw) {
         if (!(raw instanceof List<?> rows) || rows.size() > MAX_NOTES)
             throw new IllegalArgumentException("Add at most " + MAX_NOTES + " sticky notes.");
         var notes = new ArrayList<Map<String, Object>>();

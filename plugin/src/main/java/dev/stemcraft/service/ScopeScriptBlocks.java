@@ -8,6 +8,7 @@ import dev.stemcraft.api.service.rules.ScriptContext;
 import dev.stemcraft.api.service.rules.ScriptEvent;
 import dev.stemcraft.api.service.rules.ScriptHat;
 import dev.stemcraft.api.service.web.WebServiceRequest;
+import dev.stemcraft.api.service.rules.ScriptWorkspaceNotes;
 import dev.stemcraft.service.rules.MobScriptEvents;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -228,7 +229,7 @@ public final class ScopeScriptBlocks implements EditorWebModule {
     static Map<String,List<List<?>>> readProgram(String scope,List<?> blocks) {
         if (blocks.isEmpty()) return Map.of();
         if (blocks.size() != 1 || !(blocks.getFirst() instanceof Map<?,?> root) || !ROOT.equals(root.get("type")) ||
-            !Set.of("type","children").containsAll(root.keySet()) || !(root.get("children") instanceof List<?> hats) || hats.size() > 8)
+            !Set.of("type","children",ScriptWorkspaceNotes.KEY).containsAll(root.keySet()) || !(root.get("children") instanceof List<?> hats) || hats.size() > 8)
             throw new IllegalArgumentException("Put up to eight event blocks at the top of the script.");
         Map<String,List<List<?>>> program = new LinkedHashMap<>();
         int budget = MAX_BODY_BLOCKS - 1 - hats.size();
@@ -457,6 +458,7 @@ public final class ScopeScriptBlocks implements EditorWebModule {
             if (!(body.get("fields") instanceof Map<?,?> fields)) return reply(400,"Choose the script details.");
             var candidate = new LinkedHashMap<>(existing.original());
             for (String key : List.of("name",FIELD)) if (fields.containsKey(key)) candidate.put(key,fields.get(key));
+            if (fields.containsKey(FIELD)) ScriptWorkspaceNotes.fromWorkspace(fields.get(FIELD));
             if (surface.equals(LEGACY) && fields.containsKey("world")) candidate.put("world",fields.get("world"));
             return save(parse(scope,pack,existing.file(),id,candidate),revision,false,surface);
         } catch (IllegalArgumentException | com.google.gson.JsonParseException invalid) { return reply(400,invalid.getMessage()); }

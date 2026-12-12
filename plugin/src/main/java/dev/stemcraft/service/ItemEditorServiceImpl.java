@@ -656,10 +656,12 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
                 AttachedScripts.editor("armour-script", AttachedScripts.gearBlocks(values.get("abilities"), AttachedScripts.Profile.ARMOUR),
                     AttachedScripts.Profile.ARMOUR).visibleWhen("material", AttachedScripts.materials(AttachedScripts.Profile.ARMOUR))), 1))));
         String[] ordinaryMaterials = Arrays.stream(Material.values()).filter(material -> material.isItem() && !material.isAir() &&
-                (values.containsKey("scriptblocks") || !supportsConsumeScript(material) && AttachedScripts.gearProfile(material) == null))
+                (values.containsKey("scriptblocks") || values.containsKey(ItemUseScriptEditor.NOTES)
+                    || !supportsConsumeScript(material) && AttachedScripts.gearProfile(material) == null))
             .map(Material::name).toArray(String[]::new);
         panels.add(new WebViewPanel("Item use and holding", "Held means in either hand. Carried means anywhere in your inventory.",
-            1, List.of(new WebViewFields(List.of(ItemUseScriptEditor.editor(values.get("scriptblocks"), values.get("item-hold"), normalized, api.rules().scriptBlocks())
+            1, List.of(new WebViewFields(List.of(ItemUseScriptEditor.editor(values.get("scriptblocks"), values.get("item-hold"), normalized, api.rules().scriptBlocks(),
+                    values.get(ItemUseScriptEditor.NOTES))
                 .visibleWhen("material", ordinaryMaterials)), 1))));
         String status = context.writable()
             ? editLeases.status(normalized, context.token(), request.firstHeader(ITEM_LEASE_HEADER)) : "read-only";

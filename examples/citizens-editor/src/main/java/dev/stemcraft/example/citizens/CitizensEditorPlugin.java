@@ -22,6 +22,7 @@ import dev.stemcraft.api.service.editor.WebViewTree;
 import dev.stemcraft.api.service.web.WebServiceRequest;
 import dev.stemcraft.api.service.rules.ScriptAction;
 import dev.stemcraft.api.service.rules.ScriptBlocks;
+import dev.stemcraft.api.service.rules.ScriptWorkspaceNotes;
 import net.citizensnpcs.api.event.NPCRightClickEvent;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -276,7 +277,8 @@ public final class CitizensEditorPlugin extends JavaPlugin {
         Object submitted = payload.get(CitizensNpcScripts.FIELD);
         var actions = CitizensNpcScripts.check(blocks,npc,submitted);
         String previous = CitizensNpcScripts.saved(npc);
-        String encoded = actions.isEmpty() ? "" : GSON.toJson(submitted);
+        var notes = ScriptWorkspaceNotes.fromWorkspace(submitted);
+        String encoded = actions.isEmpty() && notes.isEmpty() ? "" : GSON.toJson(submitted);
         if (encoded.length() > 16_384) return text(413,"The NPC script is too large.");
         try {
             if (encoded.isEmpty()) npc.data().remove(CitizensNpcScripts.METADATA);

@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import dev.stemcraft.api.service.rules.ScriptWorkspaceNotes;
 
 class ScriptWorkspaceNotesTest {
     @Test
@@ -30,6 +31,35 @@ class ScriptWorkspaceNotesTest {
 
         ConsumableScriptBlocks.saveEditor(item, clean, 30);
         assertFalse(ConsumableScriptBlocks.editor(item.get("abilities")).value().contains("\"notes\""));
+    }
+
+    @Test
+    void ordinaryItemKeepsNotesSeparateFromItsNativeProgram() {
+        var note = Map.of("text", "Hit the goal", "x", 3, "y", 4, "width", 220, "height", 145, "collapsed", false);
+        var workspace = List.of(Map.of("type", "item-events", "children", List.of(), "notes", List.of(note)));
+        var item = new LinkedHashMap<String, Object>();
+        var companion = Map.of("source", "preserved");
+        item.put("scriptblocks-editor-source", companion);
+        ItemUseScriptEditor.save(item, workspace, "test");
+        assertEquals(companion, item.get("scriptblocks-editor-source"));
+        assertFalse(item.containsKey("scriptblocks"));
+        var editor = ItemUseScriptEditor.editor(null, null, "test",
+            dev.stemcraft.api.service.rules.ScriptBlocks.UNAVAILABLE, item.get(ItemUseScriptEditor.NOTES));
+        assertTrue(editor.value().contains("Hit the goal"));
+
+        ItemUseScriptEditor.save(item, List.of(Map.of("type", "item-events", "children", List.of())), "test");
+        assertFalse(item.containsKey(ItemUseScriptEditor.NOTES));
+        assertEquals(companion, item.get("scriptblocks-editor-source"));
+    }
+
+    @Test
+    void attachedItemRetainsNotesWithoutExecutableEvents() {
+        var note = Map.of("text", "No script yet", "x", 5, "y", 5, "width", 210, "height", 130, "collapsed", false);
+        var workspace = List.of(Map.of("type", "attached-events", "children", List.of(), "notes", List.of(note)));
+        var item = new LinkedHashMap<String,Object>();
+        var profile = AttachedScripts.Profile.SWORD;
+        AttachedScripts.saveGear(item, null, profile, workspace);
+        assertEquals(workspace, AttachedScripts.gearBlocks(item.get("abilities"), profile));
     }
 
     @Test

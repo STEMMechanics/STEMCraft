@@ -2,6 +2,7 @@ package dev.stemcraft.service.rules;
 
 import dev.stemcraft.api.service.editor.WebViewField;
 import dev.stemcraft.api.service.rules.RuleBlock;
+import dev.stemcraft.api.service.rules.ScriptWorkspaceNotes;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;

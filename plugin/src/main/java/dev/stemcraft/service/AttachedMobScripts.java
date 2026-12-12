@@ -5,6 +5,7 @@ import dev.stemcraft.STEMCraft;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.service.editor.*;
 import dev.stemcraft.api.service.web.WebServiceRequest;
+import dev.stemcraft.api.service.rules.ScriptWorkspaceNotes;
 import dev.stemcraft.service.rules.AttachedScripts;
 import net.kyori.adventure.text.Component;
 import org.bukkit.NamespacedKey;
@@ -256,7 +257,9 @@ final class AttachedMobScripts implements EditorWebModule {
                 values.put("name", fields.get("name"));
                 values.put("type", fields.get("type"));
                 values.put("hearts", fields.get("hearts"));
-                values.put("blocks", fields.get(FIELD));
+                Object blocks = fields.containsKey(FIELD) ? fields.get(FIELD) : definition.blocks();
+                if (fields.containsKey(FIELD)) ScriptWorkspaceNotes.fromWorkspace(blocks);
+                values.put("blocks", blocks);
                 return save(parse(pack, definition.file(), id, values), revision, "Saved the mob.");
             }
             return error(404, "Not found.");

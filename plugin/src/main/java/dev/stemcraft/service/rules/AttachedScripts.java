@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 import dev.stemcraft.api.service.editor.WebViewField;
 import dev.stemcraft.api.service.rules.RuleBlock;
+import dev.stemcraft.api.service.rules.ScriptWorkspaceNotes;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.bukkit.attribute.Attribute;
@@ -309,13 +310,14 @@ public final class AttachedScripts {
     }
 
     public static void saveGear(Map<String, Object> item, Object original, Profile profile, Object raw) {
+        var notes = ScriptWorkspaceNotes.fromWorkspace(raw);
         compile(raw, profile);
         Map<String, Object> abilities = new LinkedHashMap<>();
         if (original instanceof Map<?, ?> map) map.forEach((key, value) -> abilities.put(String.valueOf(key), value));
         var saved = new ArrayList<Object>(rows(abilities.get(profile.trigger)));
         saved.removeIf(AttachedScripts::owned);
         if (raw instanceof List<?> roots && !roots.isEmpty() && roots.getFirst() instanceof Map<?, ?> root
-            && root.get("children") instanceof List<?> hats && !hats.isEmpty())
+            && root.get("children") instanceof List<?> hats && (!hats.isEmpty() || !notes.isEmpty()))
             saved.add(Map.of("gear-script", true, "slot", profile == Profile.ARMOUR ? "armor" : "hand",
                 "actions", List.of(Map.of("type", ACTION, "blocks", raw))));
         if (saved.isEmpty()) abilities.remove(profile.trigger); else abilities.put(profile.trigger, saved);
