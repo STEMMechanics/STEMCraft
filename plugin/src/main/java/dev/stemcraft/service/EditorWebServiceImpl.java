@@ -139,9 +139,10 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
 
     @Override
     public void onEnable() {
-        editorPage = WebPageComponents.editorPage();
-        previewPage = WebPageComponents.editorPage(true);
-        noAuthPage = WebPageComponents.editorPage(false, true);
+        String version = plugin.getPluginMeta().getVersion();
+        editorPage = WebPageComponents.editorPage(false, false, false, version);
+        previewPage = WebPageComponents.editorPage(true, false, false, version);
+        noAuthPage = WebPageComponents.editorPage(false, true, false, version);
         configureLocalAccess();
         loadPersistentSessions();
         registerComponentsModule();
@@ -405,7 +406,7 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
             return "GET".equalsIgnoreCase(request.method())
                 ? response(new EditorWebResponse(200, "text/html; charset=utf-8",
                     canUseConsole(request)
-                        ? WebPageComponents.editorPage(false, noAuth, true)
+                        ? WebPageComponents.editorPage(false, noAuth, true, plugin.getPluginMeta().getVersion())
                         : session == OPEN_PREVIEW ? previewPage : noAuth ? noAuthPage : editorPage),
                     session == OPEN_PREVIEW || noAuth ? Map.of("X-Frame-Options", "DENY") : Map.of())
                 : response(new EditorWebResponse(405, "text/plain; charset=utf-8", "Method not allowed"));

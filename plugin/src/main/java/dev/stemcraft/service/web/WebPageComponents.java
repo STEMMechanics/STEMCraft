@@ -148,6 +148,11 @@ public final class WebPageComponents {
     }
 
     public static @NotNull String editorPage(boolean preview, boolean noAuth, boolean console) {
+        return editorPage(preview, noAuth, console, "");
+    }
+
+    public static @NotNull String editorPage(boolean preview, boolean noAuth, boolean console,
+                                             @NotNull String pluginVersion) {
         String sidebarCollapse = "M4 5h16v14H4z M9 5v14m7-10-3 3 3 3";
         String sidebarExpand = "M4 5h16v14H4z M9 5v14m4-10 3 3-3 3";
         Node navigation = node("nav").attr("id", "moduleNav").attr("class", "module-nav").attr("aria-label", "Editor pages")
@@ -157,7 +162,8 @@ public final class WebPageComponents {
                 .child(node("a").attr("class", "sidebar-logo-link").attr("href", "/")
                     .attr("aria-label", "STEMCraft home")
                     .child(node("img").attr("class", "sidebar-logo").attr("src", "/assets/logo.png").attr("alt", ""))
-                    .child(node("span").attr("class", "sidebar-square-logo").attr("aria-hidden", "true").text("SC"))))
+                    .child(node("img").attr("class", "sidebar-square-logo")
+                        .attr("src", "/assets/logo-square.svg").attr("width", "40").attr("height", "40").attr("alt", ""))))
             .child(navigation);
         if (console) navigation.child(node("a").attr("class", "module-nav-link sidebar-console").attr("href", "/editor/console")
             .attr("target", "_blank").attr("rel", "noopener noreferrer").attr("aria-label", "Server console").attr("title", "Server console")
@@ -165,9 +171,16 @@ public final class WebPageComponents {
                 .child(node("svg").attr("class", "ui-icon module-icon-svg").attr("viewBox", "0 0 24 24").attr("focusable", "false")
                     .child(node("path").attr("d", "M4 5h16v14H4z M7 9l3 3-3 3m6 0h4"))))
             .child(node("span").text("Server console")));
-        sidebar.child(node("div").attr("class", "sidebar-tools").attr("role", "group").attr("aria-label", "Sidebar controls")
+        Node sidebarTools = node("div").attr("class", "sidebar-tools").attr("role", "group").attr("aria-label", "Sidebar controls")
             .child(iconButton("sidebarRailToggle", "Collapse editor menu", sidebarCollapse, "sidebar-rail-toggle"))
-            .child(iconButton("sidebarClose", "Close editor menu", sidebarCollapse, "sidebar-close")));
+            .child(iconButton("sidebarClose", "Close editor menu", sidebarCollapse, "sidebar-close"));
+        Node mobileMenu = node("div").attr("class", "sidebar-mobile-tools")
+            .child(iconButton("sidebarToggle", "Open editor menu", sidebarExpand, "sidebar-toggle"));
+        if (!pluginVersion.isBlank()) {
+            sidebarTools.child(sidebarVersion(pluginVersion));
+            mobileMenu.child(sidebarVersion(pluginVersion));
+        }
+        sidebar.child(sidebarTools);
         Node workspace = node("section").attr("id", "workspace").attr("class", "workspace")
             .child(node("div").attr("class", "loading").attr("role", "status")
                 .child(node("span").attr("class", "loading-spinner").attr("aria-hidden", "true"))
@@ -186,7 +199,7 @@ public final class WebPageComponents {
             .child(sidebar)
             .child(node("div").attr("id", "sidebarBackdrop").attr("class", "backdrop").attr("aria-hidden", "true"))
             .child(main)
-            .child(iconButton("sidebarToggle", "Open editor menu", sidebarExpand, "sidebar-toggle"));
+            .child(mobileMenu);
         Node document = node("html").attr("lang", "en")
             .child(head("STEMCraft Editor", false, false)
                 .child(node("link").attr("rel", "stylesheet").attr("href", editorAsset("editor.css")))
@@ -202,6 +215,11 @@ public final class WebPageComponents {
                 .child(node("script").attr("src", editorAsset("rules-editor.js")).attr("defer", "defer"))
                 .child(node("script").attr("src", editorAsset("editor.js")).attr("defer", "defer")));
         return "<!doctype html>\n" + document.render();
+    }
+
+    private static @NotNull Node sidebarVersion(@NotNull String pluginVersion) {
+        return node("span").attr("class", "sidebar-version").attr("title", "STEMCraft " + pluginVersion)
+            .text(pluginVersion);
     }
 
     private static @NotNull Node head(@NotNull String title, boolean description) {

@@ -485,9 +485,15 @@ dialog.advanced-dialog { width:min(43rem, calc(100vw - 2rem)); padding:1.15rem; 
 .editor-page #topbarBack[hidden] { display: none; }
 .editor-page #editorSidebar { height: 100dvh; }
 .editor-page .sidebar-tools {
-    display: flex; flex: none; gap: .45rem; flex-wrap: wrap;
+    display: flex; flex: none; align-items: center; gap: .55rem;
     border-top: 1px solid var(--line); padding: .65rem .15rem 0; margin-top: auto;
 }
+.editor-page .sidebar-version {
+    min-width: 0; color: var(--muted); font-size: .72rem; line-height: 1.25;
+    font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.editor-page .sidebar-mobile-tools { display: none; }
+.editor-page #sidebarClose { margin-left: 0; }
 .editor-page .sidebar-tools .icon-button, .editor-page #sidebarToggle.sidebar-toggle {
     width: 42px; min-width: 42px; height: 42px; padding: 0; place-items: center;
     background: var(--surface); border: 1px solid var(--line-strong); border-radius: .5rem;
@@ -516,19 +522,26 @@ dialog.advanced-dialog { width:min(43rem, calc(100vw - 2rem)); padding:1.15rem; 
     body.editor-page.sidebar-compact #editorSidebar { padding-inline: .55rem; gap: .6rem; }
     .sidebar-compact .sidebar-brand { justify-content: center; margin-inline: 0; }
     .sidebar-compact .sidebar-logo { display: none; }
-    .sidebar-compact .sidebar-square-logo { display: grid; place-items: center; margin: auto; width: 2.5rem; aspect-ratio: 1; border: 1px solid var(--line); border-radius: .55rem; color: var(--accent-strong); background: var(--accent-soft); font-weight: 850; }
-    .editor-page.sidebar-compact .sidebar-tools { justify-content: center; padding-inline: 0; }
+    .sidebar-compact .sidebar-square-logo { display: block; margin: auto; width: 2.5rem; height: 2.5rem; }
+    .editor-page.sidebar-compact .sidebar-tools { flex-direction: column-reverse; padding-inline: 0; }
+    .sidebar-compact .sidebar-version { max-width: 100%; text-align: center; }
+    /* Group heading labels are hidden in the rail, so don't reserve space for them. */
+    .sidebar-compact .module-nav-section + .module-nav-section { margin-top: .1rem; padding-top: .3rem; }
     .sidebar-compact .module-nav-heading, .sidebar-compact .module-subnav,
     .sidebar-compact .module-nav-link > span:last-child { display: none; }
     .sidebar-compact .module-nav .module-nav-link { justify-content: center; padding-inline: 0; }
 }
 @media (max-width: 56rem) {
     .editor-page #sidebarRailToggle { display: none; }
-    .editor-page #sidebarToggle.sidebar-toggle {
+    .editor-page .sidebar-mobile-tools {
+        display: flex; flex-direction: column-reverse; align-items: center; gap: .3rem;
         position: fixed; inset: auto auto max(.85rem, env(safe-area-inset-bottom)) .85rem; z-index: 80;
-        box-shadow: var(--pop-shadow);
     }
-    .editor-page.sidebar-open #sidebarToggle.sidebar-toggle { display: none; }
+    .editor-page .sidebar-mobile-tools .sidebar-version {
+        max-width: 8rem; padding: .2rem .35rem; border-radius: .3rem; background: var(--surface);
+    }
+    .editor-page #sidebarToggle.sidebar-toggle { box-shadow: var(--pop-shadow); }
+    .editor-page.sidebar-open .sidebar-mobile-tools { display: none; }
     .editor-page .sidebar-tools { padding-bottom: env(safe-area-inset-bottom); }
     .editor-page .main { padding-bottom: 4.2rem; }
 }
