@@ -578,7 +578,7 @@ dialog.advanced-dialog { width:min(43rem, calc(100vw - 2rem)); padding:1.15rem; 
     .editor-page #sidebarToggle.sidebar-toggle, .editor-page #sidebarClose { display: none; }
     body.editor-page.sidebar-compact .app.editor-shell { grid-template-columns: 4.35rem minmax(0, 1fr); }
     body.editor-page.sidebar-compact #editorSidebar { padding-inline: .55rem; gap: .6rem; }
-    .sidebar-compact .sidebar-brand { justify-content: center; margin-inline: 0; }
+    .sidebar-compact .sidebar-brand { justify-content: center; }
     .sidebar-compact .sidebar-logo { display: none; }
     .sidebar-compact .sidebar-square-logo { display: block; margin: auto; width: 2.5rem; height: 2.5rem; }
     .editor-page.sidebar-compact .sidebar-tools { flex-direction: column-reverse; padding-inline: 0; }
