@@ -496,41 +496,29 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
                                             @NotNull WebServiceRequest request) {
         String selectedId = request.queryParam("item");
         String packFilter = request.queryParam("pack");
+        boolean inPack = packFilter != null && !packFilter.isBlank();
         if (selectedId == null || selectedId.isBlank()) {
             Map<String, Located> locations = itemLocations();
             List<WebViewItem> items = api.items().customItemDefinitions().stream()
                 .sorted(java.util.Comparator.comparing(CustomItemDefinition::id, String.CASE_INSENSITIVE_ORDER))
                 .map(definition -> {
                     Located located = locations.get(normalizeItemId(definition.id()));
-                    if (located == null || packFilter != null && !packFilter.equalsIgnoreCase(located.packId())) return null;
+                    if (located == null || inPack && !packFilter.equalsIgnoreCase(located.packId())) return null;
                     return new WebViewItem(definition.id(), api.items().getItemName(definition.template()),
                         "Pack: " + located.packId(),
                         List.of(new WebViewBadge(friendlyMaterial(definition.template().getType().name()), "default")),
-                        WebViewButton.navigate("open-" + definition.id(), "Open", packFilter == null || packFilter.isBlank()
+                        WebViewButton.navigate("open-" + definition.id(), "Open", !inPack
                             ? Map.of("item", definition.id()) : Map.of("item", definition.id(), "pack", packFilter)));
                 }).filter(java.util.Objects::nonNull).toList();
-            List<WebViewButton> actions = context.writable() && plugin.contentPacks() != null
-                ? List.of(createWebItemAction(context, packFilter)) : List.of();
-            String heading = packFilter == null || packFilter.isBlank() ? "Custom items" : "Items in " + packFilter;
-            List<WebViewComponent> sections = new ArrayList<>();
-            if (!actions.isEmpty()) sections.add(new WebViewPanel("Make an item",
-                "Start with an example or make your own.", 1,
-                List.of(new WebViewStarters(List.of(
-                    new WebViewStarters.Starter("Speed Potion", "Drink it to move faster for 15 seconds.", "potion",
-                        createWebItemAction(context, packFilter, "speed")),
-                    new WebViewStarters.Starter("Slowness Arrow", "A tipped arrow that slows its target for 8 seconds.", "arrow",
-                        createWebItemAction(context, packFilter, "slow-arrow")),
-                    new WebViewStarters.Starter("Healing Aura Potion", "Heal nearby players once a second for 30 seconds.", "potion",
-                        createWebItemAction(context, packFilter, "healing-aura")),
-                    new WebViewStarters.Starter("Miner’s Luck Potion", "Double mineral drops while mining ore for 30 seconds.", "potion",
-                        createWebItemAction(context, packFilter, "miners-luck")),
-                    new WebViewStarters.Starter("Create blank", "Choose any Minecraft item and start from scratch.", "cube",
-                        actions.getFirst())))), List.of(), ""));
-            sections.add(new WebViewPanel(heading, 1,
-                List.of(new WebViewCards(items, 3, "No custom items in this pack yet.", "Search your items")), List.of(),
-                items.size() + " item" + (items.size() == 1 ? "" : "s")));
-            return new WebView("items", "Items", "Make Minecraft items for players to use in the world.",
-                context.writable(), sections).withTopbarActions(actions);
+            List<WebViewButton> actions = new ArrayList<>();
+            if (inPack) actions.add(WebViewButton.navigate("all-items", "All items", Map.of()));
+            if (context.writable() && plugin.contentPacks() != null)
+                actions.add(newItemPicker(context, inPack ? packFilter : null));
+            String title = inPack ? "Pack: " + EditorLabels.title(packFilter) : "Items";
+            var itemsPanel = new WebViewPanel(inPack ? "Items in this pack" : "Custom items", 1,
+                List.of(new WebViewCards(items, 3, inPack ? "No custom items in this pack yet." : "No custom items yet.",
+                    "Search your items")), List.of(), items.size() + " item" + (items.size() == 1 ? "" : "s"));
+            return new WebView("items", title, "", context.writable(), List.of(itemsPanel)).withTopbarActions(actions);
         }
 
         String normalized = normalizeItemId(selectedId);
@@ -598,7 +586,7 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
                 appearance.get(1), appearance.get(2), extra.getFirst()), 2))));
         var advanced = new WebViewFields(
             List.of(appearance.get(3), appearance.get(4), stats, enchantments, extra.get(1)), 2);
-        Map<String, String> backQuery = packFilter == null || packFilter.isBlank() ? Map.of() : Map.of("pack", packFilter);
+        Map<String, String> backQuery = inPack ? Map.of("pack", packFilter) : Map.of();
         WebViewButton delete = new WebViewButton("request", "delete", "Remove item", "danger", "delete", "POST",
             Map.of("id", normalized, "revision", String.valueOf(lastModified(located.file()))),
             Map.of(), null, Map.of("query", backQuery), "Remove '" + normalized + "' from this pack?");
@@ -683,7 +671,8 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
             "itemLease", Map.of("id", normalized, "status", status),
             "itemDraft", Map.of("scope", draftScope.toString(), "revision", String.valueOf(lastModified(located.file())))));
         List<WebViewButton> header = new ArrayList<>();
-        header.add(WebViewButton.navigate("back-to-items", "Back to items", backQuery));
+        header.add(WebViewButton.navigate("back-to-items", inPack
+            ? "Back to items in " + EditorLabels.title(packFilter) : "Back to all items", backQuery));
         if (context.writable() && plugin.contentPacks() != null)
             header.add(createWebItemAction(context, null, "", normalized, title));
         return view.withTopbarActions(header);
@@ -734,8 +723,20 @@ public final class ItemEditorServiceImpl extends BaseService implements ItemEdit
     private static final String[] ENCHANTABLE_MATERIALS = java.util.stream.Stream.concat(
         Arrays.stream(DAMAGEABLE_MATERIALS), java.util.stream.Stream.of("BOOK", "ENCHANTED_BOOK")).toArray(String[]::new);
 
-    private @NotNull WebViewButton createWebItemAction(EditorWebContext context, String presetPack) {
-        return createWebItemAction(context, presetPack, "");
+    private @NotNull WebViewButton newItemPicker(EditorWebContext context, @Nullable String pack) {
+        List<WebViewStarters.Starter> starters = List.of(
+            new WebViewStarters.Starter("Blank item", "Choose any Minecraft item and start from scratch.", "cube",
+                createWebItemAction(context, pack, "")),
+            new WebViewStarters.Starter("Speed Potion", "Drink it to move faster for 15 seconds.", "potion",
+                createWebItemAction(context, pack, "speed")),
+            new WebViewStarters.Starter("Slowness Arrow", "A tipped arrow that slows its target for 8 seconds.", "arrow",
+                createWebItemAction(context, pack, "slow-arrow")),
+            new WebViewStarters.Starter("Healing Aura Potion", "Heal nearby players once a second for 30 seconds.", "potion",
+                createWebItemAction(context, pack, "healing-aura")),
+            new WebViewStarters.Starter("Miner’s Luck Potion", "Double mineral drops while mining ore for 30 seconds.", "potion",
+                createWebItemAction(context, pack, "miners-luck")));
+        return new WebViewButton("starter-picker", "new-item", "New item", "primary", null,
+            "GET", Map.of(), Map.of(), null, Map.of("starters", starters));
     }
 
     private @NotNull WebViewButton createWebItemAction(EditorWebContext context, String presetPack, String starterId) {

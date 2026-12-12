@@ -1445,6 +1445,26 @@
         form.showDialogStep(0);
     }
 
+    function starterCard(starter, attribute) {
+        return '<button type="button" class="starter-card" ' + attribute + '>' +
+            '<span class="starter-icon">' + iconSvg(starter.icon) + '</span><span><strong>' +
+            esc(starter.title) + '</strong><small>' + esc(starter.description) + '</small></span><span aria-hidden="true">＋</span></button>';
+    }
+
+    function openStarterPicker(action) {
+        const starters = Array.isArray(action.result?.starters) ? action.result.starters : [];
+        if (!starters.length) return;
+        const cards = starters.map((starter, index) => starterCard(starter, 'data-choose-starter="' + index + '"')).join('');
+        const form = openEditorDialog(action.label, '<div class="starter-grid">' + cards + '</div>', '', () => {});
+        form.querySelector('button[type="submit"]').remove();
+        form.querySelectorAll('[data-choose-starter]').forEach(card => card.onclick = () => {
+            const selection = starters[Number(card.dataset.chooseStarter)];
+            if (!selection?.action) return;
+            form.closest('dialog').close();
+            dispatchViewAction(selection.action);
+        });
+    }
+
     function openDeclarativeDialog(action) {
         const dialog = action.dialog || {};
         const fields = dialog.fields || [];
@@ -1648,6 +1668,10 @@
             if (target) await openModule(target, action.query || {});
             return;
         }
+        if (action.type === 'starter-picker') {
+            openStarterPicker(action);
+            return;
+        }
         if (action.type === 'dialog') {
             if (action.confirmation && !window.confirm(action.confirmation)) return;
             openDeclarativeDialog(action);
@@ -1801,12 +1825,9 @@
                 advancedPopup(title, contents);
         }
         if (type === 'starters') {
-            return '<div class="starter-grid">' + (properties.starters || []).map(starter => {
-                const key = registerViewAction(starter.action);
-                return '<button type="button" class="starter-card" data-view-action="' + esc(key) + '">' +
-                    '<span class="starter-icon">' + iconSvg(starter.icon) + '</span><span><strong>' +
-                    esc(starter.title) + '</strong><small>' + esc(starter.description) + '</small></span><span aria-hidden="true">＋</span></button>';
-            }).join('') + '</div>';
+            return '<div class="starter-grid">' + (properties.starters || []).map(starter =>
+                starterCard(starter, 'data-view-action="' + esc(registerViewAction(starter.action)) + '"')
+            ).join('') + '</div>';
         }
         if (type === 'panel') {
             const children = Array.isArray(properties.children) ? properties.children.map(child => renderDeclarativeComponent(child, context)).join('') : '';
