@@ -38,7 +38,7 @@ final class RuleStandingSpots {
             for (int z = (int)Math.ceil(origin.z()-radius-.5); z <= Math.floor(origin.z()+radius-.5); z++) {
                 double dx = x+.5-origin.x(), dz = z+.5-origin.z();
                 double distance = dx*dx+dz*dz;
-                if (distance > limit || nearest != null && distance == limit) continue;
+                if (nearest == null ? distance > limit : distance >= limit) continue;
                 var at = new Location(world,x+.5,y,z+.5);
                 if (!canStandAt(at)) continue;
                 nearest = RulePositions.Point.of(at);
