@@ -1059,7 +1059,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         'action-message':'StemcraftText'};
                     if (Object.hasOwn(actionTypes,f.kind)) {
                         const socket = this.appendValueInput('ACTION_'+f.id).setCheck(actionTypes[f.kind]);
-                        if (!(f.kind === 'action-npc' && spec.label === 'Make')) socket.appendField(f.label);
+                        if (spec.id === 'place-workshop-block' && f.id === 'material') socket.appendField('to');
+                        else if (!(f.kind === 'action-npc' && spec.label === 'Make')) socket.appendField(f.label);
                         continue;
                     }
                     if (['mob-reference','mob-equipment','mob-text'].includes(f.kind)) continue;
@@ -1107,6 +1108,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (spec.fields.some(f => f.kind === 'position'))
                     this.appendValueInput('POSITION').setCheck(spec.id === 'teleport' && itemUseEditor ? 'StemcraftRespawnLocation' : 'StemcraftPosition')
                         .appendField(['teleport','teleport-entity','move-dropped-item'].includes(spec.id) ? 'to' : spec.id === 'pull-player' ? 'toward' : spec.id === 'plant-workshop-plot' ? 'in approved spot at' : 'at');
+                if (spec.id === 'place-workshop-block') this.moveInputBefore('POSITION','ACTION_material');
                 if (spec.fields.some(f => f.kind === 'variable-value'))
                     this.appendValueInput('VARIABLE_VALUE').setCheck(['StemcraftText','StemcraftNumber',
                         'StemcraftList','StemcraftPlayer','StemcraftItemEventPlayer','StemcraftPosition','StemcraftEntity','Boolean']).appendField('to');

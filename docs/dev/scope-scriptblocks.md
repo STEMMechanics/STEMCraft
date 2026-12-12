@@ -168,7 +168,7 @@ survive a server restart.
 
 ### Protected workshop fixtures
 
-**Place [block] at [location]** places or replaces a normal Minecraft block within
+**Set block at [location] to [material]** places or replaces a normal Minecraft block within
 eight blocks of an online player. It does not require Creative mode or a special
 ScriptBlocks permission. It does not load chunks or drop the replaced block, and
 cannot replace containers, other blocks with stored data, or unbreakable blocks.

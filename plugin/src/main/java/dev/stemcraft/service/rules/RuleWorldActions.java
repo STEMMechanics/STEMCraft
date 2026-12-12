@@ -45,7 +45,7 @@ public final class RuleWorldActions {
             descriptor(DROP_ITEM,"drop item","items",contexts,List.of(
                 Map.of("id","material","kind","text","label","","initial","cookie"),
                 Map.of("id","amount","kind","number-value","label","count","initial",1,"min",1,"max",64),position("at"))),
-            descriptor("place-workshop-block","place","blocks",contexts,List.of(
+            descriptor("place-workshop-block","set block","blocks",contexts,List.of(
                 Map.of("id","material","label","","kind","action-message","initial","white_wool"),position("at"))),
             descriptor("flash-lamp","flash redstone lamp","blocks",contexts,List.of(position("at"))),
             descriptor(WorkshopFloor.ACTION,"hide wool block","blocks",contexts,List.of(position("at"),

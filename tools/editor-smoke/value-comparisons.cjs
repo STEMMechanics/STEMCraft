@@ -20,6 +20,8 @@ const path = require('node:path');
           'event-values':{player:'player'},'event-heading':['While','{player}','wears this armour'],fields:[]},
         {id:'set-variable',label:'set variable',category:'variable',contexts:['WORN'],children:'',
           fields:[{id:'variable-name',kind:'variable-name'},{id:'variable-value',kind:'variable-value'}]},
+        {id:'place-workshop-block',label:'set block',category:'blocks',contexts:['WORN'],children:'',
+          fields:[{id:'material',kind:'action-message',label:'',initial:'white_wool'},{id:'position',kind:'position',label:'at'}]},
         {id:'unset-variable',label:'unset',category:'variable',contexts:['WORN'],children:'',
           fields:[{id:'variable-name',kind:'variable-name'}]},
         {id:'if-expression',label:'if',category:'control',contexts:['WORN'],children:'WORN',
@@ -127,7 +129,7 @@ const path = require('node:path');
           {type:'say',message:{kind:'text',value:{property:'material-of',kind:'block-at',position:location,'direct-location':true}}}
         ]},
         {type:'if-expression',test:{op:'location-is-solid',position:location},children:[
-          {type:'say',message:'Solid'}
+          {type:'place-workshop-block',position:location,material:'white_wool'}
         ]}
       ];
       Blockly.getMainWorkspace().dispose();
@@ -136,7 +138,10 @@ const path = require('node:path');
       const material=workspace.getAllBlocks(false).find(block=>/reporter[-_]entry[-_]material$/.test(block.type));
       if (!material) throw new Error(JSON.stringify({blocks:workspace.getAllBlocks(false).map(x=>x.type), raw:input.value}));
       const raw=JSON.parse(document.querySelector('[name=rule]').value)[0].children[0].children;
-      return {direct:material.getInputTargetBlock('OBJECT').type.endsWith('_coordinates'),
+      const setBlock=workspace.getAllBlocks(false).find(block=>block.type.endsWith('_place_workshop_block'));
+      return {setBlockLabel:setBlock.inputList.map(input=>input.fieldRow.map(field=>field.getText()).join(' ')).join(' ').trim(),
+        setBlockSockets:setBlock.inputList.map(input=>input.name),
+        direct:material.getInputTargetBlock('OBJECT').type.endsWith('_coordinates'),
         hasLocation:material.getInput('OBJECT').connection.getCheck().includes('StemcraftPosition'),
         raw};
     });
@@ -149,6 +154,10 @@ const path = require('node:path');
     assert.deepEqual(newBlockRoundTrip.raw[2].test,{
       op:'location-is-solid',position:{kind:'coordinates',x:12,y:64,z:-8}
     });
+    assert.match(newBlockRoundTrip.setBlockLabel,/set block at to/);
+    assert.deepEqual(newBlockRoundTrip.setBlockSockets,['HEADER','POSITION','ACTION_material']);
+    assert.equal(newBlockRoundTrip.raw[2].children[0].type,'place-workshop-block');
+    assert.equal(newBlockRoundTrip.raw[2].children[0].material,'white_wool');
     await showVariables();
     const palette = await page.evaluate(() => {
       const flyout=Blockly.getMainWorkspace().getToolbox().getFlyout();
