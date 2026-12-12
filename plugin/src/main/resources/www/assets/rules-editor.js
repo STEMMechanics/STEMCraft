@@ -119,6 +119,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
         'held-item-off':'Gets what the player is holding in their offhand, such as a shield.',
         'block-at-location':'Gets the block at a location, including air. It does not load new chunks.',
         'location-of':'Gets the X, Y and Z location of a player, placed block, mob, NPC or item in the world. A plain item ID has no location.',
+        'safe-standing-spot':'Finds the nearest spot at the same height with a solid floor, room to stand, and no hazards like water or lava. Look up to 6 blocks away. Connect a location with a world, like a player’s location. Gives no location if there isn’t a safe spot.',
         'offset-position':'Makes a new location by moving X, Y and Z blocks from the starting location.',
         'leave-flame':'Leaves a flame for 1–5 seconds. It can set nearby creatures on fire but cannot spread to blocks or burn the player who made it.',
         'place-workshop-block':'Places a Minecraft block up to 8 blocks away, replacing the block already there. Protected areas, containers and unbreakable blocks are left alone.',
@@ -129,6 +130,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
         'plant-flower':'Plants a small flower named by the text input. The spot must support the flower and allow building.',
         'plant-workshop-plot':'Lets a scripted mob plant a flower on grass. Only works at locations set up by the server admin.',
         'reporter-entry-block':'Gets the current block from a loop over a list of blocks. It does not look up a location.',
+        'can-player-stand':'Checks that a player can stand at this exact location, with safe footing and enough room. False for lava, water, unloaded chunks or a location without a world.',
         'location-is-solid':'Checks whether this loaded location contains a solid Minecraft block, such as stone. False for air and unloaded locations.',
         'drop-location-clear':'Checks whether the location is air in a loaded chunk and inside the world border.',
         'move-player-toward':'Moves only the player from this event toward a spot on the same level, up to 6 blocks away. Stops at walls, ledges or when the player crouches.',
@@ -1277,6 +1279,14 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 this.setOutput(true,'Boolean');
                 this.setStyle(styleName('condition'));
             });
+            make('can-player-stand',function() {
+                this.appendValueInput('LOCATION').setCheck('StemcraftPosition').appendField('can a player stand at');
+                this.appendDummyInput().appendField('?');
+                this.setInputsInline(true);
+                this.setOutput(true,'Boolean');
+                this.setStyle(styleName('condition'));
+                this.setTooltip(blockHelp['can-player-stand']);
+            });
             make('location-is-solid',function() {
                 this.appendValueInput('LOCATION').setCheck('StemcraftPosition');
                 this.appendDummyInput().appendField('is solid');
@@ -1690,6 +1700,12 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     this.setInputsInline(true);
                     this.setTooltip('Looks in the closest horizontal direction. Use a negative number to go behind the player.');
                 });
+                make('safe-standing-spot',function() {
+                    this.appendValueInput('BASE').setCheck('StemcraftPosition').appendField('find a safe standing spot near');
+                    this.appendValueInput('RADIUS').setCheck('StemcraftNumber').appendField('within');
+                    this.appendDummyInput().appendField('blocks');
+                    this.setInputsInline(true); this.setOutput(true,'StemcraftPosition'); this.setStyle(styleName('positions'));
+                });
                 make('offset-position',function() {
                     this.appendValueInput('BASE').setCheck('StemcraftPosition').appendField('offset');
                     for (const axis of ['x','y','z'])
@@ -1818,7 +1834,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         toolBlock('random-text-from-list'));
                     if (extensionOnly) return {kind:'category',name:label,category:kind,colour:categoryColour(kind),contents};
                     if (kind === 'positions') contents.push(toolBlock('location-of'),toolBlock('coordinates'),...['x','y','z'].map(axis=>toolBlock('coordinate-'+axis)),
-                        toolBlock('offset-position',null,{X:numberShadow(0),Y:numberShadow(0),Z:numberShadow(0)}),toolBlock('in-front'),toolBlock('distance'));
+                        toolBlock('offset-position',null,{X:numberShadow(0),Y:numberShadow(0),Z:numberShadow(0)}),toolBlock('in-front'),toolBlock('distance'),toolBlock('safe-standing-spot',null,{RADIUS:numberShadow(2)}),toolBlock('can-player-stand'));
                     if (kind === 'math') contents.push(toolBlock('number',{NUMBER:4}),
                         ...mathOps.map(([op])=>toolBlock('arithmetic-'+op,null,{LEFT:numberShadow(4),RIGHT:numberShadow(2)})),
                         ...roundOps.map(([op])=>toolBlock('round-'+op,null,{NUMBER:numberShadow(3.6)})),
@@ -1998,6 +2014,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (value.kind==='block-position') return {type:name('location-of'),inputs:{OBJECT:{block:fromBlockAt(value.position)}}};
                 if (value.kind==='respawn-point') return {type:name('respawn-point')};
                 if (value.kind==='coordinates') return {type:name('coordinates'),fields:{X:value.x,Y:value.y,Z:value.z}};
+                if (value.kind==='safe-standing-spot') return {type:name('safe-standing-spot'),
+                    inputs:{BASE:{block:fromPosition(value.base)},RADIUS:fromNumber(value.radius)}};
                 if (value.kind==='offset') return {type:name('offset-position'),
                     inputs:{BASE:{block:fromPosition(value.base)},X:fromNumber(value.x),Y:fromNumber(value.y),Z:fromNumber(value.z)}};
                 if (['from','to','location'].includes(value.kind)) return {type:name(eventBlockId(value.kind))};
@@ -2143,7 +2161,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (expr?.op === 'has-item') return {type:name(expr.op),fields:{ITEM:expr.material},inputs:{PLAYER:fromPlayer(expr.player)}};
                 if (expr?.op === 'text-equals') return {type:name('compare-'+(expr.relation || 'eq')),
                     inputs:{LEFT:fromText(expr.left),RIGHT:fromText(expr.right)}};
-                if (['drop-location-clear','location-is-solid'].includes(expr?.op)) return {type:name(expr.op),inputs:{LOCATION:{block:fromPosition(expr.position)}}};
+                if (['drop-location-clear','location-is-solid','can-player-stand'].includes(expr?.op)) return {type:name(expr.op),inputs:{LOCATION:{block:fromPosition(expr.position)}}};
                 if (expr?.op === 'position-compare') return {type:name(equalityBlock(expr,
                     value=>value?.kind!=='location-variable' && !isProcedureValue(value))),
                     inputs:{LEFT:{block:fromPosition(expr.left)},RIGHT:{block:fromPosition(expr.right)}}};
@@ -2356,6 +2374,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (type==='respawn-point') return {kind:'respawn-point'};
                 if (type==='coordinates') return {kind:'coordinates',...coords()};
                 if (type==='in-front') return {kind:'in-front',player:toPlayer(linked(block,'PLAYER')),steps:Number(block.getFieldValue('STEPS'))};
+                if (type==='safe-standing-spot') return {kind:'safe-standing-spot',base:toPosition(linked(block,'BASE'),depth+1),
+                    radius:toNumber(linked(block,'RADIUS'))};
                 if (type==='offset-position') return {kind:'offset',base:toPosition(linked(block,'BASE'),depth+1),
                     x:toNumber(linked(block,'X')),y:toNumber(linked(block,'Y')),z:toNumber(linked(block,'Z'))};
                 if (type==='get-variable') return {kind:'location-variable',name:variableFrom(block)};
@@ -2565,7 +2585,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (op === 'and' || op === 'or') return {op,
                     left:toExpr(linked(block,'LEFT'),depth+1),right:toExpr(linked(block,'RIGHT'),depth+1)};
                 if (op === 'not') return {op,left:toExpr(linked(block,'LEFT'),depth+1)};
-                if (['drop-location-clear','location-is-solid'].includes(op)) return {op,position:toPosition(linked(block,'LOCATION'))};
+                if (['drop-location-clear','location-is-solid','can-player-stand'].includes(op)) return {op,position:toPosition(linked(block,'LOCATION'))};
                 if (op.startsWith('position-compare-')) return {op:'position-compare',relation:op.slice(17),
                     left:toPosition(linked(block,'LEFT')),right:toPosition(linked(block,'RIGHT'))};
                 if (op.startsWith('compare-')) {

@@ -6,6 +6,7 @@ import java.util.Map;
 public final class RuleExpressions {
     public static final String HAS_EFFECT = "has-effect";
     public static final String PLAYER_NAME = "player-name";
+    public static final String CAN_PLAYER_STAND = "can-player-stand";
     public static final String LOCATION_SOLID = "location-is-solid";
     private static final int MAX_DEPTH = 7;
     private RuleExpressions() { }
@@ -101,7 +102,7 @@ public final class RuleExpressions {
         if ("random-chance".equals(op)) return Map.of("op",op,"percent",numberOperand(expr.get("percent"),values,depth+1));
         if ("boolean".equals(op) && expr.get("value") instanceof Boolean literal) return Map.of("op",op,"value",literal);
         if ("not".equals(op)) return Map.of("op",op,"left",normalize(expr.get("left"),values,depth + 1));
-        if ("drop-location-clear".equals(op) || LOCATION_SOLID.equals(op)) return Map.of("op",op,"position",RulePositions.normalize(expr.get("position")));
+        if ("drop-location-clear".equals(op) || LOCATION_SOLID.equals(op) || CAN_PLAYER_STAND.equals(op)) return Map.of("op",op,"position",RulePositions.normalize(expr.get("position")));
         if ("position-compare".equals(op))
             return Map.of("op",op,"relation",equality(expr.get("relation")),
                 "left",RulePositions.normalize(expr.get("left")),"right",RulePositions.normalize(expr.get("right")));
@@ -600,6 +601,7 @@ public final class RuleExpressions {
             case RuleVariables.IS_UNSET -> "true".equals(objects.value(RuleVariables.IS_UNSET,String.valueOf(expr.get("name"))));
             case "variable-truth" -> "true".equals(objects.value("variable-boolean",String.valueOf(expr.get("name"))));
             case "not" -> !test((Map<?, ?>) expr.get("left"),comparison,numbers,objects,positions);
+            case CAN_PLAYER_STAND -> RulePositions.canPlayerStand(positions.apply((Map<?,?>)expr.get("position")));
             case LOCATION_SOLID -> objects.solidAt((Map<?,?>)expr.get("position"));
             case "drop-location-clear" -> RuleWorldActions.isClearForDrop(null,positions.apply((Map<?,?>)expr.get("position")));
             case "position-compare" -> {

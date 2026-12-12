@@ -20,6 +20,8 @@ public final class RulePositions {
 
     private RulePositions() { }
 
+    public static boolean canPlayerStand(Point point) { return RuleStandingSpots.canStand(point); }
+
     static String axis(Object raw) {
         String axis=String.valueOf(raw);
         if (!Set.of("x","y","z").contains(axis)) throw new IllegalArgumentException("Choose X, Y or Z.");
@@ -54,6 +56,8 @@ public final class RulePositions {
             case "location-variable" -> Map.of("kind",kind,"name",RuleVariables.name(pos.get("name")));
             case "coordinates" -> Map.of("kind",kind,"x",coord(pos.get("x"),30000000),
                 "y",coord(pos.get("y"),2048),"z",coord(pos.get("z"),30000000));
+            case RuleStandingSpots.KIND -> Map.of("kind",kind,"base",normalize(pos.get("base"),depth+1),
+                "radius", searchRadius(pos.get("radius")));
             case "offset" -> Map.of("kind",kind,"base",normalize(pos.get("base"),depth+1),
                 "x",offsetOperand(pos.get("x")),"y",offsetOperand(pos.get("y")),"z",offsetOperand(pos.get("z")));
             default -> throw new IllegalArgumentException("Choose a location.");
@@ -71,7 +75,7 @@ public final class RulePositions {
         String kind = String.valueOf(source.get("kind"));
         if ("block-position".equals(kind)) {
             requireItemSource((Map<?,?>)source.get("position"));
-        } else if ("offset".equals(kind)) {
+        } else if ("offset".equals(kind) || RuleStandingSpots.KIND.equals(kind)) {
             requireItemSource((Map<?,?>) source.get("base"));
         } else if ("location-of".equals(kind)
                 && !Set.of("owner","player","spawned-mob","entry-mob","block","tool").contains(source.get("object"))
@@ -94,6 +98,11 @@ public final class RulePositions {
         Point left = locations.apply((Map<?,?>)expr.get("left"));
         Point right = locations.apply((Map<?,?>)expr.get("right"));
         return left != null && right != null && left.samePosition(right) != "ne".equals(expr.get("relation"));
+    }
+
+    private static Object searchRadius(Object raw) {
+        checkOffsetDepth(raw,0);
+        return RuleStandingSpots.normalizeRadius(raw);
     }
 
     private static Object offsetOperand(Object raw) {
@@ -135,6 +144,10 @@ public final class RulePositions {
                 yield point == null ? null : new Point(Math.floor(point.x()),Math.floor(point.y()),Math.floor(point.z()),point.world());
             }
             case "in-front" -> inFront.apply((String)pos.get("player"),((Number)pos.get("steps")).intValue());
+            case RuleStandingSpots.KIND -> {
+                Point base = locate((Map<?,?>)pos.get("base"),source,inFront,numbers);
+                yield base == null ? null : RuleStandingSpots.find(base,numbers.applyAsDouble(pos.get("radius")));
+            }
             case "offset" -> {
                 Point base=locate((Map<?,?>)pos.get("base"),source,inFront,numbers);
                 if (base == null) yield null;

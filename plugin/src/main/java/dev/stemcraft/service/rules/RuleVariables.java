@@ -189,11 +189,11 @@ public final class RuleVariables {
                 yield Map.of("kind","text","value",text);
             }
             case "condition" -> {
-                if (!(input instanceof Map<?,?> condition) || !java.util.Set.of("random-chance","has-respawn-point","variable-truth",IS_UNSET,"boolean","is-player-online","is-player-crouching","number-compare","text-equals","position-compare",RuleExpressions.LOCATION_SOLID,RuleExpressions.HAS_EFFECT,
+                if (!(input instanceof Map<?,?> condition) || !java.util.Set.of("random-chance","has-respawn-point","variable-truth",IS_UNSET,"boolean","is-player-online","is-player-crouching","number-compare","text-equals","position-compare",RuleExpressions.LOCATION_SOLID,RuleExpressions.CAN_PLAYER_STAND,RuleExpressions.HAS_EFFECT,
                     RuleListValues.CONTAINS_TEXT,RuleListValues.ANY_IN,RuleListValues.ALL_IN).contains(String.valueOf(condition.get("op"))))
                     throw new IllegalArgumentException("Connect a supported item condition.");
                 String op = String.valueOf(condition.get("op"));
-                if (RuleExpressions.LOCATION_SOLID.equals(op)) yield Map.of("kind",kind,"value",
+                if (RuleExpressions.LOCATION_SOLID.equals(op) || RuleExpressions.CAN_PLAYER_STAND.equals(op)) yield Map.of("kind",kind,"value",
                     Map.of("op",op,"position",RulePositions.normalizeItemLocation(condition.get("position"))));
                 if ("position-compare".equals(op)) yield Map.of("kind",kind,"value",RulePositions.normalizeItemComparison(condition));
                 if ("text-equals".equals(op)) yield Map.of("kind",kind,"value",RuleExpressions.basicTextCompare(condition));
