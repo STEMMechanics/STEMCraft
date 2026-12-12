@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Optional editor-only stack positions and disconnected Blockly drafts. Never compile these as rules. */
+/** Optional editor-only stack positions, disconnected Blockly drafts and variable names. Never compile these as rules. */
 public final class ScriptWorkspaceLayout {
     public static final String KEY = "editor-layout";
     private static final int MAX_STACKS = 160;
@@ -22,7 +22,7 @@ public final class ScriptWorkspaceLayout {
     }
 
     public static Map<String,Object> normalize(Object raw) {
-        if (!(raw instanceof Map<?,?> layout) || !Set.of("stacks","drafts").containsAll(layout.keySet()))
+        if (!(raw instanceof Map<?,?> layout) || !Set.of("stacks","drafts","variables").containsAll(layout.keySet()))
             throw invalid();
         var result = new LinkedHashMap<String,Object>();
         if (layout.containsKey("stacks")) {
@@ -44,6 +44,15 @@ public final class ScriptWorkspaceLayout {
                 drafts.add(Map.of("x",pos.get("x"),"y",pos.get("y"),"block",block(draft.get("block"),0,budget)));
             }
             if (!drafts.isEmpty()) result.put("drafts", List.copyOf(drafts));
+        }
+        if (layout.containsKey("variables")) {
+            if (!(layout.get("variables") instanceof List<?> names) || names.size() > 320) throw invalid();
+            var variables = new java.util.TreeSet<String>();
+            for (var value : names) {
+                if (!(value instanceof String name) || !name.matches("[a-z][a-z0-9_-]{0,23}")) throw invalid();
+                variables.add(name);
+            }
+            if (!variables.isEmpty()) result.put("variables", List.copyOf(variables));
         }
         return result;
     }

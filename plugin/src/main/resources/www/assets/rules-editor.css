@@ -118,7 +118,8 @@
     fill:#252633;
 }
 .blockly-stem-controls { display:flex; align-items:center; gap:.4rem; }
-.blockly-stem-controls button { margin:0; }
+.blockly-stem-controls button { display:grid; place-items:center; width:36px; height:36px; min-height:36px; margin:0; padding:0; }
+.blockly-stem-controls button svg { width:18px; height:18px; }
 .blockly-stem-canvas { position:relative; min-width:0; }
 .blockly-stem-expanded .blockly-stem-canvas { flex:1 1 auto; min-height:0; }
 .blockly-stem-expanded .blockly-stem-mount { height:100%; }
@@ -194,3 +195,6 @@
     overflow:hidden;
     white-space:nowrap;
 }
+
+/* Keep the editor viewport still while a variable name is being edited. */
+html:has(.stem-variable-dialog[open]) { overflow: hidden; }

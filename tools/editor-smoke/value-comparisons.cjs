@@ -14,7 +14,7 @@ const path = require('node:path');
     const result=await page.evaluate(()=>{
       let sequence=0;
       const esc=value=>String(value).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
-      const editor=STEMCraftRulesEditor({esc,iconSvg:()=>'',updateMessage:()=>{},nextId:()=>++sequence});
+      const editor=STEMCraftRulesEditor({esc,iconSvg:icon=>'<svg data-icon="'+icon+'"></svg>' ,updateMessage:()=>{},nextId:()=>++sequence});
       const catalogue=[
         {id:'armour-worn',label:'wears this armour',category:'event',contexts:['ATTACHED_ROOT'],children:'WORN',
           'event-values':{player:'player'},'event-heading':['While','{player}','wears this armour'],fields:[]},
@@ -28,10 +28,13 @@ const path = require('node:path');
         {type:'set-variable','variable-name':'cloud_spot','variable-value':{kind:'position',value:{kind:'coordinates',x:0,y:63,z:0}}},
         {type:'if-expression',test:{op:'number-compare',relation:'eq',left:4,right:4},children:[{type:'say',message:'hello'}]}
       ]}]}];
-      document.querySelector('main').innerHTML=editor.render({attributes:{
+      window.openVariableFixture = (value,draft=null) => {
+        document.querySelector('main').innerHTML=editor.render({attributes:{
         '$root-type':'attached-events','$root-context':'ATTACHED_ROOT','$catalogue':JSON.stringify(catalogue)
-      }}, program,' name="rule"','');
-      editor.bind(document.querySelector('[data-rule-list]'));
+        }}, value,' name="rule"','');
+        editor.bind(document.querySelector('[data-rule-list]'),draft);
+      };
+      window.openVariableFixture(program);
       const w=Blockly.getMainWorkspace(), input=document.querySelector('[name=rule]');
       if (!w) throw new Error(document.querySelector('[data-rule-list]').innerText);
       const hat=w.getTopBlocks(false)[0], setter=hat.getInputTargetBlock('DO'), condition=setter.getNextBlock();
@@ -75,6 +78,55 @@ const path = require('node:path');
     assert.equal(result.textError,'');
     assert.deepEqual(result.textOp,{op:'text-equals',relation:'eq',left:'minecraft:air',right:'minecraft:air'});
     assert.match(result.mismatch,/Compare two numbers/);
+    const showVariables=()=>page.evaluate(()=>{
+      const toolbox=Blockly.getMainWorkspace().getToolbox();
+      toolbox.setSelectedItem(toolbox.getToolboxItems().find(category=>category.getName()==='Variables'));
+    });
+    const namesInDrawer=()=>page.evaluate(()=>Blockly.getMainWorkspace().getToolbox().getFlyout()
+      .getWorkspace().getAllBlocks(false).map(block=>block.getFieldValue('VARIABLE')).filter(Boolean));
+    const reopen=async useBrowserDraft=>{
+      await page.evaluate(useBrowserDraft=>{
+        const input=document.querySelector('[name=rule]');
+        const program=JSON.parse(input.value), draft=input.ruleDraftSnapshot();
+        // For browser draft recovery, the new variable was not saved on the server.
+        if (useBrowserDraft) delete program[0]['editor-layout'].variables;
+        Blockly.getMainWorkspace().dispose();
+        window.openVariableFixture(program,useBrowserDraft ? draft : null);
+      },useBrowserDraft);
+      await showVariables();
+    };
+    await reopen(false); // Clear the intentionally mismatched comparison.
+    const makeVariable=page.locator('.blocklyFlyoutButton').filter({hasText:'Make a variable'});
+    await makeVariable.click();
+    const dialog=page.getByRole('dialog',{name:'Make a variable'});
+    await dialog.getByRole('textbox',{name:'Variable name'}).fill('next-cloud');
+    await dialog.getByRole('button',{name:'Create variable'}).click();
+    await dialog.waitFor({state:'hidden'});
+    assert.ok((await namesInDrawer()).includes('next-cloud'));
+    await reopen(true);
+    assert.ok((await namesInDrawer()).includes('next-cloud'),'Browser draft names must populate the drawer');
+    await makeVariable.click();
+    await dialog.getByRole('textbox',{name:'Variable name'}).fill('next-cloud');
+    await dialog.getByRole('button',{name:'Create variable'}).click();
+    await dialog.getByRole('alert').filter({hasText:'already exists'}).waitFor();
+    await dialog.getByRole('button',{name:'Cancel'}).click();
+    await reopen(false);
+    assert.ok((await namesInDrawer()).includes('next-cloud'),'Saved unused variable must repopulate the drawer');
+    const toolboxSearch=page.locator('[data-rule-search] input');
+    await toolboxSearch.fill('next-cloud');
+    assert.deepEqual([...new Set(await namesInDrawer())],['next-cloud']);
+    for (const label of ['Undo','Add note','Fullscreen']) {
+      const button=page.getByRole('button',{name:label,exact:true});
+      assert.equal(await button.locator('svg').count(),1);
+      assert.equal(await button.textContent(),'');
+      assert.equal(await button.getAttribute('title'),label);
+    }
+    await page.getByRole('button',{name:'Fullscreen',exact:true}).click();
+    const exit=page.getByRole('button',{name:'Exit fullscreen'});
+    assert.equal(await exit.locator('svg').getAttribute('data-icon'),'shrink-corners');
+    assert.equal(await exit.getAttribute('aria-pressed'),'true');
+    await exit.click();
+    assert.equal(await page.getByRole('button',{name:'Fullscreen',exact:true}).getAttribute('aria-pressed'),'false');
     console.log('Variable Location socket is round; one equality block saves number or text comparisons.');
   } finally {await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

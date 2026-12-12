@@ -60,6 +60,27 @@ class ScriptWorkspaceLayoutTest {
     }
 
     @Test
+    void unusedVariableNamesRoundTripAsEditorMetadataOnly() {
+        var item = new LinkedHashMap<String,Object>();
+        var names = List.of("cloud-spot", "score", "cloud-spot");
+        var authored = List.of(Map.of("type","item-events","children",List.of(),
+            ScriptWorkspaceLayout.KEY,Map.of("variables",names)));
+        ItemUseScriptEditor.save(item,authored,"test");
+        assertFalse(item.containsKey("scriptblocks"));
+        var reopened = ItemUseScriptEditor.editor(null,null,"test",ScriptBlocks.UNAVAILABLE,
+            null,item.get(ItemUseScriptEditor.LAYOUT));
+        var layout = JsonParser.parseString(reopened.value()).getAsJsonArray().get(0).getAsJsonObject()
+            .getAsJsonObject(ScriptWorkspaceLayout.KEY);
+        assertEquals("[\"cloud-spot\",\"score\"]",layout.get("variables").toString());
+        assertThrows(IllegalArgumentException.class,
+            () -> ScriptWorkspaceLayout.normalize(Map.of("variables",List.of("bad name"))));
+        assertEquals("cloud-spot",RuleVariables.name("Cloud-Spot"));
+        var vars = new RuleVariables();
+        vars.set("cloud-spot",RuleVariables.number(4));
+        assertEquals(4,MobProgramVariables.decode(MobProgramVariables.encode(vars)).number("cloud-spot"));
+    }
+
+    @Test
     void rejectsInvalidCoordinatesAndUnrecognisedMetadataRatherThanRunningIt() {
         assertThrows(IllegalArgumentException.class,() -> ScriptWorkspaceLayout.normalize(
             Map.of("stacks",Map.of("event:1",Map.of("x",Double.NaN,"y",0)))));

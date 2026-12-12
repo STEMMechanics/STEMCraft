@@ -40,7 +40,7 @@ public final class MobProgramVariables {
             int count = 0;
             for (var entry : json.getAsJsonObject().entrySet()) {
                 if (++count > MAX_KEYS) break;
-                if (!entry.getKey().matches("[a-z][a-z0-9_]{0,23}") || !entry.getValue().isJsonPrimitive()) continue;
+                if (!entry.getKey().matches("[a-z][a-z0-9_-]{0,23}") || !entry.getValue().isJsonPrimitive()) continue;
                 var value = entry.getValue().getAsJsonPrimitive();
                 if (value.isBoolean()) state.set(entry.getKey(),RuleVariables.bool(value.getAsBoolean()));
                 else if (value.isNumber()) state.set(entry.getKey(),RuleVariables.number(value.getAsDouble()));

@@ -46,9 +46,9 @@ public final class RuleVariables {
     }
 
     public static String name(Object raw) {
-        if (raw instanceof String text && text.strip().matches("[a-zA-Z][a-zA-Z0-9_]{0,23}"))
+        if (raw instanceof String text && text.strip().matches("[a-zA-Z][a-zA-Z0-9_-]{0,23}"))
             return text.strip().toLowerCase(Locale.ROOT);
-        throw new IllegalArgumentException("Use a variable name like score or current_player (up to 24 letters, digits or underscores).");
+        throw new IllegalArgumentException("Start a variable name with a letter. Use up to 24 letters, numbers, dashes or underscores.");
     }
 
     public static Value number(double value) {

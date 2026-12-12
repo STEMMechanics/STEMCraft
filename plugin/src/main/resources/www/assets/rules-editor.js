@@ -70,6 +70,10 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
         fontStyle:{family:'Helvetica Neue, Arial, sans-serif',weight:'600',size:12}
     });
 
+    const toolbarButton = (action,label,icon,attributes='') =>
+        '<button type="button" class="button small icon-button" data-rule-'+action+
+        ' aria-label="'+label+'" title="'+label+'" '+attributes+'>'+iconSvg(icon)+'</button>';
+
     function render(field, value, common, disabled) {
         const program = Array.isArray(value) ? JSON.stringify(value) : value;
         const options = Object.fromEntries(['catalogue','tool-choices','block-choices','max-blocks','max-depth','root-type','root-context','root-default','reporters','instructions','item-use-editor','extension-only','workspace-context','workspace-notes','workspace-layout']
@@ -78,9 +82,9 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             esc(JSON.stringify(options)) + '"' + (disabled ? ' data-read-only' : '') + '>' +
             '<input type="hidden"' + common + ' value="' + esc(program || '[]') + '"' + disabled + '>' +
             '<section class="blockly-studio"><div class="blockly-stem-toolbar"><span class="blockly-stem-controls">' +
-            (disabled ? '' : '<button type="button" class="button small" data-rule-undo disabled>Undo</button>' +
-            (supportsNotes(options) ? '<button type="button" class="button small" data-rule-add-note>Add note</button>' : '')) +
-            '<button type="button" class="button small" data-rule-expand aria-pressed="false">Fullscreen</button></span></div>' +
+            (disabled ? '' : toolbarButton('undo','Undo','undo','disabled') +
+            (supportsNotes(options) ? toolbarButton('add-note','Add note','add-note') : '')) +
+            toolbarButton('expand','Fullscreen','expand-corners','aria-pressed="false"')+'</span></div>' +
             '<div class="blockly-stem-canvas"><div class="blockly-stem-mount" aria-label="Rules workspace"></div>' +
             (disabled ? '' : '<div class="stem-palette-search" data-rule-search hidden><input type="search" ' +
                 'placeholder="Search blocks" aria-label="Search blocks" autocomplete="off" spellcheck="false">' +
@@ -193,6 +197,9 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     title.getPosition().y * palette.scale - palette.getMetricsManager().getScrollMetrics().top - 8));
                 this.syncSearch?.(true);
             }
+            searchKey(type,variable) {
+                return type + (variable ? ':'+variable : '');
+            }
             showCategories() {
                 const flyout = this.getFlyout();
                 flyout.show(this.getToolboxItems().flatMap(category => [
@@ -202,7 +209,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 this.searching = false;
                 this.searchLabels = new Map(flyout.getContents().map(item => item.getElement())
                     .filter(element => typeof element.type === 'string')
-                    .map(block => [block.type,searchText(block.toString(240) + ' ' + (block.getTooltip?.() || ''))]));
+                    .map(block => [this.searchKey(block.type,block.getFieldValue('VARIABLE')),searchText(block.toString(240) + ' ' + (block.getTooltip?.() || ''))]));
                 if (this.searchStatus) this.searchStatus.textContent = '';
             }
             searchBlocks(value) {
@@ -216,7 +223,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 const results = this.getToolboxItems().flatMap(category => category.getContents()
                     .filter(block => {
                         if (block.kind !== 'block') return false;
-                        const text = searchText(category.getName()) + ' ' + (this.searchLabels.get(block.type) || '');
+                        const text = searchText(category.getName()) + ' ' + (this.searchLabels.get(this.searchKey(block.type,block.fields?.VARIABLE)) || '');
                         return terms.every(term => text.includes(term));
                     }));
                 flyout.show(results.length ? results :
@@ -259,11 +266,17 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             status.classList.add('is-error');
             return message;
         };
+        const setFullscreenButton = expanded => {
+            const label = expanded ? 'Exit fullscreen' : 'Fullscreen';
+            expand.setAttribute('aria-pressed',String(expanded));
+            expand.setAttribute('aria-label',label);
+            expand.title = label;
+            expand.innerHTML = iconSvg(expanded ? 'shrink-corners' : 'expand-corners');
+        };
         const closeFull = () => {
             studio.classList.remove('blockly-stem-expanded');
             document.body.classList.remove('blockly-stem-full-page');
-            expand.setAttribute('aria-pressed','false');
-            expand.textContent = 'Fullscreen';
+            setFullscreenButton(false);
             if (workspace) B.svgResize(workspace);
         };
         if (!B?.inject) {
@@ -357,18 +370,20 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             const hat = spec => spec.contexts.includes(rootContext);
             const registered = specs.filter(spec => spec.id !== rootType);
 
+            const recovering = !readOnly && Array.isArray(localDraft?.blocks) && localDraft.blocks.length <= 320;
             const variablesEnabled = byId.has('set-variable');
+            const validVariable = value => typeof value === 'string' && /^[a-z][a-z0-9_-]{0,23}$/.test(value);
             const variableNames = new Set();
             const variableName = raw => {
                 const value = String(raw ?? '').trim().toLowerCase();
-                if (!/^[a-z][a-z0-9_]{0,23}$/.test(value)) throw new Error(
-                    'Use a variable name like score or current_player (up to 24 letters, digits or underscores).');
+                if (!validVariable(value)) throw new Error(
+                    'Start with a letter. Use up to 24 letters, numbers, dashes or underscores.');
                 return value;
             };
             const loadNames = value => {
                 if (Array.isArray(value)) { value.forEach(loadNames); return; }
                 if (!value || typeof value !== 'object') return;
-                const variableKinds = ['variable','variable-type','variable-truth'];
+                const variableKinds = ['variable','variable-type','variable-truth','location-variable'];
                 const found = value.type === 'set-variable' ? value['variable-name']
                     : ['give-player-items','exchange-player-items','take-open-container-items'].includes(value.type) ? value.result
                     : variableKinds.includes(value.kind) || value.reporter === 'variable' || value.op === 'variable-truth' ? value.name
@@ -376,20 +391,28 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (typeof found === 'string') variableNames.add(variableName(found));
                 Object.values(value).forEach(loadNames);
             };
-            if (variablesEnabled) loadNames(saved);
+            if (variablesEnabled) {
+                if (recovering && Array.isArray(localDraft.variables)) {
+                    localDraft.variables.filter(validVariable).forEach(id=>variableNames.add(id));
+                } else {
+                    loadNames(saved);
+                    const declared = lifetime['editor-layout']?.variables;
+                    if (Array.isArray(declared)) declared.filter(validVariable).forEach(id=>variableNames.add(id));
+                }
+            }
             const sortedVariables = () => [...variableNames].sort();
             const variableField = () => {
                 const selector = new B.FieldDropdown(() => variableNames.size
                     ? sortedVariables().map(value => [value,value]) : [['make a variable first','']]);
                 const validate = selector.doClassValidation_?.bind(selector);
                 if (validate) selector.doClassValidation_ = value => {
-                    if (typeof value === 'string' && /^[a-z][a-z0-9_]{0,23}$/.test(value)) variableNames.add(value);
+                    if (validVariable(value)) variableNames.add(value);
                     selector.getOptions(false);
                     return validate(value);
                 };
                 const load = selector.loadState?.bind(selector);
                 if (load) selector.loadState = value => {
-                    if (typeof value === 'string' && /^[a-z][a-z0-9_]{0,23}$/.test(value)) variableNames.add(value);
+                    if (validVariable(value)) variableNames.add(value);
                     load(value);
                 };
                 return selector;
@@ -398,10 +421,10 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             const variableConnection = (id,value) => ({block:{type:name(id),fields:{VARIABLE:value}}});
             const variableReferences = (workspace,value) => workspace.getAllBlocks(false)
                 .filter(block => block.getField('VARIABLE') && block.getFieldValue('VARIABLE') === value);
-            const refreshVariablePalette = () => {
+            const refreshVariablePalette = (select=true) => {
                 const toolbox = workspace.getToolbox();
                 const category = toolbox?.getToolboxItems().find(item => item.getName() === 'Variables');
-                if (category) toolbox.refreshCategoryContents(category,variablePalette());
+                if (category) toolbox.refreshCategoryContents(category,variablePalette(),select);
             };
             const variableAction = callback => {
                 try { callback(); }
@@ -413,17 +436,66 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 try { callback(); }
                 finally { B.Events.setGroup(previousGroup); }
             };
-            const renameVariable = previous => {
-                const supplied = window.prompt('Rename ' + previous + ' to:',previous);
-                if (supplied === null) return;
-                const next = variableName(supplied);
-                if (next === previous) return;
-                if (variableNames.has(next)) throw new Error('That variable already exists.');
-                const references = variableReferences(workspace,previous);
-                variableNames.add(next);
-                groupVariableChange(() => references.forEach(block => block.setFieldValue(next,'VARIABLE')));
-                variableNames.delete(previous);
-                refreshVariablePalette();
+            const variableDialog = previous => {
+                if (root.querySelector('.stem-variable-dialog')) return;
+                const dialog = document.createElement('dialog');
+                dialog.className = 'editor-dialog stem-variable-dialog';
+                dialog.setAttribute('aria-labelledby',prefix+'variable-title');
+                dialog.innerHTML = `<div class="stem-procedure-dialog-body">
+                    <header class="dialog-head"><h2 id="${prefix}variable-title">${previous ? 'Rename variable' : 'Make a variable'}</h2></header>
+                    <label class="stem-procedure-name">Variable name
+                        <input type="text" maxlength="24" autocomplete="off" autocapitalize="none" spellcheck="false"
+                            placeholder="cloud-spot" aria-describedby="${prefix}variable-hint ${prefix}variable-error">
+                    </label>
+                    <small id="${prefix}variable-hint">Start with a letter. Dashes and underscores are fine.</small>
+                    <p id="${prefix}variable-error" class="stem-procedure-error" role="alert" hidden></p>
+                    <div class="dialog-actions">
+                        <button type="button" data-cancel>Cancel</button>
+                        <button type="button" class="primary" data-accept>${previous ? 'Rename' : 'Create variable'}</button>
+                    </div>
+                </div>`;
+                const field = dialog.querySelector('input');
+                const error = dialog.querySelector('[role=alert]');
+                field.value = previous || '';
+                const accept = () => {
+                    try {
+                        const next = variableName(field.value);
+                        if (next === previous) { dialog.close(); return; }
+                        if (variableNames.has(next)) throw new Error('That variable already exists.');
+                        if (!previous && variableNames.size >= 320) throw new Error('Create at most 320 variables.');
+                        const references = variableReferences(workspace,previous || '');
+                        variableNames.add(next);
+                        groupVariableChange(() => references.forEach(block => block.setFieldValue(next,'VARIABLE')));
+                        if (previous) variableNames.delete(previous);
+                        dialog.close();
+                        variableMetadataChanged();
+                    } catch (problem) {
+                        error.textContent = problem.message;
+                        error.hidden = false;
+                        field.setAttribute('aria-invalid','true');
+                        field.focus();
+                    }
+                };
+                field.addEventListener('input', () => {
+                    error.hidden = true;
+                    field.removeAttribute('aria-invalid');
+                });
+                field.addEventListener('keydown', event => {
+                    if (event.key !== 'Enter' || event.isComposing) return;
+                    event.preventDefault();
+                    accept();
+                });
+                dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
+                dialog.querySelector('[data-accept]').onclick = accept;
+                const previousFocus = document.activeElement;
+                dialog.addEventListener('close', () => {
+                    dialog.remove();
+                    if (previousFocus?.isConnected) previousFocus.focus({preventScroll:true});
+                },{once:true});
+                root.append(dialog);
+                dialog.showModal();
+                field.focus();
+                field.select();
             };
             const deleteVariable = value => {
                 if (!window.confirm('Delete ' + value + ' and all blocks that use it?')) return;
@@ -432,14 +504,19 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     references.forEach(block => { if (block.workspace) block.dispose(!block.outputConnection); });
                 });
                 variableNames.delete(value);
+                variableMetadataChanged();
+            };
+            const variableMetadataChanged = () => {
                 refreshVariablePalette();
+                sync();
+                input.dispatchEvent(new Event('stemcraft:script-edit',{bubbles:true}));
             };
             const addVariableMenu = block => {
                 block.customContextMenu = options => {
                     const value = block.getFieldValue('VARIABLE');
                     if (readOnly || !variableNames.has(value)) return;
                     options.push(
-                        {text:'Rename ' + value + '…',enabled:true,callback:() => variableAction(() => renameVariable(value))},
+                        {text:'Rename ' + value + '…',enabled:true,callback:() => variableDialog(value)},
                         {text:'Delete ' + value + '…',enabled:true,callback:() => variableAction(() => deleteVariable(value))}
                     );
                 };
@@ -769,16 +846,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     };
                 });
             }
-            const registerVariableButton = () => workspace.registerButtonCallback('stem-variable-make', () => variableAction(() => {
-                const supplied = window.prompt('New variable name');
-                if (supplied === null) return;
-                const value = variableName(supplied);
-                if (variableNames.has(value)) throw new Error('That variable already exists.');
-                variableNames.add(value);
-                variableReferences(workspace,'').forEach(block => block.setFieldValue(value,'VARIABLE'));
-                refreshVariablePalette();
-            }));
-
+            const registerVariableButton = () =>
+                workspace.registerButtonCallback('stem-variable-make', () => variableDialog(null));
 
             const chipOrder = ['player','npc','mob','target','location','spawned-mob','block','tool','items','blocks','from','to','damage','applied-damage','damager','cause','reply'];
             const isSpawn = id => id === 'spawn-mob' || id === 'spawn-custom-mob';
@@ -2582,7 +2651,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                             stacks['procedure:'+block.stemProcedure] = coordinates(block);
                         const drafts = [...draftTops.map(block => ({...coordinates(block),
                             block:draftState(B.serialization.blocks.save(block,{addCoordinates:false,saveIds:false}))})),...unavailableDrafts];
-                        const layout = {...(Object.keys(stacks).length ? {stacks} : {}),...(drafts.length ? {drafts} : {})};
+                        const layout = {...(Object.keys(stacks).length ? {stacks} : {}),...(drafts.length ? {drafts} : {}),
+                            ...(variablesEnabled && variableNames.size ? {variables:sortedVariables()} : {})};
                         if (Object.keys(layout).length) savedRoot['editor-layout'] = layout;
                         else delete savedRoot['editor-layout'];
                     }
@@ -2646,10 +2716,6 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 variables:[...variableNames],
                 viewport:{scale:workspace.scale,x:workspace.scrollX,y:workspace.scrollY}
             });
-            const recovering = !readOnly && Array.isArray(localDraft?.blocks) && localDraft.blocks.length <= 320;
-            if (recovering && Array.isArray(localDraft.variables)) for (const id of localDraft.variables) {
-                if (typeof id === 'string' && /^[a-z][a-z0-9_]{0,23}$/.test(id)) variableNames.add(id);
-            }
             let y = 30;
             const savedLayout = layoutEnabled ? lifetime['editor-layout'] : null;
             const positions = savedLayout?.stacks || {};
@@ -2688,6 +2754,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 }
                 if (notesEnabled) for (const note of (recovering ? localDraft.notes : lifetime.notes) || [])
                     B.serialization.workspaceComments.append(readOnly ? {...note,movable:false,editable:false,deletable:false} : note,workspace);
+                if (variablesEnabled && !readOnly) refreshVariablePalette(false);
                 if (proceduresEnabled && !readOnly) refreshProcedures();
                 workspace.clearUndo();
             } finally {
@@ -2728,8 +2795,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (studio.classList.contains('blockly-stem-expanded')) { closeFull(); return; }
                 studio.classList.add('blockly-stem-expanded');
                 document.body.classList.add('blockly-stem-full-page');
-                expand.setAttribute('aria-pressed','true');
-                expand.textContent = 'Exit fullscreen';
+                setFullscreenButton(true);
                 B.svgResize(workspace);
             };
             studio.addEventListener('keydown',event => {
