@@ -36,7 +36,7 @@ class WorkshopWorldActionsTest {
             "x",Map.of("reporter","variable","name","dx"),"y",4,
             "z",Map.of("reporter","random-integer","left",-4,"right",4));
         var guard = Map.of("type","if-expression","test",Map.of("op","drop-location-clear","position",offset),
-            "children",List.of(Map.of("type","drop-item-at","material","cookie","amount",1,"position",offset)));
+            "children",List.of(Map.of("type","drop-item-at","material","stemcraft:apple_pie","amount",1,"position",offset)));
         var root = List.of(Map.of("type","item-events","children",List.of(Map.of("type","item-use","children",List.of(guard)))));
         var compiled = ItemUseScriptEditor.toNative(root);
         var visual = ItemUseScriptEditor.editor(compiled,null);
