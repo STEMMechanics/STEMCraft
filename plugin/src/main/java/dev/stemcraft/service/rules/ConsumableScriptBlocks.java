@@ -43,7 +43,7 @@ final class ConsumableScriptBlocks {
             List.of(num("seconds", "seconds", 1, 60, 30))),
         new Block("when-started", "when you consume this item", "event", Set.of(Context.ACTIVE), Context.TIMER, List.of()),
         new Block("when-ended", "when this script ends", "event", Set.of(Context.ACTIVE), Context.TIMER, List.of()),
-        new Block("while-active", "every", "event", Set.of(Context.ACTIVE), Context.TIMER,
+        new Block("while-active", "While this item is active for", "event", Set.of(Context.ACTIVE), Context.TIMER,
             List.of(num("every", "Every (seconds)", 1, 60, 1))),
         new Block("when-block-break", "when you break a block", "event", Set.of(Context.ACTIVE), Context.MINING,
             List.of()),
@@ -117,7 +117,7 @@ final class ConsumableScriptBlocks {
         if (!Set.of("when-started","when-ended","while-active","when-block-break","on-walk","on-damage",
             "on-explosion","on-item-drops").contains(block)) return Map.of();
         var fields = new LinkedHashMap<>(EVENT_VALUES.getOrDefault(block,Map.of()));
-        fields.put("player","Player who used the item");
+        fields.put("player","player");
         return Map.copyOf(fields);
     }
 
@@ -165,7 +165,28 @@ final class ConsumableScriptBlocks {
                 "min", f.min(), "max", f.max(), "kind", switch (f.id()) { case "mode" -> "logic"; case "matches" -> "matches";
                     case "position" -> "position"; case "flower" -> "flower"; case "entity" -> "entity"; case "stack" -> "mutable-stack"; case "amount" -> "number-value";
                     case "mob","effect" -> "choice"; case "who" -> "heal-target"; case "hearts" -> "number-value"; case "message" -> "say-value";
-                    case "variable-name" -> "variable-name"; case "variable-value" -> "variable-value"; case "name" -> "list-name"; case "list" -> "player-list"; case "recipients" -> "recipients"; case "tool" -> "tool"; case "block" -> "block"; case "test" -> "expression"; default -> f.isNumber() ? "number" : "text"; }, "initial", f.initial(), "choices", switch(f.id()) { case "mob" -> RuleMobSpawns.TYPES; case "effect" -> PLAYER_EFFECTS; default -> List.of(); })).toList()))).toList();
+                    case "variable-name" -> "variable-name"; case "variable-value" -> "variable-value"; case "name" -> "list-name"; case "list" -> "player-list"; case "recipients" -> "recipients"; case "tool" -> "tool"; case "block" -> "block"; case "test" -> "expression"; default -> f.isNumber() ? "number" : "text"; }, "initial", f.initial(), "choices", switch(f.id()) { case "mob" -> RuleMobSpawns.TYPES; case "effect" -> PLAYER_EFFECTS; default -> List.of(); })).toList()))
+            .map(ConsumableScriptBlocks::withEventHeading)).toList();
+    }
+
+    // Blockly puts draggable event values between the label and event suffix.
+    private static Map<String, Object> withEventHeading(Map<String, Object> block) {
+        String suffix = switch ((String) block.get("id")) {
+            case "when-started" -> switch ((String) block.get("label")) {
+                case "when you eat this item" -> "eats this item";
+                case "when you drink this item" -> "drinks this item";
+                case "when you consume this item" -> "consumes this item";
+                default -> "";
+            };
+            case "while-active" -> ", every";
+            default -> "";
+        };
+        if (suffix.isEmpty()) return block;
+
+        var heading = new LinkedHashMap<>(block);
+        if ("when-started".equals(block.get("id"))) heading.put("label", "When");
+        heading.put("event-suffix", suffix);
+        return Map.copyOf(heading);
     }
 
     static List<Map<String,Object>> reporters() {
