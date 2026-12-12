@@ -31,7 +31,7 @@ public final class AttachedScripts {
     public static final String ACTION = "rule-attachment";
     private static final String ROOT = "attached-events";
     private static final String ATTACH = "ATTACH";
-    private static final Set<String> BODY = Set.of(RuleVariables.SET, "if-expression", "heal", "say", "deal-damage", "cancel-hit",
+    private static final Set<String> BODY = Set.of(RuleVariables.SET, RuleVariables.UNSET, "if-expression", "heal", "say", "deal-damage", "cancel-hit",
         "set-player-list", "for-each-player", "add-player-to-list", "remove-player-from-list",
         "tell", "repeat-times", "give-effect", "set-stack-amount", "clear-list", "plant-flower", "set-player-air", "set-player-food");
     private static final ThreadLocal<Boolean> RUNNING = ThreadLocal.withInitial(() -> false);

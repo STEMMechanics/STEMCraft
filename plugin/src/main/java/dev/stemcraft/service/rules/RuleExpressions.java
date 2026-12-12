@@ -36,8 +36,10 @@ public final class RuleExpressions {
         Object property = query.get("property");
         if (!java.util.Set.of("material-of","name","type","block-value").contains(String.valueOf(property)))
             throw new IllegalArgumentException("Choose the material, name or type of the block.");
-        return Map.of("property",property,"kind","block-at",
-            "position",numericPosition(query.get("position"),basic));
+        var position = numericPosition(query.get("position"),basic);
+        if ("material-of".equals(property) && Boolean.TRUE.equals(query.get("direct-location")))
+            return Map.of("property",property,"kind","block-at","position",position,"direct-location",true);
+        return Map.of("property",property,"kind","block-at","position",position);
     }
 
     private static String blockTextValue(Map<?,?> query,ObjectTextLookup objects) {
@@ -58,7 +60,7 @@ public final class RuleExpressions {
             return Map.of("op", op, "left", normalize(expr.get("left"), values, depth + 1),
                 "right", normalize(expr.get("right"), values, depth + 1));
         }
-        if ("variable-truth".equals(op)) return Map.of("op",op,"name",RuleVariables.name(expr.get("name")));
+        if ("variable-truth".equals(op) || RuleVariables.IS_UNSET.equals(op)) return Map.of("op",op,"name",RuleVariables.name(expr.get("name")));
         if ("random-chance".equals(op)) return Map.of("op",op,"percent",numberOperand(expr.get("percent"),values,depth+1));
         if ("boolean".equals(op) && expr.get("value") instanceof Boolean literal) return Map.of("op",op,"value",literal);
         if ("not".equals(op)) return Map.of("op",op,"left",normalize(expr.get("left"),values,depth + 1));
@@ -530,6 +532,7 @@ public final class RuleExpressions {
             case "or" -> test((Map<?, ?>) expr.get("left"), comparison, numbers, objects,positions) || test((Map<?, ?>) expr.get("right"), comparison, numbers, objects,positions);
             case "boolean" -> Boolean.TRUE.equals(expr.get("value"));
             case "mob-exists" -> "true".equals(objects.value("mob-exists",(String)expr.get("subject")));
+            case RuleVariables.IS_UNSET -> "true".equals(objects.value(RuleVariables.IS_UNSET,String.valueOf(expr.get("name"))));
             case "variable-truth" -> "true".equals(objects.value("variable-boolean",String.valueOf(expr.get("name"))));
             case "not" -> !test((Map<?, ?>) expr.get("left"),comparison,numbers,objects,positions);
             case "drop-location-clear" -> RuleWorldActions.isClearForDrop(null,positions.apply((Map<?,?>)expr.get("position")));

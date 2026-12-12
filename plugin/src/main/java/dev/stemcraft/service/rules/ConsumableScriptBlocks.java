@@ -62,6 +62,8 @@ final class ConsumableScriptBlocks {
             List.of(num("radius", "Within (blocks)", 1, 12, 5))),
         new Block(RuleVariables.SET, "set variable", "variable", PEOPLE, null,
             List.of(new Field("variable-name","",0,24,"score"), new Field("variable-value","to",0,0,""))),
+        new Block(RuleVariables.UNSET, "unset", "variable", PEOPLE, null,
+            List.of(new Field("variable-name","",0,24,"score"))),
         // Keep the original saved IDs so existing scripts work without an on-disk rewrite.
         new Block("set-player-list", "set list", "list", PEOPLE, null,
             List.of(new Field("name","List",0,24,"nearby"), new Field("list","Player list",0,0,Map.of()))),
@@ -216,7 +218,7 @@ final class ConsumableScriptBlocks {
                     Map.of("id",RuleExpressions.STOPWATCH_SECONDS,"label","stopwatch seconds","kind","number","category","math",
                         "tooltip","Save this value at the start, then subtract it from a new reading to measure elapsed seconds."),
                     Map.of("id","entry-material","label","material of","kind","text","category","list",
-                        "tooltip","Connect a block or item stack to read its Minecraft material ID."),
+                        "tooltip","Connect a location, block or item stack to read its Minecraft material ID."),
                     Map.of("id","entry-count","label","amount of","kind","number","category","list",
                         "tooltip","Connect an item stack to count the items in that stack."),
                     Map.of("id","entry-block","label","current block","kind","block-object","category","list","entry-types",List.of("block"),

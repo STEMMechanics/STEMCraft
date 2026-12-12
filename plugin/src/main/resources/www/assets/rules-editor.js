@@ -109,6 +109,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
         'if-expression':'Runs the first stack when the check is true. The else stack runs when it is false.',
         'for-each-world':'Runs the blocks inside once for each entry in the list. An empty list does nothing.',
         'get-variable':'Reads the value last saved in this variable. Set it before using it.',
+        'variable-is-unset':'Checks if this variable has no value. Empty text, zero and false are still values.',
+        'unset-variable':'Removes the value from this variable. You can still set it again.',
         'type-of-variable':'Reports what kind of value the variable holds, such as a number, location or mob.',
         'has-item':'Checks whether the player has this item in their inventory.',
         'item-count':'Counts how many of this item the player has in their inventory.',
@@ -384,9 +386,9 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (Array.isArray(value)) { value.forEach(loadNames); return; }
                 if (!value || typeof value !== 'object') return;
                 const variableKinds = ['variable','variable-type','variable-truth','location-variable'];
-                const found = value.type === 'set-variable' ? value['variable-name']
+                const found = ['set-variable','unset-variable'].includes(value.type) ? value['variable-name']
                     : ['give-player-items','exchange-player-items','take-open-container-items'].includes(value.type) ? value.result
-                    : variableKinds.includes(value.kind) || value.reporter === 'variable' || value.op === 'variable-truth' ? value.name
+                    : variableKinds.includes(value.kind) || value.reporter === 'variable' || ['variable-truth','variable-is-unset'].includes(value.op) ? value.name
                     : ['variable','variable-type'].includes(value.property) ? value.kind : null;
                 if (typeof found === 'string') variableNames.add(variableName(found));
                 Object.values(value).forEach(loadNames);
@@ -1204,7 +1206,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         .appendField(source==='player-health' ? 'health of' : source==='player-max-health' ? 'maximum health of' : reporter.label);
                 else if (source === 'entry-material' || source === 'entry-count')
                     this.appendValueInput('OBJECT').setCheck(source === 'entry-count' ? ['StemcraftItem'] :
-                        ['StemcraftBlock','StemcraftItem']).appendField(reporter.label);
+                        ['StemcraftBlock','StemcraftItem','StemcraftPosition']).appendField(reporter.label);
                 else this.appendDummyInput().appendField(reporter.label);
                 this.setOutput(true, ({
                     'number':'StemcraftNumber','block-object':'StemcraftBlock','item-object':['StemcraftItem','StemcraftMutableStack']
@@ -1602,6 +1604,12 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     if (rootType === 'active-for') this.setTooltip('This variable is shared by this item’s hats for one use. Each use starts fresh.');
                     this.setStyle(styleName('variable'));
                 });
+                if (byId.has('unset-variable')) make('variable-is-unset',function() {
+                    this.appendDummyInput().appendField(variableField(),'VARIABLE').appendField('is unset');
+                    addVariableMenu(this);
+                    this.setOutput(true,'Boolean');
+                    this.setStyle(styleName('variable'));
+                });
                 make('type-of-variable',function() {
                     this.appendDummyInput().appendField('type of').appendField(variableField(),'VARIABLE');
                     addVariableMenu(this);
@@ -1631,7 +1639,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             };
             const variablePalette = () => [
                 {kind:'button',text:'Make a variable',callbackkey:'stem-variable-make'},
-                ...sortedVariables().flatMap(VARIABLE => ['get-variable','set-variable','type-of-variable']
+                ...sortedVariables().flatMap(VARIABLE => ['get-variable','set-variable','type-of-variable',
+                    ...(byId.has('unset-variable') ? ['variable-is-unset','unset-variable'] : [])]
                     .map(id => toolBlock(id,{VARIABLE})))
             ];
             const shadowLiteral = (text,kind='literal') => ({shadow:{type:name(kind),fields:{TEXT:text}}});
@@ -1933,6 +1942,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (value.kind==='block-at') {
                     const block = fromBlockAt(value.position);
                     if (value.property==='block-value') return {block};
+                    if (value.property==='material-of' && value['direct-location'])
+                        return {block:{type:name('reporter-entry-material'),inputs:{OBJECT:{block:fromPosition(value.position)}}}};
                     return {block:{type:name(value.property==='material-of' ? 'reporter-entry-material' : 'object-'+value.property),
                         inputs:{OBJECT:{block}}}};
                 }
@@ -1977,6 +1988,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     ? 'compare-'+expr.relation : expr.op+'-'+expr.relation;
             const fromExpr = expr => {
                 if (isProcedureValue(expr)) return fromProcedureValue(expr).block;
+                if (expr?.op === 'variable-is-unset') return variableConnection('variable-is-unset',expr.name).block;
                 if (expr?.op === 'variable-truth') return variableConnection('get-variable',expr.name).block;
                 if (expr?.op === 'boolean') return {type:name('boolean-value'),fields:{FLAG:String(expr.value)}};
                 if (expr?.op === 'mob-exists') return {type:name('mob-exists'),inputs:{MOB_subject:fromMob(expr.subject)}};
@@ -2328,8 +2340,10 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (id==='npc-name') return {property:'name',kind:toNpc(linked(block,'NPC'))};
                 if (id==='reporter-entry-material') {
                     const object = linked(block,'OBJECT');
-                    return idOf(object?.type || '') === 'block-at-location'
-                        ? blockAtText(object,'material-of') : {property:'material-of',kind:toItemObject(object)};
+                    if (idOf(object?.type || '') === 'block-at-location') return blockAtText(object,'material-of');
+                    if (object?.outputConnection?.getCheck()?.includes('StemcraftPosition'))
+                        return {property:'material-of',kind:'block-at',position:toPosition(object),'direct-location':true};
+                    return {property:'material-of',kind:toItemObject(object)};
                 }
                 if (['event-value-cause','event-value-reply'].includes(id)) return {property:'event',kind:id.slice(12)};
                 if (['held-item-main','held-item-off'].includes(id)) {
@@ -2369,6 +2383,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (depth > 7) throw new Error('There are too many nested logic blocks.');
                 const op = idOf(block.type);
                 if (op === 'get-variable') return {op:'variable-truth',name:variableFrom(block)};
+                if (op === 'variable-is-unset') return {op,name:variableFrom(block)};
                 if (op === 'boolean-value') return {op:'boolean',value:block.getFieldValue('FLAG')==='true'};
                 if (op === 'mob-exists') return {op,subject:toMob(linked(block,'MOB_subject'))};
                 if (op === 'random-chance') return {op,percent:toNumber(linked(block,'PERCENT'))};

@@ -20,6 +20,8 @@ const path = require('node:path');
           'event-values':{player:'player'},'event-heading':['While','{player}','wears this armour'],fields:[]},
         {id:'set-variable',label:'set variable',category:'variable',contexts:['WORN'],children:'',
           fields:[{id:'variable-name',kind:'variable-name'},{id:'variable-value',kind:'variable-value'}]},
+        {id:'unset-variable',label:'unset',category:'variable',contexts:['WORN'],children:'',
+          fields:[{id:'variable-name',kind:'variable-name'}]},
         {id:'if-expression',label:'if',category:'control',contexts:['WORN'],children:'WORN',
           fields:[{id:'test',kind:'expression'}]},
         {id:'say',label:'say',category:'action',contexts:['WORN'],children:'',fields:[{id:'message',kind:'say-value'}]}
@@ -30,7 +32,8 @@ const path = require('node:path');
       ]}]}];
       window.openVariableFixture = (value,draft=null) => {
         document.querySelector('main').innerHTML=editor.render({attributes:{
-        '$root-type':'attached-events','$root-context':'ATTACHED_ROOT','$catalogue':JSON.stringify(catalogue)
+        '$root-type':'attached-events','$root-context':'ATTACHED_ROOT','$catalogue':JSON.stringify(catalogue),
+        '$reporters':JSON.stringify([{id:'entry-material',label:'material of',kind:'text',category:'items'}])
         }}, value,' name="rule"','');
         editor.bind(document.querySelector('[data-rule-list]'),draft);
       };
@@ -112,6 +115,34 @@ const path = require('node:path');
     await dialog.getByRole('button',{name:'Cancel'}).click();
     await reopen(false);
     assert.ok((await namesInDrawer()).includes('next-cloud'),'Saved unused variable must repopulate the drawer');
+    const newBlockRoundTrip = await page.evaluate(() => {
+      const input=document.querySelector('[name=rule]');
+      const program=JSON.parse(input.value);
+      const location={kind:'coordinates',x:12,y:64,z:-8};
+      const script=program[0].children[0];
+      script.children=[
+        {type:'unset-variable','variable-name':'next-cloud'},
+        {type:'if-expression',test:{op:'variable-is-unset',name:'next-cloud'},children:[
+          {type:'say',message:{kind:'text',value:{property:'material-of',kind:'block-at',position:location,'direct-location':true}}}
+        ]}
+      ];
+      Blockly.getMainWorkspace().dispose();
+      window.openVariableFixture(program);
+      const workspace=Blockly.getMainWorkspace();
+      const material=workspace.getAllBlocks(false).find(block=>/reporter[-_]entry[-_]material$/.test(block.type));
+      if (!material) throw new Error(JSON.stringify({blocks:workspace.getAllBlocks(false).map(x=>x.type), raw:input.value}));
+      const raw=JSON.parse(document.querySelector('[name=rule]').value)[0].children[0].children;
+      return {direct:material.getInputTargetBlock('OBJECT').type.endsWith('_coordinates'),
+        hasLocation:material.getInput('OBJECT').connection.getCheck().includes('StemcraftPosition'),
+        raw};
+    });
+    assert.equal(newBlockRoundTrip.direct,true);
+    assert.equal(newBlockRoundTrip.hasLocation,true);
+    assert.equal(newBlockRoundTrip.raw[0]['variable-name'],'next-cloud');
+    assert.equal(newBlockRoundTrip.raw[0].type,'unset-variable');
+    assert.deepEqual(newBlockRoundTrip.raw[1].test,{op:'variable-is-unset',name:'next-cloud'});
+    assert.equal(newBlockRoundTrip.raw[1].children[0].message.value['direct-location'],true);
+    await showVariables();
     const toolboxSearch=page.locator('[data-rule-search] input');
     await toolboxSearch.fill('next-cloud');
     assert.deepEqual([...new Set(await namesInDrawer())],['next-cloud']);

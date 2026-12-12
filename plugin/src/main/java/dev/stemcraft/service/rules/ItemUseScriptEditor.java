@@ -110,6 +110,8 @@ public final class ItemUseScriptEditor {
             block(RuleVariables.SET, "set variable", "variable", ANY, List.of(
                 Map.of("id","variable-name","kind","variable-name","initial","score"),
                 Map.of("id","variable-value","kind","variable-value")), false),
+            block(RuleVariables.UNSET, "unset", "variable", ANY, List.of(
+                Map.of("id","variable-name","kind","variable-name","initial","score")), false),
             block("set-player-list", "set list", "list", ANY, List.of(
                 Map.of("id","name","kind","list-name","initial","team"), Map.of("id","list","kind","player-list")), false),
             block("for-each-world", "for each entry in", "list", ANY,
@@ -244,6 +246,8 @@ public final class ItemUseScriptEditor {
                 Map<String,Object> visual = new LinkedHashMap<>();
                 visual.put("type","if-expression");
                 visual.put("test", condition.containsKey("mob-exists") ? Map.of("op","mob-exists","subject",RuleMobActions.reference(condition.get("mob-exists")))
+                    : condition.containsKey(RuleVariables.IS_UNSET)
+                    ? Map.of("op",RuleVariables.IS_UNSET,"name",RuleVariables.name(condition.get(RuleVariables.IS_UNSET)))
                     : condition.containsKey("variable")
                     ? Map.of("op","variable-truth","name",RuleVariables.name(condition.get("variable")))
                     : condition.containsKey("text-equals") ? RuleExpressions.basicTextCompare(condition.get("text-equals"))
@@ -288,6 +292,8 @@ public final class ItemUseScriptEditor {
                 checkPlayer(map(map(teleport.get("to")).get("respawn-point")));
                 return Map.<String,Object>of("type","teleport","position",Map.of("kind","respawn-point"));
             }
+            if (row.containsKey(RuleVariables.UNSET))
+                return Map.<String,Object>of("type",RuleVariables.UNSET,"variable-name",RuleVariables.name(row.get(RuleVariables.UNSET)));
             if (row.containsKey(RuleVariables.SET)) {
                 var setter = map(row.get(RuleVariables.SET));
                 return Map.<String,Object>of("type",RuleVariables.SET,"variable-name",RuleVariables.name(setter.get("name")),
@@ -401,6 +407,7 @@ public final class ItemUseScriptEditor {
                         case "has-respawn-point" -> Map.of("has-respawn-point",PLAYER);
                         case "drop-location-clear" -> Map.of("drop-location-clear",RulePositions.normalizeItemLocation(condition.get("position")));
                         case "position-compare" -> Map.of("position-compare",RulePositions.normalizeItemComparison(condition));
+                        case RuleVariables.IS_UNSET -> Map.of(RuleVariables.IS_UNSET,RuleVariables.name(condition.get("name")));
                         case "variable-truth" -> Map.of("variable",RuleVariables.name(condition.get("name")));
                         case "random-chance" -> Map.of("random-chance",RuleExpressions.basicNumber(condition.get("percent")));
                         case "number-compare" -> Map.of("number-compare",RuleExpressions.basicNumberCompare(condition));
@@ -439,6 +446,7 @@ public final class ItemUseScriptEditor {
                         throw invalid("Connect the player’s respawn point to Teleport.");
                     yield Map.<String,Object>of("teleport",Map.of("player","event.player","to",Map.of("respawn-point",PLAYER)));
                 }
+                case RuleVariables.UNSET -> Map.<String,Object>of(type,RuleVariables.name(node.get("variable-name")));
                 case RuleVariables.SET -> Map.<String,Object>of(type,Map.of("name",RuleVariables.name(node.get("variable-name")),
                     "value",RuleVariables.basicOperand(node.get("variable-value"))));
                 case "tell" -> {

@@ -419,6 +419,7 @@ final class ConsumableScriptInterpreter<P> {
         if ("material-of".equals(property)) return materialOf(object,owner,target,brokenBlock,heldTool,values,entry);
         if (RuleVariables.GET.equals(property)) return values.variables().textValue(object);
         if (RuleVariables.TYPE.equals(property)) return values.variables().type(object);
+        if (RuleVariables.IS_UNSET.equals(property)) return String.valueOf(values.variables().isUnset(object));
         if ("variable-boolean".equals(property)) return String.valueOf(values.variables().truth(object));
         if (RulePlayerData.TEAM.equals(property) || property.startsWith(RulePlayerData.PROGRESS)
             || property.startsWith(RulePlayerData.ROUND_TEAM)) {
@@ -766,6 +767,7 @@ final class ConsumableScriptInterpreter<P> {
                 }
                 case "repeat" -> host.timer(owner, block.number("seconds"), block.number("every"), block.children());
                 case "on-mine" -> host.mining(owner, block.number("seconds"), block.children());
+                case RuleVariables.UNSET -> values.variables().unset(block.text("variable-name"));
                 case RuleVariables.SET -> values.variables().set(block.text("variable-name"),
                     variableValue(block.args().get("variable-value"),owner,target,brokenBlock,heldTool,lists,values,entry));
                 case "set-player-list", "for-each-player" -> {

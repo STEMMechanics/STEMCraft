@@ -9,6 +9,8 @@ import java.util.Map;
 /** Typed values scoped to an event, a consumable activation, or a shared script instance. */
 public final class RuleVariables {
     public static final String SET = "set-variable";
+    public static final String UNSET = "unset-variable";
+    public static final String IS_UNSET = "variable-is-unset";
     public static final String GET = "variable";
     public static final String TYPE = "variable-type";
     private final Map<String, Value> values;
@@ -125,6 +127,14 @@ public final class RuleVariables {
             item.count() == null ? null : () -> amount,null,item.point(),item.world(),null,item.mob());
     }
 
+    public boolean isUnset(String name) {
+        return get(name) == null;
+    }
+
+    public void unset(String name) {
+        set(name, null);
+    }
+
     public String type(String name) {
         Value value = get(name);
         return value == null ? "unset" : value.type().name().toLowerCase(Locale.ROOT);
@@ -179,7 +189,7 @@ public final class RuleVariables {
                 yield Map.of("kind","text","value",text);
             }
             case "condition" -> {
-                if (!(input instanceof Map<?,?> condition) || !java.util.Set.of("random-chance","has-respawn-point","variable-truth","boolean","is-player-online","is-player-crouching","number-compare","text-equals","position-compare").contains(String.valueOf(condition.get("op"))))
+                if (!(input instanceof Map<?,?> condition) || !java.util.Set.of("random-chance","has-respawn-point","variable-truth",IS_UNSET,"boolean","is-player-online","is-player-crouching","number-compare","text-equals","position-compare").contains(String.valueOf(condition.get("op"))))
                     throw new IllegalArgumentException("Connect a supported item condition.");
                 String op = String.valueOf(condition.get("op"));
                 if ("position-compare".equals(op)) yield Map.of("kind",kind,"value",RulePositions.normalizeItemComparison(condition));
@@ -187,7 +197,7 @@ public final class RuleVariables {
                 if ("random-chance".equals(op)) yield Map.of("kind",kind,"value",Map.of("op",op,
                     "percent",RuleExpressions.basicNumber(condition.get("percent"))));
                 if ("number-compare".equals(op)) yield Map.of("kind",kind,"value",RuleExpressions.basicNumberCompare(condition));
-                if ("variable-truth".equals(op)) yield Map.of("kind",kind,"value", Map.of("op",op,"name",name(condition.get("name"))));
+                if ("variable-truth".equals(op) || IS_UNSET.equals(op)) yield Map.of("kind",kind,"value", Map.of("op",op,"name",name(condition.get("name"))));
                 if ("boolean".equals(op) && condition.get("value") instanceof Boolean supplied)
                     yield Map.of("kind",kind,"value",Map.of("op",op,"value",supplied));
                 if ("has-respawn-point".equals(op)) yield Map.of("kind",kind,"value",Map.of("op",op));

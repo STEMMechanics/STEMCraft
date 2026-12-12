@@ -7,7 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.*;
 
 class RuleVariablesTest {
     @Test
@@ -36,10 +36,27 @@ class RuleVariablesTest {
             set("recipient",Map.of("kind","object","value",Map.of("kind","player","property","name"))),
             new RuleBlock("if-expression",Map.of("test",Map.of("op","variable-truth","name","flag")),List.of(said)),
             set("score",Map.of("kind","list-value","value",Map.of("kind","online-players"))),
-            new RuleBlock("say",Map.of("message",Map.of("kind","variable-type","name","score")),List.of()));
+            new RuleBlock("say",Map.of("message",Map.of("kind","variable-type","name","score")),List.of()),
+            new RuleBlock(RuleVariables.UNSET,Map.of("variable-name","score"),List.of()),
+            new RuleBlock("if-expression",Map.of("test",Map.of("op",RuleVariables.IS_UNSET,"name","score")),
+                List.of(new RuleBlock("say",Map.of("message","score removed"),List.of()))));
         interpreter.runEvent(program,"Alex",event);
         interpreter.runEvent(program,"Bea",event);
-        assertEquals(List.of("Alex: unset","Alex: true","Alex: list","Bea: unset","Bea: true","Bea: list"),observed);
+        assertEquals(List.of("Alex: unset","Alex: true","Alex: list","Alex: score removed","Bea: unset","Bea: true","Bea: list","Bea: score removed"),observed);
+    }
+
+    @Test
+    void unsetIsDistinctFromEmptyTextZeroAndFalse() {
+        var vars = new RuleVariables();
+        String variable = "cloud-spot";
+        assertTrue(vars.isUnset(variable));
+        for (var value : List.of(RuleVariables.text(""), RuleVariables.number(0), RuleVariables.bool(false))) {
+            vars.set(variable,value);
+            assertFalse(vars.isUnset(variable));
+            vars.unset(variable);
+            assertTrue(vars.isUnset(variable));
+            assertEquals("unset",vars.type(variable));
+        }
     }
 
     private static RuleBlock set(String name, Object value) {

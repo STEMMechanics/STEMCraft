@@ -231,6 +231,7 @@ final class ItemScriptProgram {
                 yield RuleVariables.bool(switch (String.valueOf(condition.get("op"))) {
                     case "position-compare" -> RulePositions.compare(condition,valueMap -> location(valueMap,ctx,frame));
                     case "boolean" -> Boolean.TRUE.equals(condition.get("value"));
+                    case RuleVariables.IS_UNSET -> frame.variables().isUnset((String)condition.get("name"));
                     case "variable-truth" -> frame.variables().truth((String)condition.get("name"));
                     case "random-chance" -> RuleExpressions.randomChance(numberValue(condition.get("percent"),ctx,frame));
                     case "number-compare" -> numberCompare(condition,ctx,frame);
@@ -364,6 +365,11 @@ final class ItemScriptProgram {
                 if (frame.guards().throttle(at, frame.tick(), ticks)) run(body, ctx, frame);
             };
         }
+        if (block.containsKey(RuleVariables.UNSET)) {
+            keys(block,at,Set.of(RuleVariables.UNSET));
+            String name = RuleVariables.name(block.get(RuleVariables.UNSET));
+            return (ctx,frame) -> frame.variables().unset(name);
+        }
         if (block.containsKey(RuleVariables.SET)) {
             keys(block,at,Set.of(RuleVariables.SET));
             var args = map(block.get(RuleVariables.SET),at);
@@ -388,6 +394,10 @@ final class ItemScriptProgram {
                 keys(condition,at + ".if",Set.of("position-compare"));
                 var locations = RulePositions.normalizeItemComparison(rawLocations);
                 test = (ctx,frame) -> RulePositions.compare(locations,value -> location(value,ctx,frame));
+            } else if (condition.containsKey(RuleVariables.IS_UNSET)) {
+                keys(condition,at + ".if",Set.of(RuleVariables.IS_UNSET));
+                String name = RuleVariables.name(condition.get(RuleVariables.IS_UNSET));
+                test = (ctx,frame) -> frame.variables().isUnset(name);
             } else if (condition.containsKey("variable")) {
                 keys(condition,at + ".if",Set.of("variable"));
                 String name = RuleVariables.name(condition.get("variable"));
