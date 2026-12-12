@@ -106,6 +106,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
         'while-active':'Repeats while the item’s scripts are active. The number sets the wait between runs.',
         'on-walk':'Runs when a player moves. Compare their old and new block locations if turning or moving within one block should not count.',
         'on-explosion':'Runs when an explosion happens. The blocks and drops chips are lists.',
+        'repeat-times':'Runs the blocks inside for a whole number from 1 to 12. Type a count or connect a Number block. A count outside the range skips the loop.',
         'if-expression':'Runs the first stack when the check is true. The else stack runs when it is false.',
         'for-each-world':'Runs the blocks inside once for each entry in the list. An empty list does nothing.',
         'get-variable':'Reads the value last saved in this variable. Set it before using it.',
@@ -1144,6 +1145,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     this.appendValueInput('PLAYER').setCheck(['StemcraftPlayer','StemcraftItemEventPlayer']);
                 if (spec.id !== 'add-round-points' && spec.fields.some(f => f.kind === 'number-value')) {
                     const number = this.appendValueInput('NUMBER').setCheck('StemcraftNumber');
+                    if (spec.id === 'repeat-times') this.appendDummyInput().appendField('times');
                     if (spec.id === 'drop-item-at') number.appendField('count');
                     if (spec.id === 'leave-flame') {
                         number.appendField('for');
@@ -1783,6 +1785,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         : ['replace-drops','add-to-drops'].includes(spec.id) ? toolBlock(spec.id,null,{NUMBER:numberShadow(1)})
                         : spec.id === 'leave-flame' ? toolBlock(spec.id,null,{NUMBER:numberShadow(2)})
                         : ['drop-item-at','add-round-points'].includes(spec.id) ? toolBlock(spec.id,null,{NUMBER:numberShadow(1)})
+                        : spec.id === 'repeat-times' ? toolBlock(spec.id,null,{NUMBER:numberShadow(6)})
                         : spec.id === 'pull-player' ? toolBlock(spec.id,null,{NUMBER:numberShadow(1)})
                         : spec.id === 'set-stack-amount' ? toolBlock(spec.id,null,{NUMBER:numberShadow(0)})
                         : spec.id === 'set-player-on-fire' ? toolBlock(spec.id,null,{NUMBER:numberShadow(5)})

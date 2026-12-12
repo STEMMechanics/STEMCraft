@@ -1407,8 +1407,28 @@
                 showFormFeedback(form, error.message);
             }
         });
-        if (activeId === 'items' && action.endpoint === 'create') form.classList.add('new-item-dialog');
+        if (activeId === 'items' && action.endpoint === 'create') {
+            form.classList.add('new-item-dialog');
+            if (!action.payload?.['copy-from']) bindNewItemPackDefault(form);
+        }
         if (steps.length) setupDialogSteps(form, steps, dialog.submitLabel);
+    }
+
+    function bindNewItemPackDefault(form) {
+        const itemName = form.elements.namedItem('name');
+        const packName = form.elements.namedItem('pack-name');
+        const destination = form.elements.namedItem('project');
+        if (!itemName || !packName) return;
+        let manuallyEdited = !!packName.value;
+        packName.addEventListener('input', () => { manuallyEdited = true; });
+        const applyDefault = () => {
+            if (manuallyEdited || isDisabled(packName) || destination && destination.value !== 'new') return;
+            const name = itemName.value.trim();
+            packName.value = packName.maxLength < 0 ? name : name.slice(0,packName.maxLength);
+        };
+        itemName.addEventListener('blur',applyDefault);
+        destination?.addEventListener('change',applyDefault);
+        applyDefault();
     }
 
     function renderViewResult(result, definition) {

@@ -73,8 +73,8 @@ final class ConsumableScriptBlocks {
             List.of()),
         new Block("heal", "heal", "target", PEOPLE, null,
             List.of(num("hearts", "Hearts", 1, 4, 1),new Field("who","Player",0,0,"current"))),
-        new Block("repeat-times", "repeat", "control", PEOPLE, Context.TARGET,
-            List.of(num("times","Times",1,12,6))),
+        new Block(RuleLoopCount.ACTION, "repeat", "control", PEOPLE, Context.TARGET,
+            List.of(num("times","Times",1,RuleLoopCount.MAX,6))),
         new Block("spawn-mob", "spawn", "world", PEOPLE, null, List.of(
             new Field("mob","Mob",1,40,"chicken"),new Field("position","Position",0,0,Map.of("kind","owner")))),
         new Block("give-effect", "give effect", "target", PEOPLE, null, List.of(
@@ -178,7 +178,7 @@ final class ConsumableScriptBlocks {
                 }; default -> ""; },
                 "suffix", switch (f.id()) { case "every","duration" -> "sec"; case "times" -> "times"; case "radius" -> "blocks"; case "hearts" -> "♥"; default -> ""; },
                 "min", f.min(), "max", f.max(), "kind", switch (f.id()) { case "mode" -> "logic"; case "matches" -> "matches";
-                    case "position" -> "position"; case "flower" -> "action-message"; case "entity" -> "entity"; case "stack" -> "mutable-stack"; case "amount" -> "number-value";
+                    case "position" -> "position"; case "flower" -> "action-message"; case "entity" -> "entity"; case "stack" -> "mutable-stack"; case "amount","times" -> "number-value";
                     case "mob","effect" -> "action-message"; case "who" -> "heal-target"; case "hearts" -> "number-value"; case "message" -> "say-value";
                     case "variable-name" -> "variable-name"; case "variable-value" -> "variable-value"; case "name" -> "list-name"; case "list" -> "player-list"; case "recipients" -> "recipients"; case "tool" -> "tool"; case "block" -> "block"; case "test" -> "expression"; default -> f.isNumber() ? "number" : "text"; }, "initial", f.initial())).toList()))
             .map(ConsumableScriptBlocks::withEventHeading)).toList();
@@ -920,6 +920,8 @@ final class ConsumableScriptBlocks {
                     args.put("who",value);
                 } else if ("mob".equals(field.id())) {
                     args.put(field.id(),RuleMobSpawns.vanillaSource(value,false));
+                } else if (RuleLoopCount.ACTION.equals(kind) && "times".equals(field.id())) {
+                    args.put(field.id(),RuleLoopCount.source(value,false));
                 } else if ("give-effect".equals(kind) && Set.of("level","duration").contains(field.id())) {
                     args.put(field.id(),RuleEffectNames.numberSource(value,false,field.min(),field.max()));
                 } else if ("effect".equals(field.id())) {

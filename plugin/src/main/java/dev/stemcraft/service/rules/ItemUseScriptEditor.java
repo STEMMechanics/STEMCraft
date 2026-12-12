@@ -102,6 +102,8 @@ public final class ItemUseScriptEditor {
         catalogue.add(RuleMobSpawns.customBlock(ANY));
         catalogue.addAll(List.of(
             block("if-expression", "if", "control", ANY, List.of(Map.of("id","test","kind","expression")), true),
+            block(RuleLoopCount.ACTION, "repeat", "control", ANY,
+                List.of(Map.of("id","times","kind","number-value","initial",6)), true),
             block(ONCE, "debounce", "control", PASSIVE, List.of(), true),
             block(THROTTLE, "run at most once", "control", PASSIVE,
                 List.of(Map.of("id","seconds","label","every","kind","number","min",.25,"max",60,"initial",2,"suffix","seconds","precision",.05)), true),
@@ -239,6 +241,12 @@ public final class ItemUseScriptEditor {
                 var guard = map(row.get("throttle"));
                 return Map.<String,Object>of("type",THROTTLE,"seconds",whole(guard.get("ticks"),5,1200) / 20.0,
                     "children",visualBlocks(guard.get("do"),depth+1));
+            }
+            if (row.containsKey(RuleLoopCount.ACTION)) {
+                var loop = map(row.get(RuleLoopCount.ACTION));
+                return Map.<String,Object>of("type",RuleLoopCount.ACTION,
+                    "times",RuleLoopCount.source(loop.get("times"),true),
+                    "children",visualBlocks(loop.get("do"),depth+1));
             }
             if (row.containsKey("if")) {
                 var condition = map(row.get("if"));
@@ -405,6 +413,9 @@ public final class ItemUseScriptEditor {
                     yield Map.<String,Object>of("throttle",Map.of("ticks",(int) ticks,
                         "do",nativeBlocks(node.get("children"),event,guardedOnce,depth+1,count)));
                 }
+                case RuleLoopCount.ACTION -> Map.<String,Object>of(RuleLoopCount.ACTION,Map.of(
+                    "times",RuleLoopCount.source(node.get("times"),true),
+                    "do",nativeBlocks(node.get("children"),event,guardedOnce,depth+1,count)));
                 case "if-expression" -> {
                     var condition = map(node.get("test"));
                     Map<String, Object> result = new LinkedHashMap<>();

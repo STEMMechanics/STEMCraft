@@ -22,6 +22,25 @@ import static org.mockito.Mockito.*;
 
 class ItemScriptTextTest {
     @Test
+    void ordinaryItemRepeatRestoresLiteralAndComputedCountAndKeepsItsBound() {
+        var action = Map.of("tell",Map.of("player","event.player","message","Loop"));
+        var computed = Map.of("reporter","arithmetic","operator","add","left",2,"right",1);
+        var over = Map.of("reporter","arithmetic","operator","add","left",12,"right",1);
+        var script = List.of(Map.of("event","item-use","do",List.of(
+            Map.of("repeat-times",Map.of("times",2,"do",List.of(action))),
+            Map.of("repeat-times",Map.of("times",computed,"do",List.of(action))),
+            Map.of("repeat-times",Map.of("times",over,"do",List.of(action))))));
+        var field = ItemUseScriptEditor.editor(script,null);
+        assertEquals("rule-list",field.type());
+        assertTrue(field.value().contains("repeat-times"));
+        var saved = ItemUseScriptEditor.toNative(new Gson().fromJson(field.value(),List.class));
+        var program = ItemScriptProgram.compileEvents(saved,"sample").get(ItemScriptProgram.Trigger.USE).program();
+        var context = mock(ItemScriptProgram.Context.class);
+        program.run(context);
+        verify(context,times(5)).tell(ItemScriptProgram.MessageType.INFO,"Loop");
+    }
+
+    @Test
     void itemEditorRoundTripRunsComposedTextInTellVariableAndCondition() throws Exception {
         var yaml = new YamlConfiguration();
         yaml.loadFromString("""

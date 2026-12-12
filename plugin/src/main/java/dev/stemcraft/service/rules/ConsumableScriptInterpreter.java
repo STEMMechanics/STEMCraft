@@ -881,8 +881,11 @@ final class ConsumableScriptInterpreter<P> {
                     }
                     if (skipped && fuel[WARNED_RECIPIENT]++ == 0) host.warning("ScriptBlocks Tell skipped an entry that is not an online player.");
                 }
-                case "repeat-times" -> {
-                    for (int i=0;i<block.number("times") && fuel[STEPS]>=0;i++)
+                case RuleLoopCount.ACTION -> {
+                    int count = RuleLoopCount.iterations(RuleExpressions.numberValue(block.args().get("times"),
+                        operand -> number(operand,owner,target,lists,values,entry),
+                        objectValues(owner,target,brokenBlock,heldTool,values,entry,lists)));
+                    for (int i=0;i<count && fuel[STEPS]>0;i++)
                         execute(block.children(),owner,target,brokenBlock,heldTool,multiplier,lists,values,entry,fuel);
                 }
                 case "spawn-mob", RuleMobSpawns.CUSTOM -> {

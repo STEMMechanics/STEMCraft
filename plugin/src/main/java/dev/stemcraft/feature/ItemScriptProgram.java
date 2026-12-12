@@ -1,6 +1,7 @@
 package dev.stemcraft.feature;
 
 import dev.stemcraft.service.rules.RuleListValues;
+import dev.stemcraft.service.rules.RuleLoopCount;
 import dev.stemcraft.service.rules.RuleMobCounts;
 import dev.stemcraft.service.rules.RulePlayerData;
 import dev.stemcraft.service.rules.RulePlayerFire;
@@ -405,6 +406,17 @@ final class ItemScriptProgram {
             String name = RuleVariables.name(args.get("name"));
             var value = RuleVariables.basicOperand(args.get("value"));
             return (ctx,frame) -> frame.variables().set(name,variableValue(value,ctx,frame));
+        }
+        if (block.containsKey(RuleLoopCount.ACTION)) {
+            keys(block,at,Set.of(RuleLoopCount.ACTION));
+            var args = map(block.get(RuleLoopCount.ACTION),at);
+            keys(args,at,Set.of("times","do"));
+            Object times = RuleLoopCount.source(args.get("times"),true);
+            var body = blocks(args.get("do"),at + ".do",depth+1,count,trigger,underOnce);
+            return (ctx,frame) -> {
+                int iterations = RuleLoopCount.iterations(numberValue(times,ctx,frame));
+                for (int i=0;i<iterations && frame.steps()[0]>0;i++) run(body,ctx,frame);
+            };
         }
         if (block.containsKey("if")) {
             keys(block, at, Set.of("if", "then", "else"));

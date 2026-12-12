@@ -9,6 +9,7 @@ const shell = `<!doctype html><body data-editor-version="fixture">
   <button id="sidebarToggle"></button><button id="sidebarClose"></button><button id="sidebarRailToggle"><svg><path/></svg></button>
   <div id="sidebarBackdrop"></div><div id="topbarActions"></div><div id="topbarBack"></div>
   <h1 id="pageTitle"></h1><div id="notice"></div><main id="workspace" style="width:1000px"></main>
+  <dialog id="editor-dialog" aria-labelledby="editor-dialog-title"></dialog>
   <link rel="stylesheet" href="/assets/rules-editor.css">
   <script defer src="/assets/vendor/blockly/blockly_compressed.js"></script>
   <script defer src="/assets/vendor/blockly/en.js"></script>
@@ -24,7 +25,15 @@ const ruleSpec=[
   {id:'say',label:'say',category:'action',contexts:['WORN'],children:'',fields:[{id:'message',kind:'say-value'}]}
 ];
 const field = (name,type,value,attributes={})=>({name,type,value,label:name,attributes,options:[]});
-const buildView=()=>({title:storedName,writable:true,state:{itemLease:{id:'cloud-boots',status:state},itemDraft:{scope:'test-slot',revision:String(revision)}},components:[
+const newItemAction={id:'new-item',type:'dialog',label:'New item',variant:'primary',endpoint:'create',dialog:{
+  title:'New custom item',submitLabel:'Create item',columns:1,fields:[
+    {...field('name','text',''),label:'Item name'},
+    {...field('project','select','new'),label:'Save to',
+      options:[{value:'new',label:'A new pack'},{value:'existing',label:'An existing pack'}]},
+    {...field('pack-name','text','',{'$when-field':'project','$when-values':'new',maxlength:'60'}),label:'New pack name'}
+  ]
+}};
+const buildView=()=>({title:storedName,writable:true,topbarActions:[newItemAction],state:{itemLease:{id:'cloud-boots',status:state},itemDraft:{scope:'test-slot',revision:String(revision)}},components:[
   {type:'form',properties:{id:'item-form',payloadField:'fields',changedFieldsOnly:true,fields:[field('name','text',storedName),field('rule','rule-list',JSON.stringify(storedRule),{
     '$root-type':'attached-events','$root-context':'ATTACHED_ROOT','$catalogue':JSON.stringify(ruleSpec)
   })],actions:[{id:'save',type:'request',label:'Save item',variant:'primary',endpoint:'save',method:'POST',payload:{id:'cloud-boots',revision:String(revision)}}]}}
@@ -111,6 +120,25 @@ try{
   assert.equal(await name.inputValue(),'Keep my edits');
   assert.equal(await save.isDisabled(),true);
   assert.equal(saveRequests.length,3); // Stale recovery does not write.
+  await page.getByRole('button',{name:'New item'}).click();
+  const dialog=page.getByRole('dialog',{name:'New custom item'});
+  const newName=dialog.getByLabel('Item name'), pack=dialog.getByLabel('New pack name');
+  await newName.fill('Crazy Bread');
+  assert.equal(await pack.inputValue(),'');
+  await newName.press('Tab');
+  assert.equal(await pack.inputValue(),'Crazy Bread');
+  await dialog.getByLabel('Save to').selectOption('existing');
+  await newName.fill('Magic Bread');
+  await newName.press('Tab');
+  assert.equal(await pack.isDisabled(),true);
+  assert.equal(await pack.inputValue(),'Crazy Bread');
+  await dialog.getByLabel('Save to').selectOption('new');
+  assert.equal(await pack.inputValue(),'Magic Bread');
+  await pack.fill('My Workshop');
+  await newName.fill('Glow Bread');
+  await newName.press('Tab');
+  assert.equal(await pack.inputValue(),'My Workshop');
+  await dialog.getByRole('button',{name:'Cancel'}).click();
   assert.deepEqual(errors,[]);
   console.log('Full item editor: reload restores draft and viewport; save preserves DOM and renews revision; rejected/stale drafts remain recoverable.');
 }finally{await browser.close();await new Promise(r=>server.close(r));}
