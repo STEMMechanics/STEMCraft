@@ -20,7 +20,6 @@ import dev.stemcraft.api.service.workshop.Workshop;
 import dev.stemcraft.api.service.workshop.WorkshopService;
 import dev.stemcraft.api.service.workshop.WorkshopSource;
 import dev.stemcraft.api.service.workshop.WorkshopSyncStatus;
-import dev.stemcraft.api.util.PlaceholderUtil;
 import dev.stemcraft.api.util.TimeUtil;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
@@ -1112,9 +1111,8 @@ public class WorkshopsFeature extends BaseFeature implements WorkshopService {
         values.put("workshop_url", values.get("booking_url"));
         values.put("workshop_location", values.get("location"));
         long countdown = Math.max(0L, workshop.startAt().toEpochSecond() - now.getEpochSecond());
-        values.put("workshop_countdown", AnnouncementsFeature.escapeLiteral(
-                countdown == 0L ? "now" : TimeUtil.formatLongDuration(countdown)));
-        String rendered = PlaceholderUtil.apply(
+        values.put("workshop_countdown", countdown == 0L ? "now" : TimeUtil.formatLongDuration(countdown));
+        String rendered = AnnouncementsFeature.renderTemplate(
                 WorkshopDateFormatter.apply(template, WorkshopDateFormatter.dateValues(workshop, defaultTimezone)),
                 values);
         String expanded = api.placeholders().apply(player, rendered);
@@ -1252,7 +1250,7 @@ public class WorkshopsFeature extends BaseFeature implements WorkshopService {
 
     private @NotNull String renderDisplayLine(@NotNull String template, @Nullable Workshop workshop,
                                                int index, int count, int shown) {
-        String rendered = PlaceholderUtil.apply(
+        String rendered = AnnouncementsFeature.renderTemplate(
                 WorkshopDateFormatter.apply(template, WorkshopDateFormatter.dateValues(workshop, defaultTimezone)),
                 displayPlaceholders(workshop, index, count, shown, defaultTimezone));
         String expanded = api.placeholders().apply(rendered);
@@ -1299,18 +1297,18 @@ public class WorkshopsFeature extends BaseFeature implements WorkshopService {
         ZonedDateTime start = workshop.startAt().withZoneSameInstant(timezone);
         String date = DISPLAY_DATE_FORMAT.format(start);
         String time = DISPLAY_TIME_FORMAT.format(start);
-        values.put("title", AnnouncementsFeature.escapeLiteral(workshop.title()));
-        values.put("description", AnnouncementsFeature.escapeLiteral(workshop.description()));
-        values.put("date", AnnouncementsFeature.escapeLiteral(date));
-        values.put("time", AnnouncementsFeature.escapeLiteral(time));
-        values.put("start_date", AnnouncementsFeature.escapeLiteral(date));
-        values.put("start_time", AnnouncementsFeature.escapeLiteral(time));
-        values.put("start", AnnouncementsFeature.escapeLiteral(date + " at " + time));
-        values.put("location", AnnouncementsFeature.escapeLiteral(workshop.location()));
-        values.put("booking_url", AnnouncementsFeature.escapeLiteral(workshop.bookingUrl()));
-        values.put("url", AnnouncementsFeature.escapeLiteral(workshop.bookingUrl()));
-        values.put("id", AnnouncementsFeature.escapeLiteral(workshop.id()));
-        values.put("source", AnnouncementsFeature.escapeLiteral(workshop.source().name().toLowerCase(Locale.ROOT)));
+        values.put("title", workshop.title());
+        values.put("description", workshop.description());
+        values.put("date", date);
+        values.put("time", time);
+        values.put("start_date", date);
+        values.put("start_time", time);
+        values.put("start", date + " at " + time);
+        values.put("location", workshop.location());
+        values.put("booking_url", workshop.bookingUrl());
+        values.put("url", workshop.bookingUrl());
+        values.put("id", workshop.id());
+        values.put("source", workshop.source().name().toLowerCase(Locale.ROOT));
         values.put("next_workshop_title", values.get("title"));
         values.put("next_workshop_date", values.get("date"));
         values.put("next_workshop_time", values.get("time"));
@@ -1325,9 +1323,9 @@ public class WorkshopsFeature extends BaseFeature implements WorkshopService {
             ZonedDateTime end = workshop.endAt().withZoneSameInstant(timezone);
             String endDate = DISPLAY_DATE_FORMAT.format(end);
             String endTime = DISPLAY_TIME_FORMAT.format(end);
-            values.put("end_date", AnnouncementsFeature.escapeLiteral(endDate));
-            values.put("end_time", AnnouncementsFeature.escapeLiteral(endTime));
-            values.put("end", AnnouncementsFeature.escapeLiteral(endDate + " at " + endTime));
+            values.put("end_date", endDate);
+            values.put("end_time", endTime);
+            values.put("end", endDate + " at " + endTime);
             values.put("next_workshop_end_date", values.get("end_date"));
             values.put("next_workshop_end_time", values.get("end_time"));
             values.put("active_workshop_end_date", values.get("end_date"));
