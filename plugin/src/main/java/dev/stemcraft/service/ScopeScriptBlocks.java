@@ -19,6 +19,7 @@ import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
@@ -64,6 +65,7 @@ public final class ScopeScriptBlocks implements EditorWebModule {
     private AutoCloseable mobSubscription;
     private ServerScriptEditor serverEditor;
     private PlayerScriptEditor playerEditor;
+    private SharedPlayerScript sharedPlayerScript;
     private boolean running;
 
     ScopeScriptBlocks(STEMCraft plugin,STEMCraftAPI api) { this.plugin = plugin; this.api = api; }
@@ -91,15 +93,19 @@ public final class ScopeScriptBlocks implements EditorWebModule {
         api.editorWeb().registerModule(this);
         serverEditor = new ServerScriptEditor(this);
         api.editorWeb().registerModule(serverEditor);
-        playerEditor = new PlayerScriptEditor(plugin,api);
+        sharedPlayerScript = new SharedPlayerScript(plugin,api);
+        playerEditor = new PlayerScriptEditor(sharedPlayerScript);
         api.editorWeb().registerModule(playerEditor);
         listeners.add(api.events().register(PlayerJoinEvent.class,event -> {
             Player player = event.getPlayer();
             if (player.hasMetadata("NPC")) return;
+            sharedPlayerScript.reset(player.getUniqueId());
             dispatch(JOIN,player.getWorld(),Map.of("player",player,"location",player.getLocation()));
             enter(player);
         },EventPriority.MONITOR,false));
         listeners.add(api.events().register(PlayerChangedWorldEvent.class,event -> enter(event.getPlayer()),EventPriority.MONITOR,false));
+        listeners.add(api.events().register(PlayerQuitEvent.class,event ->
+            sharedPlayerScript.reset(event.getPlayer().getUniqueId()),EventPriority.MONITOR,false));
         mobSubscription = MobScriptEvents.listen(this::mob);
     }
 
@@ -110,8 +116,11 @@ public final class ScopeScriptBlocks implements EditorWebModule {
         if (serverEditor != null) api.editorWeb().unregisterModule(serverEditor);
         if (playerEditor != null) {
             api.editorWeb().unregisterModule(playerEditor);
-            playerEditor.close();
             playerEditor = null;
+        }
+        if (sharedPlayerScript != null) {
+            sharedPlayerScript.close();
+            sharedPlayerScript = null;
         }
         if (mobSubscription != null) {
             try { mobSubscription.close(); }
@@ -168,9 +177,9 @@ public final class ScopeScriptBlocks implements EditorWebModule {
                     }
                 }
             }
-            // World/server programs and the matching personal program share the reentry guard.
-            if (playerEditor != null && (JOIN.equals(event) || ENTER.equals(event)) && data.get("player") instanceof Player player)
-                playerEditor.dispatch(event,player,data);
+            // Shared player scripts use the same reentry guard as world/server scripts.
+            if (sharedPlayerScript != null && (JOIN.equals(event) || ENTER.equals(event)) && data.get("player") instanceof Player player)
+                sharedPlayerScript.dispatch(event,player,data);
         } finally { running = false; }
     }
 

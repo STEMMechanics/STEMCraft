@@ -52,24 +52,26 @@ put the chicken on the zombie. Hostile mob spawns respect Peaceful. Scripted
 gear is not dropped as loot. Spawn attempts stay close to the event and cannot
 load new chunks.
 
-## Individual player scripts
+## Player Script
 
-Open **Manage → Players**, choose an online or previously seen player, and open
-**Scripts**. With `auth-type: none`, Players is available without sign-in, like the
-other editor pages. With `code`, a valid local facilitator session can edit it.
+Open **Manage → Players**. The **Players** tab is a searchable list that opens
+individual profiles. The **Player Script** tab edits one workspace for every
+player, without opening a profile.
+
+With `auth-type: none`, both tabs are available without sign-in, like the other
+editor pages. With `code`, a valid local facilitator session can edit them.
 Use `link` on public servers: the player who opens the link must be online and
-have `stemcraft.playerscripts.manage` (operators have it by default). Reissue an
-older link with `/editor` if it doesn’t include the permission. Read-only preview
-and links issued from the console do not grant Players access.
+have `stemcraft.playerscripts.manage` (operators have it by default). Preview
+and console-issued links do not grant access.
 
 Use **When (player) joins the server** or **When (player) enters a world**. Drag
-the event’s **player** chip to use that player in the shared blocks. Entering
-the first world on join counts; teleporting within the same world does not.
-Personal scripts run after the world/server scripts from the same event and
-only for the UUID on the selected profile. A change of username does not affect
-the link. No player, inventory or game-mode changes are needed to attach it.
+the event’s **player** chip to use that player in your blocks. Entering the
+first world on join counts; moving within the same world does not. Every
+online player has separate variables, shared between their hats for that
+session and discarded on disconnect. Saving edits changes the shared program;
+it does not replay join events for players already online.
 
-All hats for that player share one workspace. Its saved blocks (including sticky
-notes) live in the server-local `plugins/STEMCraft/player-scripts.yml`, outside
-content packs. Exporting a pack does not export player attachments. Saves
-reject stale document revisions.
+The workspace (including sticky notes) is stored in the server-local
+`plugins/STEMCraft/player-scripts.yml` at `shared.blocks`, outside content
+packs. Saves reject stale revisions. Legacy per-player workspaces remain in
+the file unchanged but no longer run.

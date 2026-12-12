@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-/** Typed values scoped to one event run, or to one consumable activation across its events. */
+/** Typed values scoped to an event, a consumable activation, or a shared script instance. */
 public final class RuleVariables {
     public static final String SET = "set-variable";
     public static final String GET = "variable";

@@ -68,7 +68,7 @@ final class ConsumableScriptProfile implements ConsumableScripts {
     private final Map<UUID,Integer> nextWalk = new HashMap<>();
     private boolean returningDamage;
     private final Map<Player, Double> pendingHeals = new HashMap<>();
-    private final ConsumableScriptInterpreter.Host<Player> playerHost = new ConsumableScriptInterpreter.Host<>() {
+    private class PlayerHost implements ConsumableScriptInterpreter.Host<Player> {
             public void bindEnd(Player owner, int seconds, List<RuleBlock> children) {
                 var current = activation;
                 if (current == null || !current.owner().equals(owner.getUniqueId()) || seconds < 1
@@ -192,12 +192,19 @@ final class ConsumableScriptProfile implements ConsumableScripts {
                 if (hurt(player)) pendingHeals.merge(player,hearts,Math::max);
             }
             public void message(Player player, String message) { if (usable(player)) player.sendMessage(Component.text(message)); }
-        };
+    }
+
+    private final PlayerHost playerHost = new PlayerHost();
+    private final PlayerHost sessionHost = new PlayerHost() {
+        @Override public void message(Player player,String message) {
+            if (canMessagePlayer(player)) player.sendMessage(Component.text(message));
+        }
+    };
     private final ConsumableScriptInterpreter<Player> interpreter = new ConsumableScriptInterpreter<>(playerHost);
 
     void runShared(Player actor, List<RuleBlock> program, Map<String,Object> inputs,
-                   ConsumableScriptInterpreter.Extension<Player> extensions) {
-        if (actor != null && !usable(actor)) return;
+                   RuleVariables variables,boolean session,ConsumableScriptInterpreter.Extension<Player> extensions) {
+        if (actor != null && (session ? !actor.isOnline() : !usable(actor))) return;
         var damage = inputs.get("damage") instanceof org.bukkit.event.entity.EntityDamageEvent hit
             ? new ConsumableScriptInterpreter.Damage(
                 inputs.get("damager") instanceof Player ? "player" : inputs.containsKey("damager") ? "mob" : "",
@@ -209,8 +216,13 @@ final class ConsumableScriptProfile implements ConsumableScripts {
             @SuppressWarnings("unchecked") var items = (List<org.bukkit.inventory.ItemStack>)raw;
             lists = Map.of("items",stackDrops(items));
         }
-        new ConsumableScriptInterpreter<>(playerHost, extensions).runEvent(program,actor,
-            new ConsumableScriptInterpreter.EventValues<>(lists,null,null,damage,new RuleVariables(),inputs));
+        try {
+            new ConsumableScriptInterpreter<>(session ? sessionHost : playerHost,extensions).runEvent(program,actor,actor,
+                new ConsumableScriptInterpreter.EventValues<>(lists,null,null,damage,variables,inputs),variables);
+        } finally {
+            // Persistent variables must not retain live item mutations past the event.
+            if (session) variables.detachEventLists();
+        }
     }
 
     static <P> ConsumableScriptInterpreter.DropList<P> stackDrops(List<org.bukkit.inventory.ItemStack> items) {

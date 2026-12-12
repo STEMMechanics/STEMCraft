@@ -34,5 +34,5 @@ permissions:
     description: Create, change and remove pack-backed world and server ScriptBlocks programs.
     default: op
   stemcraft.playerscripts.manage:
-    description: Manage private ScriptBlocks attached to individual players.
+    description: Manage player profiles and the shared Player Script.
     default: op

@@ -38,11 +38,20 @@ final class ScriptBlocksRegistry implements ScriptBlocks {
     }
 
     @Override public void runShared(List<?> program, ScriptEvent event) {
+        runShared(program,event,new RuleVariables(),false);
+    }
+
+    @Override public SharedSession openSharedSession() {
+        var variables = new RuleVariables();
+        return (program,event) -> runShared(program,event,variables,true);
+    }
+
+    private void runShared(List<?> program,ScriptEvent event,RuleVariables variables,boolean session) {
         if (!org.bukkit.Bukkit.isPrimaryThread()) throw new IllegalStateException("Run ScriptBlocks on the server thread.");
         var actor = event.value("player",org.bukkit.entity.Player.class).orElse(null);
         if (playerScripts == null) throw new IllegalStateException("No shared script engine is installed.");
         var rules = compileShared(program,event.context(),event.eventId());
-        playerScripts.runShared(actor,rules,event.values(),(rule,current,text) -> {
+        playerScripts.runShared(actor,rules,event.values(),variables,session,(rule,current,text) -> {
             var binding = requireBinding(rule.type(),event.context(),event.eventId());
             dispatch(binding,event,rule.args(),current,text);
         });

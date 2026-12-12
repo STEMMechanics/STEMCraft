@@ -28,7 +28,7 @@ class ScopeScriptBlocksTest {
     }
 
     @Test
-    void personalScriptsAcceptPlayerEventsButNotGlobalMobOrItemEvents() {
+    void sharedPlayerScriptAcceptsPlayerEventsButNotGlobalMobOrItemEvents() {
         var body = List.of(Map.of("type","say","message","Hello"));
         assertEquals(List.of(body),ScopeScriptBlocks.readProgram("player",workspace("player-joined-server",body))
             .get("player-joined-server"));

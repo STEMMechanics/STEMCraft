@@ -86,6 +86,21 @@ public interface ScriptBlocks {
     }
 
     /**
+     * Open one stateful instance of a shared script. The host owns it for the
+     * lifetime of its target and must never reuse it for a different instance.
+     * Variables are kept between calls; event inputs and budgets are not.
+     */
+    default SharedSession openSharedSession() {
+        throw new IllegalStateException("The stateful shared ScriptBlocks engine is not available.");
+    }
+
+    /** Execute an event body in one instance, on the server thread. */
+    @FunctionalInterface
+    interface SharedSession {
+        void run(List<?> program, ScriptEvent event);
+    }
+
+    /**
      * Create a ScriptBlocks field from an editor program, full catalogue
      * (including host roots/event hats), and workspace options such as
      * `root-type`, `root-context`, and `root-default`. Domains still own persistence.
