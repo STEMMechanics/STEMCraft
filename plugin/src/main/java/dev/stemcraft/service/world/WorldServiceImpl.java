@@ -32,6 +32,8 @@ import dev.stemcraft.api.event.world.WorldDeleteEvent;
 import dev.stemcraft.api.util.WorldUtil;
 import dev.stemcraft.service.BaseService;
 import dev.stemcraft.service.world.recorder.WorldChangeRecorder;
+import dev.stemcraft.service.world.trim.ChunkEditTracker;
+import dev.stemcraft.service.world.trim.WorldTrimCommand;
 import dev.stemcraft.service.world.setting.*;
 import lombok.Setter;
 import org.bukkit.*;
@@ -73,6 +75,8 @@ public class WorldServiceImpl extends BaseService implements WorldService {
 
     private WorldGenerationImpl worldGeneration;
     private WorldChangeRecorder worldChangeRecorder;
+    private ChunkEditTracker chunkEditTracker;
+    private WorldTrimCommand worldTrim;
     private boolean startupLoadComplete = false;
 
     /**
@@ -104,6 +108,14 @@ public class WorldServiceImpl extends BaseService implements WorldService {
         worldCommand = new WorldCommand(api, this);
         worldGeneration = new WorldGenerationImpl(api);
         worldChangeRecorder = new WorldChangeRecorder(api, this);
+        chunkEditTracker = new ChunkEditTracker(api);
+        worldTrim = new WorldTrimCommand(api,this,chunkEditTracker,plugin.getServer().getWorldContainer().toPath(),
+            plugin.getDataFolder().toPath(),plugin.getLogger());
+        try {
+            chunkEditTracker.start();
+        } catch (IllegalStateException exception) {
+            plugin.getLogger().log(java.util.logging.Level.SEVERE,"World trim tracking could not start.",exception);
+        }
 
         defaultWorld = firstLoadedWorld();
 
@@ -298,6 +310,13 @@ public class WorldServiceImpl extends BaseService implements WorldService {
 
         settings.clear();
 
+        if (chunkEditTracker != null) {
+            try {
+                chunkEditTracker.stop();
+            } catch (IllegalStateException exception) {
+                plugin.getLogger().log(java.util.logging.Level.SEVERE,"Could not persist final world trim tracking records.",exception);
+            }
+        }
         if(worldChangeRecorder != null) worldChangeRecorder.onDisable();
         if(worldGeneration != null) worldGeneration.onDisable();
         if(worldCommand != null) worldCommand.onDisable();
@@ -306,6 +325,17 @@ public class WorldServiceImpl extends BaseService implements WorldService {
     @Override
     public void onSave() {
         if (worldChangeRecorder != null) worldChangeRecorder.onSave();
+        if (chunkEditTracker != null) {
+            try {
+                chunkEditTracker.flush();
+            } catch (IllegalStateException exception) {
+                plugin.getLogger().log(java.util.logging.Level.WARNING,"Could not flush world trim tracking records.",exception);
+            }
+        }
+    }
+
+    void handleTrim(dev.stemcraft.api.command.CommandContext context) {
+        worldTrim.execute(context);
     }
 
     /**

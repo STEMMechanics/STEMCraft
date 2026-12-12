@@ -48,6 +48,20 @@ worlds:
   world:
     display-name: "World"
 
+world-trim:
+  # Tracking and deletion are independent. Keep deletion off during normal play.
+  enabled: false
+  age-months: 12
+  buffer-chunks: 3
+  max-chunks: 64
+  tracking:
+    enabled: true
+    # Literal names and * glob wildcards. These defaults do not track lobby or minigame worlds.
+    worlds: [survival, 'survival_*']
+    strong-edits: [place, break, bucket, furniture]
+    # These refresh an edit timestamp only after a chunk is already marked.
+    weak-edits: [sign-text]
+
 coordinates:
   defaults:
     # Initial state for players who have not used /coordbar or /coord yet.
