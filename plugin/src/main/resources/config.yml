@@ -459,14 +459,38 @@ notice-boards:
 interactive-menus:
   enabled: true
 
+# Reload settings after edits without interrupting a minigame round.
+# This switch is read at startup; restart to change which watches are registered.
+live-config:
+  minigames: true
+
 web-server:
   enabled: true
+  # Log every incoming HTTP request. Errors and console command records are always logged.
+  log-requests: false
   # Loopback serves a local reverse proxy. Use 0.0.0.0 for direct remote access.
   ip: "127.0.0.1"
   port: 8950
   path: www
   # Direct connections use HTTP. HTTPS requires an external TLS reverse proxy.
   public-url: ""
+  editor:
+    # link = private link; code = local facilitator login; open = local read-only preview.
+    # code/open require ip 127.0.0.1 and a blank public-url.
+    # none = full editor without sign-in on any listen address or configured public URL.
+    # Anyone who can reach it can edit. Use an isolated network, or keep link for public access.
+    auth-type: link
+    # Server Mac only; uses the editor auth type above.
+    console-enabled: false
+    # For auth-type code, a quoted random hexadecimal code from: openssl rand -hex 16
+    code: ""
+  # Values shown on the generated STEMCraft landing page. Leave blank to hide
+  # a connection target rather than displaying a stale hard-coded address.
+  homepage:
+    java-address: ""
+    bedrock-address: ""
+    about-url: ""
+    discord-url: ""
   mail-api:
     # A blank key is replaced with a secure, persistent bearer token on startup.
     # The generated value is saved here and announced in the console without printing the secret.
@@ -705,6 +729,8 @@ player_stats:
       message: "&e{player} has placed {value} blocks in {group}"
 
 entitlements:
+  # Permission-free badge IDs that ScriptBlocks may award to the event player.
+  scriptblocks-badges: []
   notifications:
     enabled: true
     ability-gained: "/survival//success/New ability: <yellow>{name}</yellow> — {description}"
@@ -943,8 +969,11 @@ dragon-respawn:
   worlds: []
 
 distance_difficulty:
-  range: 500
+  range: 1000
   multiplier: 0.25
+  # Optional explicit selections. A profile is registered by a content pack
+  # and is never selected merely because that pack was loaded.
+  world-profiles: {}
 
 chat:
   format: "{prefix}{player}: {message}{suffix}"
@@ -1687,3 +1716,11 @@ item-grants:
       frequency: every
       if-missing: true
       items: ["stemcraft:homebound_charm"]
+
+scriptblocks:
+  # Exact "world,x,y,z" coordinates of wool tiles that a facilitator may hide briefly.
+  workshop-floor-tiles: []
+  # Exact "world;x;y;z" coordinates of redstone lamps a world script may switch.
+  stage-lamps: []
+  # Exact "world;x;y;z" coordinates of bare grass plots where script-owned mobs can plant.
+  garden-plots: []

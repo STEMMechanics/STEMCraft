@@ -43,6 +43,9 @@ import dev.stemcraft.api.service.web.WebService;
 import dev.stemcraft.api.service.web.WebServiceEndpointHandler;
 import dev.stemcraft.api.service.web.WebServiceEvent;
 import dev.stemcraft.api.service.web.WebServiceRequest;
+import dev.stemcraft.api.service.web.WebServiceStream;
+import dev.stemcraft.api.service.web.WebServiceStreamingEndpointHandler;
+import dev.stemcraft.service.web.WebPageComponents;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
@@ -93,6 +96,8 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -104,7 +109,6 @@ import java.util.concurrent.TimeoutException;
 public class WebServiceImpl extends BaseService implements WebService {
     private static final Gson GSON = new GsonBuilder().serializeNulls().create();
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
-    private static final String DEFAULT_INDEX_RESOURCE = "www/index.html";
     private static final String DEFAULT_ROBOTS_RESOURCE = "www/robots.txt";
     private static final String MAINTENANCE_MESSAGE = "Server is under maintenance. Please try again later.";
     private static final String SURVIVAL_MAIL_PATH = "/api/v1/survival/mail";
@@ -161,14 +165,17 @@ public class WebServiceImpl extends BaseService implements WebService {
         "stemcraft.voting.closed"
     );
     private File wwwRoot;
-    private HttpServer httpServer;
+    private volatile HttpServer httpServer;
+    private ExecutorService httpExecutor;
     private volatile Map<String, WebServiceEndpointHandler> endpointHandlers = Map.of();
+    private volatile Map<String, WebServiceStreamingEndpointHandler> streamingEndpointHandlers = Map.of();
     private volatile List<String> onlinePlayerNames = List.of();
     private final Object mailApiIdempotencyLock = new Object();
     private final Map<String, MailApiIdempotencyEntry> mailApiIdempotency = new LinkedHashMap<>();
     private String ip;
     private int port;
     private volatile boolean publicPlayersEnabled;
+    private volatile boolean logRequests;
     private volatile boolean mailApiEnabled;
     private volatile String mailApiKey = "";
     private volatile String mailApiSender = "Discord Rewards";
@@ -268,6 +275,25 @@ public class WebServiceImpl extends BaseService implements WebService {
             .register(plugin);
     }
 
+    /** Return the direct, IPv4-loopback editor origin, never a proxy or LAN origin. */
+    String localEditorOrigin() {
+        HttpServer server = httpServer;
+        if (server == null || !getConfigSection().getString("public-url", "").isBlank()) return "";
+        InetSocketAddress address = server.getAddress();
+        if (address.getAddress() == null || !"127.0.0.1".equals(address.getAddress().getHostAddress())) return "";
+        return "http://127.0.0.1:" + address.getPort();
+    }
+
+    InetSocketAddress editorListener() {
+        HttpServer server = httpServer;
+        return server == null ? null : server.getAddress();
+    }
+
+    String configuredEditorUrl() {
+        String url = getConfigSection().getString("public-url", "").trim();
+        return url.isEmpty() || url.startsWith("http://") || url.startsWith("https://") ? url : "http://" + url;
+    }
+
     /**
      * Check if the web server is currently running.
      *
@@ -313,7 +339,14 @@ public class WebServiceImpl extends BaseService implements WebService {
             return;
         }
 
-        ensureDefaultWebFile(DEFAULT_INDEX_RESOURCE, "index.html");
+        // Keep bundled website assets available from the configured web root
+        // without overwriting files that an operator has customised.
+        plugin.exportBundledDirectory("www/assets", wwwPath + "/assets");
+        // Keep the shared renderer and its styles in step with the server API.
+        // Branding assets such as logo.png and background images remain operator-owned.
+        for (String asset : WebPageComponents.VERSIONED_EDITOR_ASSETS) {
+            plugin.refreshBundledFile("www/assets/" + asset, wwwPath + "/assets/" + asset);
+        }
         ensureDefaultWebFile(DEFAULT_ROBOTS_RESOURCE, "robots.txt");
 
         port = getConfigSection().getInt("port", 8950);
@@ -322,7 +355,13 @@ public class WebServiceImpl extends BaseService implements WebService {
         try {
             httpServer = HttpServer.create(new InetSocketAddress(ip, port), 0);
             httpServer.createContext("/", new WebServiceHandler());
-            httpServer.setExecutor(null);
+            httpExecutor = Executors.newCachedThreadPool(runnable -> {
+                Thread thread = new Thread(runnable, "stemcraft-web-http");
+                thread.setDaemon(true);
+                return thread;
+            });
+            httpServer.setExecutor(httpExecutor);
+            registerEndpointHandler("/", this::handleHomepageEndpoint);
             registerEndpointHandler("/status", this::handleStatusEndpoint);
             registerEndpointHandler(SURVIVAL_MAIL_PATH, this::handleSurvivalMailEndpoint);
             httpServer.start();
@@ -333,6 +372,7 @@ public class WebServiceImpl extends BaseService implements WebService {
                 httpServer.stop(0);
             }
             httpServer = null;
+            shutdownHttpExecutor();
             api.messages().error("WEB_SERVER_START_FAILED", e, "error", e.getMessage());
         }
     }
@@ -341,10 +381,24 @@ public class WebServiceImpl extends BaseService implements WebService {
      * Stop the web server.
      */
     public void stop() {
-        if (httpServer != null) {
-            httpServer.stop(0);
-            httpServer = null;
+        HttpServer server = httpServer;
+        httpServer = null;
+        if (server != null) {
+            server.stop(0);
             api.messages().info("WEB_SERVER_STOPPED");
+        }
+        shutdownHttpExecutor();
+    }
+
+    private void shutdownHttpExecutor() {
+        ExecutorService executor = httpExecutor;
+        httpExecutor = null;
+        if (executor == null) return;
+        executor.shutdownNow();
+        try {
+            executor.awaitTermination(2, TimeUnit.SECONDS);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -372,6 +426,15 @@ public class WebServiceImpl extends BaseService implements WebService {
         updated.put(path, handler);
         endpointHandlers = Collections.unmodifiableMap(updated);
         api.messages().debug("WEB_SERVER_REGISTERED_ENDPOINT", "path", path);
+    }
+
+    @Override
+    public synchronized void registerStreamingEndpointHandler(@NotNull String path,
+                                                               @NotNull WebServiceStreamingEndpointHandler handler) {
+        Map<String, WebServiceStreamingEndpointHandler> updated = new LinkedHashMap<>(streamingEndpointHandlers);
+        updated.put(path, handler);
+        streamingEndpointHandlers = Collections.unmodifiableMap(updated);
+        api.messages().debug("WEB_SERVER_REGISTERED_ENDPOINT", "path", path + " (stream)");
     }
 
     /** {@inheritDoc} */
@@ -759,6 +822,31 @@ public class WebServiceImpl extends BaseService implements WebService {
         private boolean isEnabled(@NotNull String eventType) {
             return events.getOrDefault(eventType.toLowerCase(Locale.ROOT), false);
         }
+    }
+
+    Object handleHomepageEndpoint(@NotNull WebServiceRequest request) {
+        if (!"/".equals(request.path())) return null;
+        if (!"GET".equalsIgnoreCase(request.method()) && !"HEAD".equalsIgnoreCase(request.method())) {
+            return Map.of(
+                "responseCode", 405,
+                "contentType", "text/plain; charset=utf-8",
+                "body", "Method not allowed"
+            );
+        }
+
+        String javaAddress = configuredHomepageValue("java-address");
+        String bedrockAddress = configuredHomepageValue("bedrock-address");
+        String aboutUrl = configuredHomepageValue("about-url");
+        String discordUrl = configuredHomepageValue("discord-url");
+        return Map.of(
+            "responseCode", 200,
+            "contentType", "text/html; charset=utf-8",
+            "body", WebPageComponents.landingPage(javaAddress, bedrockAddress, aboutUrl, discordUrl)
+        );
+    }
+
+    private @NotNull String configuredHomepageValue(@NotNull String key) {
+        return Objects.requireNonNullElse(getConfigSection().getString("homepage." + key, ""), "").trim();
     }
 
     Object handleStatusEndpoint(@NotNull WebServiceRequest request) {
@@ -1429,12 +1517,8 @@ public class WebServiceImpl extends BaseService implements WebService {
     public @NotNull String getPublicUrl() {
         loadSettings();
 
-        String publicUrl = getConfigSection().getString("public-url", "").trim();
+        String publicUrl = configuredEditorUrl();
         if(!publicUrl.isEmpty()) {
-            if(!publicUrl.startsWith("http://") && !publicUrl.startsWith("https://")) {
-                publicUrl = "http://" + publicUrl;
-            }
-
             if(publicUrl.endsWith("/")) {
                 publicUrl = publicUrl.substring(0, publicUrl.length() - 1);
             }
@@ -1456,6 +1540,7 @@ public class WebServiceImpl extends BaseService implements WebService {
     void loadSettings() {
         port = getConfigSection().getInt("port", 8950);
         ip = getConfigSection().getString("ip", "127.0.0.1");
+        logRequests = getConfigSection().getBoolean("log-requests", false);
         publicPlayersEnabled = getConfigSection().getBoolean("status.players.enabled", false);
         mailApiEnabled = getConfigSection().getBoolean("mail-api.enabled", false);
         String configuredMailApiKey = Objects.requireNonNullElse(
@@ -1577,11 +1662,12 @@ public class WebServiceImpl extends BaseService implements WebService {
         public void handle(HttpExchange exchange) throws IOException {
             String path = exchange.getRequestURI().getPath();
             try {
-                // Log before parsing so a bad request cannot fail silently.
-                api.messages().info("WEB_SERVER_REQUEST",
-                    "method", exchange.getRequestMethod(),
-                    "path", redactSensitivePath(path),
-                    "ip", exchange.getRemoteAddress().toString());
+                if (logRequests) {
+                    api.messages().info("WEB_SERVER_REQUEST",
+                        "method", exchange.getRequestMethod(),
+                        "path", redactSensitivePath(path),
+                        "ip", exchange.getRemoteAddress().toString());
+                }
                 handleRequest(exchange, path);
             } catch (IOException | RuntimeException | LinkageError failure) {
                 api.messages().error("WEB_SERVER_REQUEST_FAILED", failure,
@@ -1637,6 +1723,11 @@ public class WebServiceImpl extends BaseService implements WebService {
                 return;
             }
 
+            for (var e : streamingEndpointHandlers.entrySet()) {
+                if (request.path().startsWith(e.getKey())
+                    && handleStreamingRequest(exchange, request, e.getValue())) return;
+            }
+
             for (var e : endpointHandlers.entrySet()) {
                 if (request.path().startsWith(e.getKey())) {
                     Object result = e.getValue().handle(request);
@@ -1647,12 +1738,15 @@ public class WebServiceImpl extends BaseService implements WebService {
             }
 
             if (Files.isDirectory(requested, LinkOption.NOFOLLOW_LINKS)) {
-                Path index = requested.resolve("index.html").normalize();
-                if (!index.startsWith(root) || !Files.isRegularFile(index, LinkOption.NOFOLLOW_LINKS)) {
-                    sendErrorResponse(exchange, 403, "Directory listing not permitted");
-                    return;
-                }
-                requested = index;
+                sendErrorResponse(exchange, 403, "Directory listing not permitted");
+                return;
+            }
+
+            String requestedName = requested.getFileName() == null
+                ? "" : requested.getFileName().toString().toLowerCase(Locale.ROOT);
+            if (requestedName.endsWith(".html") || requestedName.endsWith(".htm")) {
+                sendErrorResponse(exchange, 404, "HTML documents are rendered by the web service.");
+                return;
             }
 
             if (!Files.exists(requested, LinkOption.NOFOLLOW_LINKS)) {
@@ -1662,9 +1756,23 @@ public class WebServiceImpl extends BaseService implements WebService {
 
             // Serve the requested file (streaming, not readAllBytes)
             String contentType = Files.probeContentType(requested);
-            if (contentType == null) contentType = "application/octet-stream";
+            if (contentType == null || "application/octet-stream".equals(contentType)) {
+                String name = requested.getFileName().toString().toLowerCase(Locale.ROOT);
+                if (name.endsWith(".png")) contentType = "image/png";
+                else if (name.endsWith(".webp")) contentType = "image/webp";
+                else if (name.endsWith(".svg")) contentType = "image/svg+xml";
+                else if (name.endsWith(".css")) contentType = "text/css; charset=utf-8";
+                else if (name.endsWith(".js")) contentType = "text/javascript; charset=utf-8";
+                else if (name.endsWith(".woff2")) contentType = "font/woff2";
+                else if (name.endsWith(".woff")) contentType = "font/woff";
+                else if (name.endsWith(".ttf")) contentType = "font/ttf";
+                else if (contentType == null) contentType = "application/octet-stream";
+            }
 
             exchange.getResponseHeaders().set("Content-Type", contentType);
+            if (requestedName.endsWith(".css") || requestedName.endsWith(".js")) {
+                exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            }
             long size = Files.size(requested);
             if (!beginResponse(exchange, 200, size)) return;
 
@@ -1673,11 +1781,31 @@ public class WebServiceImpl extends BaseService implements WebService {
             }
         }
 
+        private boolean handleStreamingRequest(HttpExchange exchange,
+                                               WebServiceRequest request,
+                                               WebServiceStreamingEndpointHandler handler) throws IOException {
+            ExchangeStream stream = new ExchangeStream(exchange);
+            boolean handled;
+            try {
+                handled = handler.handle(request, stream);
+            } catch (IOException failure) {
+                // A peer closing an SSE connection is normal. ExchangeStream marks itself
+                // closed when a write fails, so only propagate IO failures while it remains open.
+                if (stream.isOpen()) throw failure;
+                handled = true;
+            }
+            if (handled) stream.close();
+            return handled;
+        }
+
         private static String redactSensitivePath(String path) {
-            if (!path.startsWith("/quests/editor/")) return path;
-            String remainder = path.substring("/quests/editor/".length());
+            if (!path.startsWith("/editor/")) return path;
+            String prefix = "/editor/";
+            String remainder = path.substring(prefix.length());
             int slash = remainder.indexOf('/');
-            return "/quests/editor/[redacted]" + (slash < 0 ? "" : remainder.substring(slash));
+            String firstSegment = slash < 0 ? remainder : remainder.substring(0, slash);
+            if (firstSegment.length() < 24 || !firstSegment.matches("[A-Za-z0-9_-]+")) return path;
+            return prefix + "[redacted]" + (slash < 0 ? "" : remainder.substring(slash));
         }
 
         private void writeEndpointResponse(HttpExchange exchange, Object result) throws IOException {
@@ -1773,6 +1901,62 @@ public class WebServiceImpl extends BaseService implements WebService {
             }
             exchange.sendResponseHeaders(statusCode, length == 0 ? -1 : length);
             return length > 0;
+        }
+    }
+
+    /** Lazy response writer so an authenticated streaming handler can decline a request. */
+    private static final class ExchangeStream implements WebServiceStream {
+        private final HttpExchange exchange;
+        private OutputStream output;
+        private boolean started;
+        private boolean open = true;
+
+        private ExchangeStream(HttpExchange exchange) {
+            this.exchange = exchange;
+        }
+
+        @Override
+        public synchronized void send(@NotNull String event, @NotNull String data) throws IOException {
+            if (!open) throw new IOException("SSE connection is closed");
+            try {
+                if (!started) {
+                    exchange.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+                    exchange.getResponseHeaders().set("Cache-Control", "no-cache, no-store");
+                    exchange.getResponseHeaders().set("Connection", "keep-alive");
+                    exchange.getResponseHeaders().set("X-Accel-Buffering", "no");
+                    exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+                    exchange.sendResponseHeaders(200, 0);
+                    output = exchange.getResponseBody();
+                    started = true;
+                }
+
+                String safeEvent = event.replace("\r", "").replace("\n", "");
+                String safeData = data == null ? "" : data.replace("\r", "");
+                StringBuilder payload = new StringBuilder("event: ").append(safeEvent).append('\n');
+                for (String line : safeData.split("\n", -1)) payload.append("data: ").append(line).append('\n');
+                payload.append('\n');
+                output.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+                output.flush();
+            } catch (IOException exception) {
+                open = false;
+                throw exception;
+            }
+        }
+
+        @Override
+        public boolean isOpen() {
+            return open;
+        }
+
+        private synchronized void close() {
+            open = false;
+            if (output != null) {
+                try {
+                    output.close();
+                } catch (IOException ignored) {
+                    // The HTTP exchange is closing already.
+                }
+            }
         }
     }
 

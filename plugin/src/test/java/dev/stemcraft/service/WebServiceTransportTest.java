@@ -6,7 +6,12 @@ import dev.stemcraft.api.command.Command;
 import dev.stemcraft.api.command.CommandBuilder;
 import dev.stemcraft.api.command.CommandContext;
 import dev.stemcraft.api.command.CommandExecutor;
+import dev.stemcraft.api.config.ConfigFile;
 import dev.stemcraft.api.config.ConfigSection;
+import dev.stemcraft.api.service.editor.EditorWebModule;
+import dev.stemcraft.api.service.editor.EditorWebResponse;
+import dev.stemcraft.api.service.editor.WebView;
+import dev.stemcraft.api.service.editor.WebViewEmpty;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,6 +30,10 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -35,6 +44,7 @@ import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -44,6 +54,7 @@ class WebServiceTransportTest {
     private STEMCraft plugin;
     private STEMCraftAPI api;
     private WebServiceImpl service;
+    private ConfigSection settings;
 
     @BeforeEach
     void setUp() {
@@ -52,7 +63,7 @@ class WebServiceTransportTest {
         api = mock(STEMCraftAPI.class, RETURNS_DEEP_STUBS);
         when(plugin.getServer()).thenReturn(server);
         when(plugin.getDataFolder()).thenReturn(dataFolder.toFile());
-        ConfigSection settings = mock(ConfigSection.class);
+        settings = mock(ConfigSection.class);
         when(settings.getString("path", "www")).thenReturn("www");
         when(settings.getString("ip", "127.0.0.1")).thenReturn("127.0.0.1");
         when(settings.getString("public-url", "")).thenReturn("");
@@ -94,6 +105,20 @@ class WebServiceTransportTest {
     }
 
     @Test
+    void requestLoggingIsOffByDefaultAndCanBeEnabledWithoutRestart() throws Exception {
+        service.start();
+        assertEquals(200, get("/").statusCode());
+        verify(api.messages(), never()).info(eq("WEB_SERVER_REQUEST"),
+            eq("method"), eq("GET"), eq("path"), eq("/"), eq("ip"), anyString());
+
+        when(settings.getBoolean("log-requests", false)).thenReturn(true);
+        service.loadSettings();
+        assertEquals(200, get("/").statusCode());
+        verify(api.messages()).info(eq("WEB_SERVER_REQUEST"),
+            eq("method"), eq("GET"), eq("path"), eq("/"), eq("ip"), anyString());
+    }
+
+    @Test
     void encodedPercentInAValidFileNameDoesNotDropTheConnection() throws Exception {
         Path root = Files.createDirectories(dataFolder.resolve("www"));
         Files.writeString(root.resolve("percent%.txt"), "percent file");
@@ -106,28 +131,28 @@ class WebServiceTransportTest {
     }
 
     @Test
-    void rootServesTheBundledLandingPageWhenNoCustomIndexExists() throws Exception {
-        when(plugin.getResource("www/index.html"))
-            .thenAnswer(invocation -> getClass().getResourceAsStream("/www/index.html"));
+    void rootServesTheGeneratedLandingPage() throws Exception {
         service.start();
 
         HttpResponse<String> response = get("/");
 
         assertEquals(200, response.statusCode());
-        assertTrue(response.body().contains("play.stemcraft.com.au"));
-        assertTrue(response.body().contains("Connect to the server"));
+        assertTrue(response.body().contains("Join the server"));
+        assertTrue(response.body().contains("Connection details are not configured"));
     }
 
     @Test
-    void rootServesACustomIndexInsteadOfRejectingTheDirectory() throws Exception {
+    void rootDoesNotServeCustomHtmlDocuments() throws Exception {
         Path root = Files.createDirectories(dataFolder.resolve("www"));
         Files.writeString(root.resolve("index.html"), "<html>custom landing page</html>");
         service.start();
 
         HttpResponse<String> response = get("/");
+        HttpResponse<String> directFile = get("/index.html");
 
         assertEquals(200, response.statusCode());
-        assertEquals("<html>custom landing page</html>", response.body());
+        assertTrue(response.body().contains("Join the server"));
+        assertEquals(404, directFile.statusCode());
     }
 
     @Test
@@ -168,6 +193,19 @@ class WebServiceTransportTest {
 
         assertEquals(200, response.statusCode());
         assertEquals("plus file", response.body());
+    }
+
+    @Test
+    void editorCodeAssetsAreNotCachedAcrossPluginUpdates() throws Exception {
+        Path assets = Files.createDirectories(dataFolder.resolve("www/assets"));
+        Files.writeString(assets.resolve("editor.js"), "current renderer");
+        service.start();
+
+        HttpResponse<String> response = get("/assets/editor.js");
+
+        assertEquals(200, response.statusCode());
+        assertEquals("current renderer", response.body());
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow());
     }
 
     @Test
@@ -218,6 +256,174 @@ class WebServiceTransportTest {
         assertEquals(200, response.statusCode());
         assertEquals("application/octet-stream", response.headers().firstValue("Content-Type").orElseThrow());
         assertEquals("download body", response.body());
+    }
+
+    @Test
+    void longLivedStreamingEndpointDoesNotBlockNormalRequests() throws Exception {
+        CountDownLatch opened = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        service.registerStreamingEndpointHandler("/stream", (request, stream) -> {
+            stream.send("ready", "{}");
+            opened.countDown();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+            }
+            return true;
+        });
+        service.start();
+
+        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+        CompletableFuture<HttpResponse<String>> streamResponse = client.sendAsync(
+            HttpRequest.newBuilder(URI.create(service.getPublicUrl() + "/stream"))
+                .timeout(Duration.ofSeconds(5)).GET().build(),
+            HttpResponse.BodyHandlers.ofString());
+
+        assertTrue(opened.await(2, TimeUnit.SECONDS));
+        assertEquals(200, get("/status").statusCode());
+
+        release.countDown();
+        assertEquals(200, streamResponse.get(3, TimeUnit.SECONDS).statusCode());
+    }
+
+    @Test
+    void editorExchangesTokenUrlForCookieAndUsesCleanApiUrls() throws Exception {
+        when(api.web()).thenReturn(service);
+        when(plugin.getLogger()).thenReturn(Logger.getLogger("web-service-test"));
+        EditorWebServiceImpl editor = new EditorWebServiceImpl(plugin, api);
+        editor.registerModule(new EditorWebModule() {
+            @Override public String id() { return "packs"; }
+            @Override public String title() { return "Packs"; }
+            @Override public String icon() { return "P"; }
+            @Override public String description() { return "Test packs"; }
+            @Override public String readPermission() { return ""; }
+            @Override public String writePermission() { return ""; }
+            @Override public WebView view(dev.stemcraft.api.service.editor.EditorWebContext context,
+                                          dev.stemcraft.api.service.web.WebServiceRequest request) {
+                return new WebView("panel", "Packs", "", false,
+                    List.of(new WebViewEmpty("Nothing to show.")));
+            }
+            @Override public EditorWebResponse handle(dev.stemcraft.api.service.editor.EditorWebContext context,
+                                                       String path, dev.stemcraft.api.service.web.WebServiceRequest request) {
+                return new EditorWebResponse(200, "text/plain; charset=utf-8", "ok");
+            }
+        });
+        editor.onEnable();
+        service.start();
+
+        Player player = server.addPlayer("EditorUser");
+        String tokenUrl = editor.createSession(player);
+        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+        HttpResponse<String> login = client.send(
+            HttpRequest.newBuilder(URI.create(tokenUrl)).timeout(Duration.ofSeconds(3)).GET().build(),
+            HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(303, login.statusCode());
+        String cookie = login.headers().firstValue("Set-Cookie").orElseThrow().split(";", 2)[0];
+        assertEquals("/editor", login.headers().firstValue("Location").orElseThrow());
+
+        HttpRequest cleanPage = HttpRequest.newBuilder(URI.create(service.getPublicUrl() + "/editor"))
+            .header("Cookie", cookie).timeout(Duration.ofSeconds(3)).GET().build();
+        HttpResponse<String> editorPage = client.send(cleanPage, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, editorPage.statusCode());
+        assertTrue(editorPage.body().contains("/assets/editor.js"));
+        assertFalse(editorPage.body().contains("editor.html"));
+
+        HttpRequest modules = HttpRequest.newBuilder(URI.create(service.getPublicUrl() + "/editor/api/modules"))
+            .header("Cookie", cookie).timeout(Duration.ofSeconds(3)).GET().build();
+        HttpResponse<String> moduleResponse = client.send(modules, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, moduleResponse.statusCode());
+        assertTrue(moduleResponse.body().contains("packs"));
+        assertTrue(moduleResponse.body().contains("components"));
+
+        HttpRequest tokenApi = HttpRequest.newBuilder(URI.create(tokenUrl + "/api/packs/data"))
+            .header("Cookie", cookie).timeout(Duration.ofSeconds(3)).GET().build();
+        assertEquals(404, client.send(tokenApi, HttpResponse.BodyHandlers.ofString()).statusCode());
+
+        editor.onDisable();
+    }
+
+    @Test
+    void localEditorRequiresCodeAndUsesExpiringCookieWithoutAConsoleLink() throws Exception {
+        String code = "0123456789abcdef0123456789abcdef";
+        when(api.web()).thenReturn(service);
+        when(plugin.web()).thenReturn(service);
+        when(plugin.getLogger()).thenReturn(Logger.getLogger("web-service-test"));
+        ConfigSection editorSettings = mock(ConfigSection.class);
+        when(editorSettings.getBoolean("local-test.enabled", false)).thenReturn(true);
+        when(editorSettings.getString("local-test.code", "")).thenReturn(code);
+        ConfigFile root = mock(ConfigFile.class);
+        when(api.config().load("config.yml")).thenReturn(root);
+        when(root.isSection("editor-web")).thenReturn(true);
+        when(root.getSection("editor-web", false)).thenReturn(editorSettings);
+        EditorWebServiceImpl editor = new EditorWebServiceImpl(plugin, api);
+        editor.onEnable();
+        service.start();
+
+        try {
+            assertEquals(200, get("/editor").statusCode());
+            assertTrue(get("/editor").body().contains("Local editor code"));
+            assertEquals(403, get("/editor/api/modules").statusCode());
+            HttpClient client = HttpClient.newHttpClient();
+            String origin = service.getPublicUrl();
+            java.util.function.Function<String, HttpRequest> login = value ->
+                HttpRequest.newBuilder(URI.create(origin + "/editor/local-login"))
+                    .timeout(Duration.ofSeconds(3))
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .header("Origin", origin)
+                    .POST(HttpRequest.BodyPublishers.ofString("code=" + value)).build();
+
+            assertEquals(403, client.send(login.apply("incorrect"), HttpResponse.BodyHandlers.ofString()).statusCode());
+            HttpResponse<String> result = client.send(login.apply(code), HttpResponse.BodyHandlers.ofString());
+            assertEquals(303, result.statusCode());
+            assertEquals("/editor", result.headers().firstValue("Location").orElseThrow());
+            String session = result.headers().firstValue("Set-Cookie").orElseThrow();
+            assertTrue(session.contains("Max-Age=3600"));
+            assertTrue(session.contains("HttpOnly"));
+            assertTrue(session.contains("SameSite=Strict"));
+            HttpRequest modules = HttpRequest.newBuilder(URI.create(origin + "/editor/api/modules"))
+                .header("Cookie", session.split(";", 2)[0]).timeout(Duration.ofSeconds(3)).GET().build();
+            assertEquals(200, client.send(modules, HttpResponse.BodyHandlers.ofString()).statusCode());
+
+            when(editorSettings.getBoolean("local-test.enabled", false)).thenReturn(false);
+            editor.onReload();
+            assertEquals(403, client.send(modules, HttpResponse.BodyHandlers.ofString()).statusCode());
+            assertEquals(403, get("/editor").statusCode());
+        } finally {
+            editor.onDisable();
+        }
+    }
+
+    @Test
+    void openEditorIsLocalReadOnlyAndDoesNotExposeRawApi() throws Exception {
+        when(api.web()).thenReturn(service);
+        when(plugin.web()).thenReturn(service);
+        ConfigFile root = mock(ConfigFile.class);
+        when(api.config().load("config.yml")).thenReturn(root);
+        when(root.getString("web-server.editor.auth-type", "")).thenReturn("open");
+        EditorWebServiceImpl editor = new EditorWebServiceImpl(plugin, api);
+        editor.onEnable();
+        service.start();
+        try {
+            HttpResponse<String> page = get("/editor");
+            assertEquals(200, page.statusCode());
+            assertTrue(page.body().contains("Changes cannot be saved"));
+            assertTrue(page.headers().firstValue("Set-Cookie").isEmpty());
+            assertTrue(get("/editor/api/modules").body().contains("\"writable\":false"));
+            assertEquals(403, get("/editor/api/components/data").statusCode());
+            assertEquals(403, get("/editor/api/packs/view").statusCode());
+            assertEquals(403, get("/editor/api/events").statusCode());
+            HttpRequest save = HttpRequest.newBuilder(URI.create(service.getPublicUrl() + "/editor/api/components/view"))
+                .header("Origin", service.getPublicUrl()).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+            assertEquals(403, HttpClient.newHttpClient().send(save, HttpResponse.BodyHandlers.ofString()).statusCode());
+
+            when(root.getString("web-server.editor.auth-type", "")).thenReturn("link");
+            editor.onReload();
+            assertEquals(403, get("/editor").statusCode());
+        } finally {
+            editor.onDisable();
+        }
     }
 
     @Test

@@ -1,5 +1,7 @@
 package dev.stemcraft.service;
 
+import dev.stemcraft.api.service.config.ConfigChangeOrigin;
+import dev.stemcraft.api.service.config.ConfigSubscription;
 import dev.stemcraft.STEMCraft;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.config.ConfigSection;
@@ -69,6 +71,7 @@ public class SelectionServiceImpl extends BaseService implements SelectionServic
     private boolean advancedGridEnabled;
     private double gridPointSpacing;
     private long maxSelectionSize;
+    private ConfigSubscription liveSettings = ConfigSubscription.noop();
 
     public SelectionServiceImpl(STEMCraft plugin, STEMCraftAPI api) {
         super(plugin, api);
@@ -91,6 +94,13 @@ public class SelectionServiceImpl extends BaseService implements SelectionServic
         reloadConfig();
         registerCommands();
         start();
+        if (api.config() != null) {
+            var root = api.config().load("config.yml", false);
+            if (root != null) liveSettings = api.config().onChange(root, event -> {
+                if ((event.origin() == ConfigChangeOrigin.EDITOR || event.origin() == ConfigChangeOrigin.EXTERNAL)
+                    && getConfigPathCandidates().stream().anyMatch(event::affects)) onReload();
+            });
+        }
     }
 
     @Override
@@ -102,6 +112,8 @@ public class SelectionServiceImpl extends BaseService implements SelectionServic
 
     @Override
     public void onDisable() {
+        liveSettings.close();
+        liveSettings = ConfigSubscription.noop();
         api.tasks().cancel(TASK_ID);
         clearHighlights("");
         previewCache.clear();

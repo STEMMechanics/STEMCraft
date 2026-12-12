@@ -1,10 +1,13 @@
 package dev.stemcraft.minigame.quake;
 
+import dev.stemcraft.minigame.MinigameEditorDefinition.Setting;
+import dev.stemcraft.minigame.MinigameEditorDefinition;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.config.ConfigFile;
 import dev.stemcraft.api.config.ConfigSection;
 import dev.stemcraft.api.minigame.MiniGame;
 import dev.stemcraft.api.minigame.MiniGameArena;
+import dev.stemcraft.minigame.MiniGameConfigSupport;
 import dev.stemcraft.minigame.BaseMiniGame;
 import dev.stemcraft.minigame.MiniGameHudConfigSupport;
 import org.bukkit.World;
@@ -33,16 +36,29 @@ public final class QuakeMiniGame extends BaseMiniGame {
         game.registerArenaPlaceholder("winner", (a, _, _) -> a == null ? "-" : a.get("winner", String.class, "-"));
         game.registerPlayerPlaceholder("progress", (_, _, p) -> p == null ? "-" : handler.progress(p.arena(), p.getPlayer()));
         game.registerArenaPlaceholder("kill-target", (a, _, _) -> a == null ? "-" : Integer.toString(settings(a).killTarget));
-        configFile = api.config().load(NAMESPACE + ".yml");
+        configFile = MiniGameConfigSupport.loadFile(api, NAMESPACE, true);
         if (configFile == null) throw new IllegalStateException("Cannot load " + NAMESPACE + ".yml");
-        configureRewards(game, configFile);
-        MiniGameHudConfigSupport.applyTimedRound(game, configFile, TITLE, List.of(
-                ":swords: <white>Kills</white> <red>{player:kills}</red><white> / </white><yellow>{arena:kill-target}</yellow>",
-                ":skeleton_head_front: <white>Deaths</white> <red>{player:deaths}</red>"));
+        applySettings();
         handler.registerListeners();
         new QuakeCommand(api, this).register();
         config = new QuakeConfig(api, this, configFile);
         config.loadArenas();
+        watchConfigWhenSafe(configFile, game, this::reloadFromConfig);
+    }
+
+    private void applySettings() {
+        configureRewards(game, configFile);
+        MiniGameHudConfigSupport.applyTimedRound(game, configFile, TITLE, List.of(
+                ":swords: <white>Kills</white> <red>{player:kills}</red><white> / </white><yellow>{arena:kill-target}</yellow>",
+                ":skeleton_head_front: <white>Deaths</white> <red>{player:deaths}</red>"));
+    }
+
+    private boolean reloadFromConfig() {
+        if (!reloadConfigFile(configFile)) return false;
+        applySettings();
+        unloadArenas(game);
+        config.loadArenas();
+        return true;
     }
 
     @Override
@@ -72,5 +88,15 @@ public final class QuakeMiniGame extends BaseMiniGame {
     void delete(MiniGameArena arena) {
         game.removeArena(arena.id());
         config.delete(arena.id());
+    }
+
+    @Override public MinigameEditorDefinition editorDefinition() {
+        return new MinigameEditorDefinition(NAMESPACE, TITLE, configFile, java.util.List.of(
+            Setting.text("name", "Arena name", "Arena details", 80),
+            Setting.integer("min-players", "Minimum players to start", "Arena details", 1, 64),
+            Setting.integer("countdown", "Lobby countdown (seconds)", "Round timing", 1, 60, 30),
+            Setting.integer("round-seconds", "Round length (seconds)", "Round timing", 1, 3600),
+            Setting.integer("kill-target", "Eliminations to win", "Game rules", 1, 1000, 20),
+            Setting.integer("reload-ticks", "Reload time (ticks)", "Game rules", 5, 200, 30)), MinigameEditorDefinition.rewards(configFile));
     }
 }

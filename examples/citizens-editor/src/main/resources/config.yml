@@ -1,0 +1,3 @@
+# List exact loaded world names (up to six). Hidden and staff worlds should stay off this list.
+# World Tour uses each listed world's spawn, only while it has safe footing and space.
+workshop-tour-worlds: []

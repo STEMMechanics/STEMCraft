@@ -1,0 +1,4 @@
+Blockly 12.5.1 (Apache-2.0)
+https://www.npmjs.com/package/blockly/v/12.5.1
+Package integrity: sha512-etXLpUtEkcRibHGwIJ4BsvnIzMJJs0C0yPIjE/W0NCtj8ACha/a7Q9n7Ib6+j7N4EzQ0p28YPZMnypi5pNIj1g==
+The upstream browser core, English messages, and media are included unchanged.

@@ -20,6 +20,8 @@
 
 package dev.stemcraft.feature;
 
+import dev.stemcraft.api.service.config.ConfigChangeOrigin;
+import dev.stemcraft.api.service.config.ConfigSubscription;
 import dev.stemcraft.STEMCraft;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.config.ConfigFile;
@@ -39,6 +41,7 @@ public abstract class BaseFeature {
     private ConfigSection configSection;
     private ConfigFile rootConfigSection;
     private String resolvedConfigPath;
+    private ConfigSubscription liveSettings = ConfigSubscription.noop();
 
     /**
      * Constructor for BaseFeature.
@@ -59,6 +62,27 @@ public abstract class BaseFeature {
      */
     public void onReload() {
         resetConfigCache();
+    }
+
+    /** Owners must opt in and make onReload safe to run during gameplay. */
+    public boolean supportsLiveSettings() { return false; }
+
+    /** Whether this owner should stay loaded while its feature is switched off. */
+    public boolean canEnableLive() { return false; }
+
+    public final void startLiveSettings() {
+        if (!supportsLiveSettings()) return;
+        stopLiveSettings();
+        var paths = getConfigPathCandidates();
+        liveSettings = api.config().onChange(getRootConfigSection(), event -> {
+            if ((event.origin() == ConfigChangeOrigin.EDITOR || event.origin() == ConfigChangeOrigin.EXTERNAL)
+                && paths.stream().anyMatch(event::affects)) onReload();
+        });
+    }
+
+    public final void stopLiveSettings() {
+        liveSettings.close();
+        liveSettings = ConfigSubscription.noop();
     }
 
     /** Called when all pending feature state should be persisted without disabling it. */

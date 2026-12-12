@@ -1,5 +1,7 @@
 package dev.stemcraft.minigame.tntrun;
 
+import dev.stemcraft.minigame.MinigameEditorDefinition.Setting;
+import dev.stemcraft.minigame.MinigameEditorDefinition;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.config.ConfigFile;
 import dev.stemcraft.api.config.ConfigSection;
@@ -10,6 +12,7 @@ import dev.stemcraft.api.minigame.MiniGamePlayer;
 import dev.stemcraft.api.model.SCRegion;
 import dev.stemcraft.api.util.StringUtil;
 import dev.stemcraft.exception.MiniGameInvalidArenaConfigException;
+import dev.stemcraft.minigame.MiniGameConfigSupport;
 import dev.stemcraft.minigame.BaseMiniGame;
 import dev.stemcraft.minigame.MiniGameHudConfigSupport;
 import lombok.Getter;
@@ -63,7 +66,7 @@ public class TntRunMiniGame extends BaseMiniGame {
             .registerPlayerPlaceholder("state", (arena, team, player) -> player == null ? "out" : playerState(player))
             .registerPlayerPlaceholder("grid-slot", (arena, team, player) -> player == null ? "-" : gridSlot(player));
 
-        configFile = api.config().load("tntrun.yml");
+        configFile = MiniGameConfigSupport.loadFile(api, "tntrun", true);
         if (configFile == null) {
             api.messages().warn("TNT Run config could not be loaded.");
             return;
@@ -75,6 +78,7 @@ public class TntRunMiniGame extends BaseMiniGame {
 
         new TntRunCommand(api, this).onEnable();
         loadArenas();
+        watchConfigWhenSafe(configFile, minigame, this::reloadFromConfig);
     }
 
     private @NotNull Map<MiniGameArena.ArenaStatus, MiniGameHudConfigSupport.HudDefinition> defaultHudDefinitions() {
@@ -359,5 +363,15 @@ public class TntRunMiniGame extends BaseMiniGame {
 
     private @Nullable Player player(@NotNull UUID uuid) {
         return Bukkit.getPlayer(uuid);
+    }
+
+    @Override public MinigameEditorDefinition editorDefinition() {
+        return new MinigameEditorDefinition("tntrun", "TNT Run", configFile, java.util.List.of(
+            Setting.text("name", "Arena name", "Arena details", 80),
+            Setting.integer("min-players", "Minimum players to start", "Arena details", 1, 64),
+            Setting.integer("start-countdown-seconds", "Lobby countdown (seconds)", "Round timing", 1, 60, 30),
+            Setting.integer("round-seconds", "Round length (seconds)", "Round timing", 1, 3600),
+            Setting.integer("ending-seconds", "Results screen (seconds)", "Round timing", 1, 300),
+            Setting.integer("fade-delay-ticks", "Floor block vanish delay (ticks)", "Game rules", 1, 200)), MinigameEditorDefinition.rewards(configFile));
     }
 }

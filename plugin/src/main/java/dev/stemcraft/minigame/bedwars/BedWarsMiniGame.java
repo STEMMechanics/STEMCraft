@@ -1,5 +1,7 @@
 package dev.stemcraft.minigame.bedwars;
 
+import dev.stemcraft.minigame.MinigameEditorDefinition.Setting;
+import dev.stemcraft.minigame.MinigameEditorDefinition;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.config.ConfigFile;
 import dev.stemcraft.api.config.ConfigSection;
@@ -15,6 +17,7 @@ import dev.stemcraft.api.service.playerstats.PlayerStatDefinition;
 import dev.stemcraft.api.util.PlaceholderUtil;
 import dev.stemcraft.api.util.StringUtil;
 import dev.stemcraft.exception.MiniGameInvalidArenaConfigException;
+import dev.stemcraft.minigame.MiniGameConfigSupport;
 import dev.stemcraft.minigame.BaseMiniGame;
 import dev.stemcraft.minigame.MiniGameHudConfigSupport;
 import dev.stemcraft.service.minigame.MiniGameTeamSelectionSupport;
@@ -95,7 +98,7 @@ public class BedWarsMiniGame extends BaseMiniGame {
 
         registerStats();
 
-        configFile = api.config().load("bedwars.yml");
+        configFile = MiniGameConfigSupport.loadFile(api, "bedwars", true);
         if (configFile == null) {
             api.messages().warn("BedWars config could not be loaded.");
             return;
@@ -108,6 +111,7 @@ public class BedWarsMiniGame extends BaseMiniGame {
 
         new BedWarsCommand(api, this).onEnable();
         loadArenas();
+        watchConfigWhenSafe(configFile, minigame, this::reloadFromConfig);
     }
 
     private @NotNull Map<MiniGameArena.ArenaStatus, MiniGameHudConfigSupport.HudDefinition> defaultHudDefinitions() {
@@ -783,5 +787,14 @@ public class BedWarsMiniGame extends BaseMiniGame {
                 default -> "&f" + name;
             };
         }
+    }
+
+    @Override public MinigameEditorDefinition editorDefinition() {
+        return new MinigameEditorDefinition("bedwars", "Bed Wars", configFile, java.util.List.of(
+            Setting.text("name", "Arena name", "Arena details", 80),
+            Setting.integer("min-players", "Minimum players to start", "Arena details", 1, 64),
+            Setting.integer("start-countdown-seconds", "Lobby countdown (seconds)", "Round timing", 1, 60, 30),
+            Setting.integer("round-seconds", "Round length (seconds)", "Round timing", 1, 3600),
+            Setting.integer("ending-seconds", "Results screen (seconds)", "Round timing", 1, 300)), MinigameEditorDefinition.rewards(configFile));
     }
 }

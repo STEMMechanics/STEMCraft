@@ -1,5 +1,7 @@
 package dev.stemcraft.minigame.minefield;
 
+import dev.stemcraft.minigame.MinigameEditorDefinition.Setting;
+import dev.stemcraft.minigame.MinigameEditorDefinition;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.config.ConfigFile;
 import dev.stemcraft.api.config.ConfigSection;
@@ -10,6 +12,7 @@ import dev.stemcraft.api.model.SCRegion;
 import dev.stemcraft.service.region.RegionLocationSupport;
 import dev.stemcraft.api.util.StringUtil;
 import dev.stemcraft.exception.MiniGameInvalidArenaConfigException;
+import dev.stemcraft.minigame.MiniGameConfigSupport;
 import dev.stemcraft.minigame.BaseMiniGame;
 import dev.stemcraft.minigame.MiniGameHudConfigSupport;
 import lombok.Getter;
@@ -73,7 +76,7 @@ public class MinefieldMiniGame extends BaseMiniGame {
             .registerPlayerPlaceholder("progress", (arena, team, player) -> player == null ? "0%" : progressDisplay(player))
             .registerPlayerPlaceholder("state", (arena, team, player) -> player == null ? "idle" : playerState(player));
 
-        configFile = api.config().load("minefield.yml");
+        configFile = MiniGameConfigSupport.loadFile(api, "minefield", true);
         if (configFile == null) {
             api.messages().warn("Minefield config could not be loaded.");
             return;
@@ -86,6 +89,7 @@ public class MinefieldMiniGame extends BaseMiniGame {
 
         new MinefieldCommand(api, this).onEnable();
         loadArenas();
+        watchConfigWhenSafe(configFile, minigame, this::reloadFromConfig);
     }
 
     private @NotNull Map<MiniGameArena.ArenaStatus, MiniGameHudConfigSupport.HudDefinition> defaultHudDefinitions() {
@@ -399,5 +403,15 @@ public class MinefieldMiniGame extends BaseMiniGame {
 
         Location fallback = RegionLocationSupport.randomLocation(region);
         return fallback == null ? center : fallback;
+    }
+
+    @Override public MinigameEditorDefinition editorDefinition() {
+        return new MinigameEditorDefinition("minefield", "Minefield", configFile, java.util.List.of(
+            Setting.text("name", "Arena name", "Arena details", 80),
+            Setting.integer("min-players", "Minimum players to start", "Arena details", 1, 64),
+            Setting.integer("start-countdown-seconds", "Lobby countdown (seconds)", "Round timing", 1, 60, 30),
+            Setting.integer("ending-seconds", "Results screen (seconds)", "Round timing", 1, 300),
+            Setting.decimal("mine-ratio", "Mine density", "Game rules", 0.01, 0.9, MinefieldConfig.DEFAULT_MINE_RATIO).help("0.18 covers 18% of the field."),
+            Setting.integer("completion-bonus", "Completion bonus", "Game rules", 0, 10000, 10)), MinigameEditorDefinition.rewards(configFile));
     }
 }
