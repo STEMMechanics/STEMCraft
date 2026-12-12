@@ -71,10 +71,14 @@ class WorldTrimCommandTest {
             fixture.command().execute(command("confirm"));
             assertFalse(Files.exists(temporary.resolve("plugin/chunk-trim/backups")));
 
-            var world = mock(World.class);
-            bukkit.when(() -> Bukkit.getWorld("survival")).thenReturn(world);
-            fixture.command().execute(command());
+            var live = live(fixture);
+            stubBukkit(bukkit,fixture,live);
+            var preview = command();
+            fixture.command().execute(preview);
+            verify(preview).info("Preview only: deletion is disabled in world-trim.enabled.");
             fixture.command().execute(command("confirm"));
+            verifyNoInteractions(live.player());
+            verify(fixture.worlds(),never()).unloadWorld(anyString(),anyBoolean());
             verify(fixture.tracker(),never()).forgetTrimmed(any(),anyCollection());
             assertArrayEquals(fixture.original(),Files.readAllBytes(fixture.region()));
         }
