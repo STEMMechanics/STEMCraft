@@ -6,6 +6,7 @@ import dev.stemcraft.api.service.config.ConfigService;
 import dev.stemcraft.api.service.editor.EditorWebService;
 import dev.stemcraft.api.service.event.EventHandler;
 import dev.stemcraft.api.service.event.EventService;
+import dev.stemcraft.api.service.task.TaskService;
 import dev.stemcraft.config.ConfigFileImpl;
 import dev.stemcraft.service.rules.RulesServiceImpl;
 import org.bukkit.GameMode;
@@ -102,6 +103,7 @@ class SharedPlayerScriptTest {
         when(plugin.contentPacks()).thenReturn(mock(ContentPackServiceImpl.class));
         when(api.editorWeb()).thenReturn(mock(EditorWebService.class));
         when(api.events()).thenReturn(events);
+        when(api.tasks()).thenReturn(mock(TaskService.class));
         doAnswer(call -> {
             Class<? extends Event> type = call.getArgument(0);
             EventHandler<Event> callback = call.getArgument(1);
