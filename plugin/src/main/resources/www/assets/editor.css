@@ -357,9 +357,7 @@
         .field-help { color: var(--muted); font-size: .76rem; font-weight: 450; line-height: 1.45; }
         .field-control { display: flex; align-items: stretch; gap: .35rem; min-width: 0; }
         .field-control > input, .field-control > select, .field-control > textarea { flex: 1 1 auto; min-width: 0; }
-        .field-record-link { flex: 0 0 2.5rem; border: 1px solid #456681; border-radius: .3rem; color: var(--accent);
-            background: #14253a; font-size: 1.35rem; font-weight: 700; cursor: pointer; }
-        .field-record-link:hover { border-color: var(--accent); color: #fff; }
+        .field-record-link { flex: 0 0 2.5rem; height: auto; min-height: 2.15rem; font-size: 1.1rem; font-weight: 700; cursor: pointer; }
         .choice-group { display: grid; gap: .32rem; max-height: 20rem; overflow: auto; padding: .55rem;
             border: 1px solid var(--line-soft); border-radius: .32rem; background: #14253a; }
         .choice-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(7rem, .45fr); align-items: center;

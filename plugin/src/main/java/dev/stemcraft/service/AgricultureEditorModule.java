@@ -173,12 +173,12 @@ public final class AgricultureEditorModule implements EditorWebModule {
         if (!advanced.isEmpty()) sections.add(new WebViewAdvanced(crop ? "More growing options" : "More ways to find it",
             List.of(new WebViewFields(advanced, 2))));
         WebViewForm form = new WebViewForm("agriculture-entry", List.of(), sections, context.writable() ? List.of(save) : List.of(),
-            2, "fields", false, "");
+            2, "fields", false, "", List.of(), context.writable() ? List.of(delete) : List.of());
         String recordTitle = pretty(id);
         String groupName = crop ? "Crops" : "Items to find";
         return new WebView("agriculture", recordTitle, "Part of " + pretty(snapshot.pack()) + ".", context.writable(), List.of(
             new WebViewSubview(recordTitle, WebViewButton.navigate("back", "Back to " + groupName.toLowerCase(Locale.ROOT), back)),
-            new WebViewPanel("", 1, List.of(form), context.writable() ? List.of(delete) : List.of(), "")));
+            form));
     }
 
     private static boolean isAdvanced(WebViewField field) {

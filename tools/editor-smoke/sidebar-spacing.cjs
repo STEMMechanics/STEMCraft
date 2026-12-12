@@ -12,17 +12,30 @@ const shell = `<!doctype html><html><head>
     <nav class="module-nav" id="moduleNav"><div class="module-nav-groups" id="moduleNavGroups"></div></nav>
     <div class="sidebar-tools"><button id="sidebarRailToggle"><svg><path/></svg></button><button class="sidebar-close" id="sidebarClose"></button></div>
   </aside>
-  <div id="sidebarBackdrop"></div>
+  <div class="backdrop" id="sidebarBackdrop"></div>
   <main class="main"><div id="topbarActions"></div><div id="topbarBack"></div>
     <h1 id="pageTitle"></h1><div id="editorToasts"></div><div id="editorToastStatus"></div><div id="editorToastAlert"></div><section id="workspace"></section>
   </main>
-  <button id="sidebarToggle"></button>
+  <div class="sidebar-mobile-tools"><button class="sidebar-toggle" id="sidebarToggle"></button></div>
 </div><script defer src="/assets/rules-editor.js"></script>
 <script defer src="/assets/editor.js"></script></body></html>`;
 const modules = [
   {id:'items',title:'Items'}, {id:'worlds',title:'Worlds'},
   {id:'agriculture',title:'Farming & Gathering'}, {id:'minigames',title:'Minigames'}
 ];
+
+const view = agriculture => {
+  const linkedItem = agriculture ? {module:'items',parameter:'item',label:'Open custom item'} : null;
+  const panel=(title,name,link)=>({type:'panel',properties:{title,children:[
+    {type:'fields',properties:{fields:[{name,label:name,type:'text',value:'Fixture',link}]}}
+  ]}});
+  const save={id:'save',type:'request',label:agriculture?'Save changes':'Save settings',variant:'primary',endpoint:'save'};
+  return {title:'Settings fixture',writable:true,components:[{type:'form',properties:{
+    id:agriculture?'agriculture-entry':'minigame-settings',fields:[],actions:[save],
+    secondaryActions:agriculture?[{id:'delete',type:'request',label:'Remove',variant:'danger',endpoint:'delete'}]:[],
+    children:[panel('Basics','Seed',linkedItem),panel('Extras','Harvest',null)]
+  }}]};
+};
 
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE || undefined,
@@ -34,6 +47,8 @@ const modules = [
       if (pathname === '/editor') return route.fulfill({body:shell,contentType:'text/html'});
       if (pathname.startsWith('/assets/')) return route.fulfill({path:path.join(assets,pathname.slice(8))});
       if (pathname === '/editor/api/modules') return route.fulfill({json:modules});
+      if (pathname==='/editor/api/agriculture/view') return route.fulfill({json:view(true)});
+      if (pathname==='/editor/api/minigames/view') return route.fulfill({json:view(false)});
       return route.fulfill({json:{title:'Fixture',components:[]}});
     });
     await page.goto('http://sidebar.test/editor');
@@ -75,7 +90,26 @@ const modules = [
     assert.ok(samples.length>30);
     assert.ok(samples.every(({farm,neighbours})=>farm===42 && neighbours.every(height=>height===farm)),
       JSON.stringify(samples.filter(({farm,neighbours})=>farm!==42 || neighbours.some(height=>height!==farm))));
-    console.log('Farming & Gathering row retains the same height as its neighbours throughout sidebar transitions.');
+    for (const [id,title] of [['agriculture','Farming & Gathering'],['minigames','Minigames']]) {
+      const nav=page.getByRole('button',{name:title,exact:true});
+      assert.equal(await nav.evaluate(node=>node.closest('.module-nav-section').querySelector('h2').textContent),'Create');
+      await nav.click();
+      const form=page.locator(id==='agriculture'?'#agriculture-entry':'#minigame-settings');
+      await form.waitFor();
+      const layout=await form.evaluate(form=>{
+        const [first,second]=[...form.querySelectorAll('.webview-panel')].map(p=>p.getBoundingClientRect());
+        const footer=form.querySelector('.card-actions').getBoundingClientRect();
+        const save=form.querySelector('button[type=submit]').getBoundingClientRect();
+        const remove=form.querySelector('.editor-form-secondary .danger')?.getBoundingClientRect();
+        const link=form.querySelector('.field-record-link');
+        return {id:form.id,justify:getComputedStyle(form.querySelector('.card-actions')).justifyContent,footerRight:footer.right,saveEdge:save.right,gap:second.top-first.bottom,saveRight:Math.abs(footer.right-save.right)<1,
+          removeLeft:!remove || Math.abs(footer.left-remove.left)<1,linkStyled:!link ||
+            (link.classList.contains('icon-button') && getComputedStyle(link).backgroundColor!=='rgb(20, 37, 58)')};
+      });
+      assert.ok(layout.gap>=10,JSON.stringify(layout));
+      assert.ok(layout.saveRight && layout.removeLeft && layout.linkStyled,JSON.stringify(layout));
+    }
+    console.log('Sidebar logos, Create grouping, form spacing, themed field links and footer alignment passed.');
   } finally {
     await browser.close();
   }

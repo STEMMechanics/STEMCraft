@@ -556,8 +556,8 @@
     }
 
     const MENU_GROUPS = [
-        ['Create', ['items', 'mobs', 'loot', 'quests']],
-        ['World & play', ['worlds', 'agriculture', 'minigames']],
+        ['Create', ['items', 'mobs', 'loot', 'quests', 'agriculture', 'minigames']],
+        ['World', ['worlds']],
         ['Manage', ['players', 'server', 'packs', 'settings']]
     ];
 
@@ -1201,7 +1201,7 @@
         } else {
             return '<div class="wide" data-unsupported-editor-field role="alert">' + esc(updateMessage) + '</div>';
         }
-        const link = field.link ? '<button class="field-record-link" type="button" data-field-link-module="' + esc(field.link.module) +
+        const link = field.link ? '<button class="icon-button field-record-link" type="button" data-field-link-module="' + esc(field.link.module) +
             '" data-field-link-parameter="' + esc(field.link.parameter) + '" data-field-link-query="' +
             esc(JSON.stringify(field.link.query || {})) + '" data-field-link-prefix="' + esc(field.link.valuePrefix || '') +
             '" title="' + esc(field.link.label || 'Open related record') +

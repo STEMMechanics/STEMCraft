@@ -540,8 +540,10 @@ input[type="range"]::-moz-range-thumb { width: .9rem; height: .9rem; border: 2px
 .editor-form-secondary .advanced-options { margin:0; }
 .editor-form-actions .button { display:inline-flex; align-items:center; justify-content:center; gap:.35rem; min-height:40px; font-size:.9rem; line-height:1.2; }
 .editor-form-actions .button svg { width:1rem; height:1rem; }
-#item-form { display:grid; gap:.8rem; }
-#item-form .webview-panel { margin:0; }
+#item-form, #agriculture-entry, #minigame-settings { display:grid; gap:.8rem; }
+:is(#item-form, #agriculture-entry, #minigame-settings) .webview-panel { margin:0; }
+:is(#agriculture-entry, #minigame-settings) > .webview-grid:empty { display:none; }
+#minigame-settings > .card-actions { justify-content:flex-end; margin-top:0; padding:.7rem 0; }
 /* Keep non-potion forms uncluttered. */
 #item-form .webview-panel:has([data-effect-list]):not(:has([data-when-field]:not([hidden]) [data-effect-list])) { display:none; }
 .option-caption { display:grid; min-width:0; gap:.1rem; }
