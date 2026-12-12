@@ -3,6 +3,7 @@ package dev.stemcraft.service.rules;
 import dev.stemcraft.api.service.editor.WebViewField;
 import dev.stemcraft.api.service.rules.RuleBlock;
 import dev.stemcraft.api.service.rules.ScriptWorkspaceNotes;
+import dev.stemcraft.api.service.rules.ScriptWorkspaceLayout;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -287,6 +288,7 @@ final class ConsumableScriptBlocks {
             var fields = new LinkedHashMap<String, Object>();
             fields.put("seconds", root.get("seconds"));
             if (root.containsKey(ScriptWorkspaceNotes.KEY)) fields.put(ScriptWorkspaceNotes.KEY, root.get(ScriptWorkspaceNotes.KEY));
+            if (root.containsKey(ScriptWorkspaceLayout.KEY)) fields.put(ScriptWorkspaceLayout.KEY, root.get(ScriptWorkspaceLayout.KEY));
             if (root.containsKey(ScriptProcedures.DEFINITIONS)) fields.put(ScriptProcedures.DEFINITIONS, root.get(ScriptProcedures.DEFINITIONS));
             return List.of(withChildren(ACTIVE, fields, migrateChildren(root)));
         }
@@ -516,18 +518,22 @@ final class ConsumableScriptBlocks {
     private static List<RuleBlock> validate(Object raw, boolean checkContext) {
         if (!(raw instanceof List<?> roots) || roots.size() != 1
             || !(roots.getFirst() instanceof Map<?, ?> root) || !ACTIVE.equals(root.get("type"))
-            || !root.containsKey(ScriptWorkspaceNotes.KEY)) return validateWithProcedures(raw, checkContext);
+            || !root.containsKey(ScriptWorkspaceNotes.KEY) && !root.containsKey(ScriptWorkspaceLayout.KEY))
+            return validateWithProcedures(raw, checkContext);
 
-        // Notes are editor metadata; never send text or geometry into the compiler.
+        // Notes, drafts, and stack positions are editor-only and never reach the compiler.
         var executable = new LinkedHashMap<>(root);
         var rawNotes = executable.remove(ScriptWorkspaceNotes.KEY);
+        var rawLayout = executable.remove(ScriptWorkspaceLayout.KEY);
         var program = validateWithProcedures(List.of(executable), checkContext);
         if (checkContext) return program;
-        var notes = ScriptWorkspaceNotes.normalize(rawNotes);
-        if (notes.isEmpty()) return program;
+        var notes = root.containsKey(ScriptWorkspaceNotes.KEY) ? ScriptWorkspaceNotes.normalize(rawNotes) : List.of();
+        var layout = root.containsKey(ScriptWorkspaceLayout.KEY) ? ScriptWorkspaceLayout.normalize(rawLayout) : Map.of();
+        if (notes.isEmpty() && layout.isEmpty()) return program;
         var authored = program.getFirst();
         var args = new LinkedHashMap<>(authored.args());
-        args.put(ScriptWorkspaceNotes.KEY, notes);
+        if (!notes.isEmpty()) args.put(ScriptWorkspaceNotes.KEY, notes);
+        if (!layout.isEmpty()) args.put(ScriptWorkspaceLayout.KEY, layout);
         return List.of(new RuleBlock(authored.type(), args, authored.children(), authored.otherwise()));
     }
 

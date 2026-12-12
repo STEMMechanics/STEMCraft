@@ -5,6 +5,7 @@ import dev.stemcraft.api.service.rules.ScriptBlocks;
 import dev.stemcraft.api.service.rules.ScriptContext;
 import dev.stemcraft.api.service.rules.ScriptHat;
 import dev.stemcraft.api.service.rules.ScriptWorkspaceNotes;
+import dev.stemcraft.api.service.rules.ScriptWorkspaceLayout;
 import dev.stemcraft.feature.ItemScriptBlocksFeature;
 
 import java.util.ArrayList;
@@ -17,6 +18,7 @@ import java.util.Set;
 public final class ItemUseScriptEditor {
     public static final String FIELD = "item-use-script";
     public static final String NOTES = "scriptblocks-editor-notes";
+    public static final String LAYOUT = "scriptblocks-editor-layout";
     private static final String ROOT = "item-events";
     private static final String CONTEXT = "ITEM_EVENT";
     private static final String USE = "item-use";
@@ -63,6 +65,11 @@ public final class ItemUseScriptEditor {
     }
 
     public static WebViewField editor(Object nativeScript, Object holdPolicy, String itemId, ScriptBlocks extensions, Object editorNotes) {
+        return editor(nativeScript, holdPolicy, itemId, extensions, editorNotes, null);
+    }
+
+    public static WebViewField editor(Object nativeScript, Object holdPolicy, String itemId, ScriptBlocks extensions,
+                                      Object editorNotes, Object editorLayout) {
         ScriptContext context = context(itemId);
         Object visual;
         try {
@@ -72,12 +79,14 @@ public final class ItemUseScriptEditor {
             }
             boolean legacyCarried = holdPolicy instanceof Map<?, ?> policy && "carried".equals(policy.get("scope"));
             var notes = editorNotes == null ? List.<Map<String,Object>>of() : ScriptWorkspaceNotes.normalize(editorNotes);
-            if (notes.isEmpty() && nativeScript == null) visual = List.of();
+            var layout = editorLayout == null ? Map.of() : ScriptWorkspaceLayout.normalize(editorLayout);
+            if (notes.isEmpty() && layout.isEmpty() && nativeScript == null) visual = List.of();
             else {
                 var root = new LinkedHashMap<String,Object>();
                 root.put("type", ROOT);
                 root.put("children", nativeScript == null ? List.of() : visualEvents(list(nativeScript), legacyCarried));
                 if (!notes.isEmpty()) root.put(ScriptWorkspaceNotes.KEY, notes);
+                if (!layout.isEmpty()) root.put(ScriptWorkspaceLayout.KEY, layout);
                 visual = List.of(root);
             }
         } catch (IllegalArgumentException unsupported) {
@@ -144,6 +153,7 @@ public final class ItemUseScriptEditor {
 
     public static void save(Map<String, Object> item, Object raw, String itemId, ScriptBlocks extensions) {
         var notes = ScriptWorkspaceNotes.fromWorkspace(raw);
+        var layout = ScriptWorkspaceLayout.fromWorkspace(raw);
         var program = toNative(raw);
         validateExtensions(program, context(itemId), extensions);
         if (program.isEmpty()) item.remove("scriptblocks");
@@ -153,6 +163,8 @@ public final class ItemUseScriptEditor {
         }
         if (notes.isEmpty()) item.remove(NOTES);
         else item.put(NOTES, notes);
+        if (layout.isEmpty()) item.remove(LAYOUT);
+        else item.put(LAYOUT, layout);
         // Edited scripts use separate held/carried hats; the old global scope
         // would otherwise relabel and retarget newly added held events.
         if (item.get("item-hold") instanceof Map<?, ?> legacy && legacy.containsKey("scope")) {

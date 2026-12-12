@@ -1,4 +1,4 @@
-// Blockly owns interaction and rendering. Only validated STEMCraft rule data is saved or run.
+// Blockly owns interaction and rendering. Draft workspace metadata never runs as a rule.
 window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
     const mounts = new Map();
     let observer, scratchTheme;
@@ -55,7 +55,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
 
     function render(field, value, common, disabled) {
         const program = Array.isArray(value) ? JSON.stringify(value) : value;
-        const options = Object.fromEntries(['catalogue','tool-choices','block-choices','max-blocks','max-depth','root-type','root-context','root-default','reporters','instructions','item-use-editor','extension-only','workspace-context','workspace-notes']
+        const options = Object.fromEntries(['catalogue','tool-choices','block-choices','max-blocks','max-depth','root-type','root-context','root-default','reporters','instructions','item-use-editor','extension-only','workspace-context','workspace-notes','workspace-layout']
             .map(key => [key,field.attributes?.['$'+key] || '']));
         return '<div class="webview-field wide stemcraft-rules" data-rule-list data-rule-options="' +
             esc(JSON.stringify(options)) + '"' + (disabled ? ' data-read-only' : '') + '>' +
@@ -285,6 +285,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             const blockChoices = JSON.parse(opts['block-choices'] || '{}');
             const rootType = opts['root-type'];
             const notesEnabled = supportsNotes(opts) && !!B.serialization.workspaceComments;
+            const layoutEnabled = notesRoots.has(opts['root-type']) || opts['workspace-layout'] === 'true';
             const rootContext = opts['root-context'];
             const rootDefault = JSON.parse(opts['root-default'] || '{}');
             const reporters = new Map(JSON.parse(opts.reporters || '[]').map(x => [x.id,x]));
@@ -296,6 +297,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             if (saved.length && lifetime !== saved[0]) throw new Error('This script format cannot open in the block workspace.');
             const prefix = 'sc_rule_' + nextId() + '_';
             const exactBlockIds = new Map();
+            const registeredDraftTypes = new Map();
             const name = id => {
                 // Preserve the exact namespaced ID (including underscores) for save.
                 const encoded = id.includes(':')
@@ -311,6 +313,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             const make = (id, init) => {
                 const type = name(id);
                 blockNames.push(type);
+                registeredDraftTypes.set(id,type);
                 B.Blocks[type] = {init() {
                     init.call(this);
                     const category = categoryByType.get(type);
@@ -2000,6 +2003,30 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             };
 
             const idOf = type => exactBlockIds.get(type) || '';
+            // Only this profile's registered Blockly types can be restored. On disk use
+            // their stable IDs, never the Blockly names generated for a particular tab.
+            const draftState = (data, restore = false) => {
+                const id = restore ? data.type : idOf(data.type);
+                const type = restore ? registeredDraftTypes.get(id) : id;
+                if (!type) throw new Error('A draft block is not available in this editor.');
+                const out = {type};
+                for (const key of ['fields','extraState']) if (Object.hasOwn(data,key)) out[key] = data[key];
+                const connection = slot => Object.fromEntries(['block','shadow'].filter(key => slot[key])
+                    .map(key => [key,draftState(slot[key],restore)]));
+                if (data.inputs) out.inputs = Object.fromEntries(Object.entries(data.inputs)
+                    .map(([key,slot]) => [key,connection(slot)]));
+                if (data.next) out.next = connection(data.next);
+                return out;
+            };
+            const coordinates = block => {
+                const {x,y} = block.getRelativeToSurfaceXY();
+                return {x:Math.round(x),y:Math.round(y)};
+            };
+            const eventStackKey = (counts,id) => {
+                const index = counts.get(id) || 0;
+                counts.set(id,index+1);
+                return 'event:'+id+':'+index;
+            };
             const linked = (block,key) => block.getInputTargetBlock(key);
             const readProcedureArgs = (block,definition) => {
                 const entries=(definition.stemParts || []).filter(part=>part.kind==='input').map(part=>{
@@ -2487,10 +2514,28 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 try {
                     const tops = workspace.getTopBlocks(true);
                     if (undo) undo.disabled = !workspace.getUndoStack().length;
-                    tops.forEach(block => mark(block, rootContext));
-                    const children = tops.filter(block => idOf(block.type) !== defineProcedure)
-                        .flatMap(block => toList(block,rootContext,2));
+                    const draft = block => {
+                        const spec = byId.get(idOf(block.type));
+                        return !spec || !hat(spec) || !linked(block,'DO');
+                    };
+                    const ordinaryTops = tops.filter(block => idOf(block.type) !== defineProcedure);
+                    const executableTops = layoutEnabled ? ordinaryTops.filter(block => !draft(block)) : ordinaryTops;
+                    const draftTops = layoutEnabled ? ordinaryTops.filter(draft) : [];
+                    executableTops.forEach(block => mark(block, rootContext));
+                    const children = executableTops.flatMap(block => toList(block,rootContext,2));
                     const savedRoot = {...lifetime,children};
+                    if (layoutEnabled) {
+                        const keys = new Map();
+                        const stacks = Object.fromEntries(executableTops.map(block =>
+                            [eventStackKey(keys,idOf(block.type)),coordinates(block)]));
+                        if (proceduresEnabled) for (const block of definitions())
+                            stacks['procedure:'+block.stemProcedure] = coordinates(block);
+                        const drafts = [...draftTops.map(block => ({...coordinates(block),
+                            block:draftState(B.serialization.blocks.save(block,{addCoordinates:false,saveIds:false}))})),...unavailableDrafts];
+                        const layout = {...(Object.keys(stacks).length ? {stacks} : {}),...(drafts.length ? {drafts} : {})};
+                        if (Object.keys(layout).length) savedRoot['editor-layout'] = layout;
+                        else delete savedRoot['editor-layout'];
+                    }
                     if (notesEnabled) {
                         const notes = saveWorkspaceNotes(B,workspace);
                         if (addNote) addNote.disabled = notes.length >= workspaceNoteLimit;
@@ -2528,28 +2573,51 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     delete input.dataset.rulesError;
                     status.classList.remove('is-error');
                     status.textContent = warnings.length ? '⚠ ' + warnings[0] + ' The script won’t run until this is fixed.' : '';
-                    status.hidden = !warnings.length;
+                    if (!warnings.length && draftTops.length)
+                        status.textContent = 'Loose blocks and empty events are saved, but won’t run.';
+                    if (skippedDrafts) status.textContent += (status.textContent ? ' ' : '')
+                        + 'Some saved drafts aren’t available in this editor. They’ll be kept when you save.';
+                    status.hidden = !status.textContent;
                     return '';
                 } catch (error) {
                     return showError(error.message);
                 }
             };
+            let skippedDrafts = 0;
+            const unavailableDrafts = [];
             input.ruleSync = sync;
             input.ruleIsDragging = () => workspace?.isDragging() ?? false;
             let y = 30;
+            const savedLayout = layoutEnabled ? lifetime['editor-layout'] : null;
+            const positions = savedLayout?.stacks || {};
+            const keys = new Map();
+            const topPosition = key => Object.hasOwn(positions,key) && Number.isFinite(positions[key]?.x) &&
+                Number.isFinite(positions[key]?.y) ? {x:positions[key].x,y:positions[key].y} : {x:32,y};
             B.Events.disable();
             try {
                 for (const node of lifetime.children || []) {
                     const data = fromList([node]);
-                    const top = B.serialization.blocks.append({...data,x:32,y},workspace);
+                    const top = B.serialization.blocks.append({...data,...topPosition(eventStackKey(keys,node.type))},workspace);
                     y += top.getHeightWidth().height + 44;
                 }
                 if (proceduresEnabled) for (const procedure of lifetime.procedures || []) {
                     const body = fromList(procedure.children || [],0,procedure);
-                    const top = B.serialization.blocks.append({type:name(defineProcedure),x:32,y,
+                    const top = B.serialization.blocks.append({type:name(defineProcedure),...topPosition('procedure:'+procedure.id),
                         fields:{TITLE:procedure.name}, extraState:{procedure:procedure.id,parts:procedure.parts || [],returnType:procedure.returnType || 'number'},
                         ...(body ? {inputs:{DO:{block:body}}} : {})},workspace);
                     y += top.getHeightWidth().height + 44;
+                }
+                for (const row of savedLayout?.drafts || []) {
+                    const previous = new Set(workspace.getAllBlocks(false));
+                    try {
+                        B.serialization.blocks.append({...draftState(row.block,true),x:row.x,y:row.y},workspace);
+                    } catch {
+                        // Keep drafts from uninstalled extensions intact, and clear any
+                        // partial Blockly tree if loading one threw after allocation.
+                        workspace.getTopBlocks(false).filter(block => !previous.has(block)).forEach(block => block.dispose(false));
+                        unavailableDrafts.push(row);
+                        skippedDrafts++;
+                    }
                 }
                 if (notesEnabled) for (const note of lifetime.notes || [])
                     B.serialization.workspaceComments.append(readOnly ? {...note,movable:false,editable:false,deletable:false} : note,workspace);

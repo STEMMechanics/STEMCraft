@@ -9,6 +9,7 @@ import dev.stemcraft.api.service.rules.ScriptBlocks;
 import dev.stemcraft.api.service.rules.ScriptContext;
 import dev.stemcraft.api.service.rules.ScriptEvent;
 import dev.stemcraft.api.service.rules.ScriptWorkspaceNotes;
+import dev.stemcraft.api.service.rules.ScriptWorkspaceLayout;
 import org.bukkit.entity.Player;
 
 import java.util.HashMap;
@@ -88,6 +89,7 @@ final class SharedPlayerScript {
     private Program compile(Object value) {
         if (!(value instanceof List<?> blocks)) throw new IllegalArgumentException("Choose a valid ScriptBlocks workspace.");
         ScriptWorkspaceNotes.fromWorkspace(blocks);
+        ScriptWorkspaceLayout.fromWorkspace(blocks);
         var events = ScopeScriptBlocks.readProgram(ScopeScriptBlocks.PLAYER,blocks);
         events.forEach((event,bodies) -> {
             for (var body : bodies) scripts.validateShared(body,eventContext(event),event);

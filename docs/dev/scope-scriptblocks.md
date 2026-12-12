@@ -86,6 +86,17 @@ The workspace (including sticky notes) is stored in the server-local
 packs. Saves reject stale revisions. Legacy per-player workspaces remain in
 the file unchanged but no longer run.
 
+### Canvas layout and drafts
+
+YAML scripts do not need canvas data. If no layout is saved, the editor lines
+stacks up on the left. When saved from the editor, the optional `editor-layout`
+keeps one `x`/`y` canvas position per event or My Blocks definition. Blocks
+snapped below a stack follow its position; they have no coordinates of their
+own. Disconnected stacks and empty event hats are saved under `drafts`; the
+server does not execute them. For a native item `scriptblocks` list, the same
+layout is stored beside the list as `scriptblocks-editor-layout`. Sticky-note
+positions and sizes are still stored separately from block positions.
+
 ### Workshop signals and custom mob IDs
 
 - **Play sound at** and **Show particles at** take a Location chip. They play only

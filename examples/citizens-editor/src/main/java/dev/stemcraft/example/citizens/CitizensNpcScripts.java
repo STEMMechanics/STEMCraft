@@ -6,6 +6,7 @@ import dev.stemcraft.api.service.rules.ScriptBlocks;
 import dev.stemcraft.api.service.rules.ScriptEvent;
 import dev.stemcraft.api.service.rules.ScriptHat;
 import dev.stemcraft.api.service.rules.ScriptWorkspaceNotes;
+import dev.stemcraft.api.service.rules.ScriptWorkspaceLayout;
 import net.citizensnpcs.api.event.NPCRightClickEvent;
 import net.citizensnpcs.api.npc.NPC;
 
@@ -73,7 +74,7 @@ final class CitizensNpcScripts {
         }).toList());
         return blocks.workspace(FIELD,saved,catalogue,Map.of("root-type",ROOT,
             "root-context",ROOT_CONTEXT,"root-default",Map.of("type",ROOT),"max-blocks",24,"max-depth",6,
-            "workspace-context",context,"reporters",blocks.sharedReporters(),"workspace-notes",true));
+            "workspace-context",context,"reporters",blocks.sharedReporters(),"workspace-notes",true,"workspace-layout",true));
     }
 
     static List<List<?>> check(ScriptBlocks blocks,NPC npc,Object raw) {
@@ -84,7 +85,7 @@ final class CitizensNpcScripts {
         if (!(raw instanceof List<?> roots) || roots.size() > 1) throw invalid();
         if (roots.isEmpty()) return List.of();
         if (!(roots.getFirst() instanceof Map<?,?> root) || !ROOT.equals(root.get("type")) ||
-            !Set.of("type","children",ScriptWorkspaceNotes.KEY).containsAll(root.keySet()) ||
+            !Set.of("type","children",ScriptWorkspaceNotes.KEY,ScriptWorkspaceLayout.KEY).containsAll(root.keySet()) ||
             !(root.get("children") instanceof List<?> hats) || hats.size() > MAX_HATS) throw invalid();
         List<Program> programs = new ArrayList<>();
         for (Object candidate : hats) {
