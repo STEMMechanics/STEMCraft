@@ -31,6 +31,30 @@ class WorkshopWorldActionsTest {
     }
 
     @Test
+    void guardedDropAndDynamicOffsetsRoundTripThroughTheItemEditor() {
+        var offset = Map.of("kind","offset","base",Map.of("kind","owner"),
+            "x",Map.of("reporter","variable","name","dx"),"y",4,
+            "z",Map.of("reporter","random-integer","left",-4,"right",4));
+        var guard = Map.of("type","if-expression","test",Map.of("op","drop-location-clear","position",offset),
+            "children",List.of(Map.of("type","drop-item-at","material","cookie","amount",1,"position",offset)));
+        var root = List.of(Map.of("type","item-events","children",List.of(Map.of("type","item-use","children",List.of(guard)))));
+        var compiled = ItemUseScriptEditor.toNative(root);
+        var visual = ItemUseScriptEditor.editor(compiled,null);
+        assertEquals(compiled,ItemUseScriptEditor.toNative(new Gson().fromJson(visual.value(),List.class)));
+    }
+
+    @Test
+    void offsetReadsNumericSocketsRetainsWorldAndRejectsOutOfBoundsResults() {
+        var origin = new RulePositions.Point(10,64,20,java.util.UUID.randomUUID());
+        var offset = RulePositions.normalize(Map.of("kind","offset","base",Map.of("kind","owner"),
+            "x",Map.of("reporter","variable","name","dx"),"y",4,"z",-2));
+        assertEquals(new RulePositions.Point(13,68,18,origin.world()),RulePositions.locate(
+            offset,ignored -> origin,(actor,steps) -> null,raw -> raw instanceof Number n ? n.doubleValue() : 3));
+        org.junit.jupiter.api.Assertions.assertNull(RulePositions.locate(
+            offset,ignored -> origin,(actor,steps) -> null,raw -> raw instanceof Number n ? n.doubleValue() : 65));
+    }
+
+    @Test
     void suppliedHeadingUsesTheNamedPlayersCardinalDirectionAndIgnoresPitch() {
         var at = new Location(null,1,65,2,90,45);
         assertEquals(new RulePositions.Point(-4,65,2,null),RulePositions.inFront(at,5));

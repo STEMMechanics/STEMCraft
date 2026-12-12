@@ -67,6 +67,31 @@ class ConsumableScriptBlocksTest {
     }
 
     @Test
+    void randomChanceRollsWithANumericVariableInSharedScripts() {
+        var messages = new ArrayList<String>();
+        var engine = new ConsumableScriptInterpreter<String>(new ConsumableScriptInterpreter.Host<>() {
+            public void timer(String owner, int seconds, int every, List<RuleBlock> nodes) { fail(); }
+            public void mining(String owner, int seconds, List<RuleBlock> nodes) { fail(); }
+            public Iterable<String> nearby(String owner, int radius) { return fail(); }
+            public boolean hurt(String player) { return fail(); }
+            public void heal(String player, int hearts) { fail(); }
+            public void message(String player, String text) { messages.add(text); }
+            public void warning(String text) { fail(text); }
+        });
+        var chance = Map.of("op","random-chance","percent",Map.of("reporter","variable","name","odds"));
+        var result = Map.of("type","if-expression","test",chance,
+            "children",List.of(Map.of("type","tell","recipients",Map.of("kind","player"),"message","rolled")));
+        var raw = List.of(
+            result,
+            Map.of("type","set-variable","variable-name","odds","variable-value",Map.of("kind","number","value",0)),
+            result,
+            Map.of("type","set-variable","variable-name","odds","variable-value",Map.of("kind","number","value",100)),
+            result);
+        engine.run(ConsumableScriptBlocks.validate(raw),"owner","owner",false,n -> fail());
+        assertEquals(List.of("rolled"),messages);
+    }
+
+    @Test
     void roundTripsBothStacksAndPreservesExistingAbilities() {
         var original = Map.of("type", "title", "title", "Existing power");
         var item = new LinkedHashMap<String, Object>();

@@ -211,7 +211,8 @@ final class ConsumableScriptBlocks {
     }
 
     static List<Map<String,Object>> reporters() {
-        return List.of(
+        var reporters = new java.util.ArrayList<>(RuleMobCounts.catalogue());
+        reporters.addAll(List.of(
                     Map.of("id",RuleExpressions.STOPWATCH_SECONDS,"label","stopwatch seconds","kind","number","category","math",
                         "tooltip","Save this value at the start, then subtract it from a new reading to measure elapsed seconds."),
                     Map.of("id","entry-material","label","material of","kind","text","category","list",
@@ -227,7 +228,8 @@ final class ConsumableScriptBlocks {
                     Map.of("id","player-air","label","air ticks of","kind","number","category","target"),
                     Map.of("id","player-max-air","label","maximum air ticks of","kind","number","category","target"),
                     Map.of("id","player-food","label","food level of","kind","number","category","target"),
-                    Map.of("id","player-max-food","label","maximum food level of","kind","number","category","target"));
+                    Map.of("id","player-max-food","label","maximum food level of","kind","number","category","target")));
+        return List.copyOf(reporters);
     }
 
     static List<Map<String,Object>> sharedCatalogue(String branchContext) {

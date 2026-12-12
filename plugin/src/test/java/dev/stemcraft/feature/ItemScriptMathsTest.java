@@ -62,6 +62,29 @@ class ItemScriptMathsTest {
         verify(context, never()).tell(ItemScriptProgram.MessageType.INFO,"wrong");
     }
 
+    @Test void randomChanceRoundTripsAndUsesTheCurrentPercentage() {
+        var percent = Map.of("reporter","variable","name","odds");
+        var chance = Map.of("op","random-chance","percent",percent);
+        var raw = List.of(Map.of("type","item-events","children",List.of(
+            Map.of("type","item-use","children",List.of(
+                Map.of("type","set-variable","variable-name","odds","variable-value",Map.of("kind","number","value",0)),
+                Map.of("type","if-expression","test",chance,"children",List.of(Map.of("type","tell","message-type","info","message","wrong"))),
+                Map.of("type","set-variable","variable-name","odds","variable-value",Map.of("kind","number","value",100)),
+                Map.of("type","set-variable","variable-name","won","variable-value",Map.of("kind","condition","value",chance)),
+                Map.of("type","if-expression","test",Map.of("op","variable-truth","name","won"),
+                    "children",List.of(Map.of("type","tell","message-type","info","message","won"))))))));
+        var saved = ItemUseScriptEditor.toNative(raw);
+        var field = ItemUseScriptEditor.editor(saved,null);
+        assertEquals("rule-list",field.type());
+        assertTrue(field.value().contains("random-chance"));
+        var reopened = ItemUseScriptEditor.toNative(new Gson().fromJson(field.value(),List.class));
+        assertEquals(saved,reopened);
+        var context = mock(ItemScriptProgram.Context.class);
+        ItemScriptProgram.compileEvents(reopened,"item").get(ItemScriptProgram.Trigger.USE).program().run(context);
+        verify(context).tell(ItemScriptProgram.MessageType.INFO,"won");
+        verify(context,never()).tell(ItemScriptProgram.MessageType.INFO,"wrong");
+    }
+
     @Test void itemPlayerLevelsRoundTripAndExecute() {
         var visual = List.of(Map.of("type","item-events","children",List.of(Map.of("type","item-use",
             "children",List.of(Map.of("type","set-player-air","who","owner",

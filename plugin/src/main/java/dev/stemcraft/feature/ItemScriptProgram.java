@@ -1,6 +1,7 @@
 package dev.stemcraft.feature;
 
 import dev.stemcraft.service.rules.RuleListValues;
+import dev.stemcraft.service.rules.RuleMobCounts;
 import dev.stemcraft.service.rules.RuleVariables;
 import dev.stemcraft.service.rules.RulePositions;
 import dev.stemcraft.service.rules.RuleMobSpawns;
@@ -169,7 +170,7 @@ final class ItemScriptProgram {
         }).toList();
     }
 
-    private static List<Object> list(Map<String,Object> source, Context ctx, Frame frame) {
+    private static List<Object> list(Map<?,?> source, Context ctx, Frame frame) {
         return switch ((String) source.get("kind")) {
             case "online-players" -> new java.util.ArrayList<>(ctx.onlinePlayers());
             case "world-list" -> new java.util.ArrayList<>(ctx.loadedWorlds());
@@ -208,7 +209,7 @@ final class ItemScriptProgram {
                 }
                 yield source.startsWith("variable:") ? frame.variables().location(source.substring(9)) : null;
             }
-        },(selected,steps) -> RulePositions.inFront(ctx.playerLocation(),steps));
+        },(selected,steps) -> RulePositions.inFront(ctx.playerLocation(),steps),raw -> numberValue(raw,ctx,frame));
     }
 
     @SuppressWarnings("unchecked")
@@ -229,6 +230,7 @@ final class ItemScriptProgram {
                     case "position-compare" -> RulePositions.compare(condition,valueMap -> location(valueMap,ctx,frame));
                     case "boolean" -> Boolean.TRUE.equals(condition.get("value"));
                     case "variable-truth" -> frame.variables().truth((String)condition.get("name"));
+                    case "random-chance" -> RuleExpressions.randomChance(numberValue(condition.get("percent"),ctx,frame));
                     case "number-compare" -> numberCompare(condition,ctx,frame);
                     case "text-equals" -> textCompare(condition,ctx,frame);
                     case "is-player-online" -> playerOnline(ctx,textValue(condition.get("name"),ctx,frame));
@@ -272,6 +274,11 @@ final class ItemScriptProgram {
 
     private static double extraNumber(Map<?,?> source, Context ctx, Frame frame) {
         String reporter = String.valueOf(source.get("reporter"));
+        if (RuleMobCounts.TYPE_LIST.equals(reporter))
+            return RuleMobCounts.inList(list((Map<?,?>)source.get("list"),ctx,frame),(String)source.get("mob-type"));
+        if (RuleMobCounts.RANGE.equals(reporter) || RuleMobCounts.TYPE_RANGE.equals(reporter))
+            return RuleMobCounts.nearby(ctx.player(),location((Map<?,?>)source.get("position"),ctx,frame),
+                numberValue(source.get("radius"),ctx,frame),(String)source.get("mob-type"));
         if ("player-health".equals(reporter) || "player-max-health".equals(reporter)) {
             var player = selectedPlayer(source.get("player"),ctx,frame);
             if (player == null) return Double.NaN;
@@ -352,6 +359,10 @@ final class ItemScriptProgram {
                 keys(condition,at + ".if",Set.of("mob-exists"));
                 String subject = RuleMobActions.reference(condition.get("mob-exists"));
                 test = (ctx,frame) -> RuleMobActions.exists(entity(subject,ctx,frame));
+            } else if (condition.containsKey("drop-location-clear")) {
+                keys(condition,at + ".if",Set.of("drop-location-clear"));
+                var point = RulePositions.normalizeItemLocation(condition.get("drop-location-clear"));
+                test = (ctx,frame) -> RuleWorldActions.isClearForDrop(ctx.player(),location(point,ctx,frame));
             } else if (condition.get("position-compare") instanceof Map<?,?> rawLocations) {
                 keys(condition,at + ".if",Set.of("position-compare"));
                 var locations = RulePositions.normalizeItemComparison(rawLocations);
@@ -368,6 +379,10 @@ final class ItemScriptProgram {
                 keys(condition,at + ".if",Set.of("text-equals"));
                 var comparison = RuleExpressions.basicTextCompare(condition.get("text-equals"));
                 test = (ctx,frame) -> textCompare(comparison,ctx,frame);
+            } else if (condition.containsKey("random-chance")) {
+                keys(condition,at + ".if",Set.of("random-chance"));
+                var percent = RuleExpressions.basicNumber(condition.get("random-chance"));
+                test = (ctx,frame) -> RuleExpressions.randomChance(numberValue(percent,ctx,frame));
             } else if (condition.containsKey("number-compare")) {
                 keys(condition,at + ".if",Set.of("number-compare"));
                 var comparison=RuleExpressions.basicNumberCompare(condition.get("number-compare"));
@@ -535,7 +550,8 @@ final class ItemScriptProgram {
             keys(block,at,Set.of(action));
             var args = RuleWorldActions.validate(action,map(block.get(action),at),true);
             return (ctx,frame) -> RuleWorldActions.run(action,args,ctx.player(),
-                args.get("position") instanceof Map<?,?> pos ? location(pos,ctx,frame) : null);
+                args.get("position") instanceof Map<?,?> pos ? location(pos,ctx,frame) : null,
+                ctx.player() == null ? null : ctx.player().getWorld().getUID(),raw -> numberValue(raw,ctx,frame));
         }
         for (String action : RuleSignals.ACTIONS) if (block.containsKey(action)) {
             keys(block,at,Set.of(action));

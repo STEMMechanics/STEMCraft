@@ -179,11 +179,13 @@ public final class RuleVariables {
                 yield Map.of("kind","text","value",text);
             }
             case "condition" -> {
-                if (!(input instanceof Map<?,?> condition) || !java.util.Set.of("has-respawn-point","variable-truth","boolean","is-player-online","number-compare","text-equals","position-compare").contains(String.valueOf(condition.get("op"))))
+                if (!(input instanceof Map<?,?> condition) || !java.util.Set.of("random-chance","has-respawn-point","variable-truth","boolean","is-player-online","number-compare","text-equals","position-compare").contains(String.valueOf(condition.get("op"))))
                     throw new IllegalArgumentException("Connect a supported item condition.");
                 String op = String.valueOf(condition.get("op"));
                 if ("position-compare".equals(op)) yield Map.of("kind",kind,"value",RulePositions.normalizeItemComparison(condition));
                 if ("text-equals".equals(op)) yield Map.of("kind",kind,"value",RuleExpressions.basicTextCompare(condition));
+                if ("random-chance".equals(op)) yield Map.of("kind",kind,"value",Map.of("op",op,
+                    "percent",RuleExpressions.basicNumber(condition.get("percent"))));
                 if ("number-compare".equals(op)) yield Map.of("kind",kind,"value",RuleExpressions.basicNumberCompare(condition));
                 if ("variable-truth".equals(op)) yield Map.of("kind",kind,"value", Map.of("op",op,"name",name(condition.get("name"))));
                 if ("boolean".equals(op) && condition.get("value") instanceof Boolean supplied)

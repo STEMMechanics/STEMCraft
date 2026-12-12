@@ -54,7 +54,7 @@ public final class RulePositions {
             case "coordinates" -> Map.of("kind",kind,"x",coord(pos.get("x"),30000000),
                 "y",coord(pos.get("y"),2048),"z",coord(pos.get("z"),30000000));
             case "offset" -> Map.of("kind",kind,"base",normalize(pos.get("base"),depth+1),
-                "x",coord(pos.get("x"),64),"y",coord(pos.get("y"),64),"z",coord(pos.get("z"),64));
+                "x",offsetOperand(pos.get("x")),"y",offsetOperand(pos.get("y")),"z",offsetOperand(pos.get("z")));
             default -> throw new IllegalArgumentException("Choose a location.");
         };
     }
@@ -93,6 +93,18 @@ public final class RulePositions {
         return left != null && right != null && left.samePosition(right) != "ne".equals(expr.get("relation"));
     }
 
+    private static Object offsetOperand(Object raw) {
+        if (raw instanceof Number) return coord(raw,64);
+        checkOffsetDepth(raw,0);
+        return RuleExpressions.basicNumber(raw);
+    }
+
+    // Numeric blocks such as Distance can contain locations themselves.
+    private static void checkOffsetDepth(Object raw,int depth) {
+        if (depth > 7) throw new IllegalArgumentException("Use at most seven nested blocks in a location offset.");
+        if (raw instanceof Map<?,?> data) for (Object value : data.values()) checkOffsetDepth(value,depth+1);
+    }
+
     private static double coord(Object raw,int max) {
         if (raw instanceof Number value && Double.isFinite(value.doubleValue()) && Math.abs(value.doubleValue()) <= max)
             return value.doubleValue();
@@ -105,14 +117,22 @@ public final class RulePositions {
 
     public static Point locate(Map<?,?> pos, Function<String,Point> source,
                                java.util.function.BiFunction<String,Integer,Point> inFront) {
+        return locate(pos,source,inFront,value -> value instanceof Number n ? n.doubleValue() : Double.NaN);
+    }
+
+    public static Point locate(Map<?,?> pos, Function<String,Point> source,
+                               java.util.function.BiFunction<String,Integer,Point> inFront,
+                               java.util.function.ToDoubleFunction<Object> numbers) {
         return switch (String.valueOf(pos.get("kind"))) {
             case "coordinates" -> new Point(number(pos,"x"),number(pos,"y"),number(pos,"z"));
             case "location-variable" -> source.apply("variable:" + pos.get("name"));
             case "location-of" -> source.apply("object:" + pos.get("object"));
             case "in-front" -> inFront.apply((String)pos.get("player"),((Number)pos.get("steps")).intValue());
             case "offset" -> {
-                Point base=locate((Map<?,?>)pos.get("base"),source,inFront);
-                yield base == null ? null : base.offset(number(pos,"x"),number(pos,"y"),number(pos,"z"));
+                Point base=locate((Map<?,?>)pos.get("base"),source,inFront,numbers);
+                if (base == null) yield null;
+                double x=numbers.applyAsDouble(pos.get("x")), y=numbers.applyAsDouble(pos.get("y")), z=numbers.applyAsDouble(pos.get("z"));
+                yield boundedOffset(x) && boundedOffset(y) && boundedOffset(z) ? base.offset(x,y,z) : null;
             }
             default -> source.apply(String.valueOf(pos.get("kind")));
         };
@@ -126,6 +146,8 @@ public final class RulePositions {
         int z = direction == 0 ? steps : direction == 2 ? -steps : 0;
         return point.offset(x,0,z);
     }
+
+    private static boolean boundedOffset(double value) { return Double.isFinite(value) && Math.abs(value) <= 64; }
 
     private static double number(Map<?,?> pos,String key) { return ((Number)pos.get(key)).doubleValue(); }
 }

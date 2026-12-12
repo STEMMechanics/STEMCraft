@@ -32,8 +32,10 @@ public final class RuleExpressions {
                 "right", normalize(expr.get("right"), values, depth + 1));
         }
         if ("variable-truth".equals(op)) return Map.of("op",op,"name",RuleVariables.name(expr.get("name")));
+        if ("random-chance".equals(op)) return Map.of("op",op,"percent",numberOperand(expr.get("percent"),values,depth+1));
         if ("boolean".equals(op) && expr.get("value") instanceof Boolean literal) return Map.of("op",op,"value",literal);
         if ("not".equals(op)) return Map.of("op",op,"left",normalize(expr.get("left"),values,depth + 1));
+        if ("drop-location-clear".equals(op)) return Map.of("op",op,"position",RulePositions.normalize(expr.get("position")));
         if ("position-compare".equals(op))
             return Map.of("op",op,"relation",equality(expr.get("relation")),
                 "left",RulePositions.normalize(expr.get("left")),"right",RulePositions.normalize(expr.get("right")));
@@ -241,6 +243,17 @@ public final class RuleExpressions {
             return n.doubleValue();
         if (raw instanceof Map<?,?> reporter && reporter.get("reporter") instanceof String id) {
             if (RuleVariables.GET.equals(id)) return Map.of("reporter",id,"name",RuleVariables.name(reporter.get("name")));
+            if (RuleMobCounts.TYPE_LIST.equals(id))
+                return Map.of("reporter",id,"mob-type",RuleMobCounts.normalizeType(reporter.get("mob-type")),
+                    "list",basic ? RuleListValues.basicSource(reporter.get("list")) : RuleListValues.normalize(reporter.get("list")));
+            if (RuleMobCounts.RANGE.equals(id) || RuleMobCounts.TYPE_RANGE.equals(id)) {
+                var position = numericPosition(reporter.get("position"),basic);
+                var radius = numberOperand(reporter.get("radius"),values,depth+1,basic);
+                if (radius instanceof Number n && (n.doubleValue() < 0 || n.doubleValue() > 32))
+                    throw new IllegalArgumentException("Choose a mob count range between 0 and 32 blocks.");
+                return RuleMobCounts.RANGE.equals(id) ? Map.of("reporter",id,"position",position,"radius",radius)
+                    : Map.of("reporter",id,"position",position,"radius",radius,"mob-type",RuleMobCounts.normalizeType(reporter.get("mob-type")));
+            }
             if ("slime-size".equals(id))
                 return Map.of("reporter",id,"subject",RuleMobActions.reference(reporter.get("subject")));
             if (STOPWATCH_SECONDS.equals(id)) return Map.of("reporter",id);
@@ -369,7 +382,7 @@ public final class RuleExpressions {
     public static double basicNumberValue(Object operand, RuleVariables variables,
                                           java.util.function.Function<Map<?,?>, RulePositions.Point> positions,
                                           NumberLookup extraNumbers,ObjectTextLookup extraText) {
-        return numberValue(operand,value -> (java.util.Set.of("world-time","entry-count","player-health","player-max-health").contains(value.get("reporter")) || RulePlayerLevels.REPORTERS.contains(value.get("reporter")))
+        return numberValue(operand,value -> (java.util.Set.of("world-time","entry-count","player-health","player-max-health").contains(value.get("reporter")) || RulePlayerLevels.REPORTERS.contains(value.get("reporter")) || RuleMobCounts.REPORTERS.contains(value.get("reporter")))
             ? extraNumbers.value(value) : basicReporter(value,variables,positions),
             (property,object) -> basicText(property,object,variables,extraText));
     }
@@ -382,7 +395,7 @@ public final class RuleExpressions {
     public static boolean testBasicNumberCompare(Map<?,?> expression, RuleVariables variables,
                                                  java.util.function.Function<Map<?,?>, RulePositions.Point> positions,
                                                  NumberLookup extraNumbers,ObjectTextLookup extraText) {
-        return numeric(expression,value -> (java.util.Set.of("world-time","entry-count","player-health","player-max-health").contains(value.get("reporter")) || RulePlayerLevels.REPORTERS.contains(value.get("reporter")))
+        return numeric(expression,value -> (java.util.Set.of("world-time","entry-count","player-health","player-max-health").contains(value.get("reporter")) || RulePlayerLevels.REPORTERS.contains(value.get("reporter")) || RuleMobCounts.REPORTERS.contains(value.get("reporter")))
             ? extraNumbers.value(value) : basicReporter(value,variables,positions),
             (property,object) -> basicText(property,object,variables,extraText));
     }
@@ -427,6 +440,12 @@ public final class RuleExpressions {
         };
     }
 
+    /** Roll anew for each evaluation. Unset/non-numeric input is false. */
+    public static boolean randomChance(double percent) {
+        return Double.isFinite(percent) && percent > 0
+            && (percent >= 100 || java.util.concurrent.ThreadLocalRandom.current().nextDouble(100) < percent);
+    }
+
     /** Evaluate only normalized data, short-circuiting compound tests. */
     static boolean test(Map<?, ?> expr, Comparison comparison) {
         return test(expr, comparison, ignored -> Double.NaN);
@@ -450,6 +469,7 @@ public final class RuleExpressions {
             case "mob-exists" -> "true".equals(objects.value("mob-exists",(String)expr.get("subject")));
             case "variable-truth" -> "true".equals(objects.value("variable-boolean",String.valueOf(expr.get("name"))));
             case "not" -> !test((Map<?, ?>) expr.get("left"),comparison,numbers,objects,positions);
+            case "drop-location-clear" -> RuleWorldActions.isClearForDrop(null,positions.apply((Map<?,?>)expr.get("position")));
             case "position-compare" -> {
                 var left = positions.apply((Map<?,?>)expr.get("left"));
                 var right = positions.apply((Map<?,?>)expr.get("right"));
@@ -460,6 +480,7 @@ public final class RuleExpressions {
                 yield left != null && right != null && (left.equals(right) != "ne".equals(expr.get("relation")));
             }
             case "number-compare" -> numeric(expr,numbers,objects);
+            case "random-chance" -> randomChance(numberValue(expr.get("percent"),numbers,objects));
             case "is-player-online" -> {
                 String name = textValue(expr.get("name"),objects,numbers);
                 yield name != null && "true".equals(objects.value("player-online",name));

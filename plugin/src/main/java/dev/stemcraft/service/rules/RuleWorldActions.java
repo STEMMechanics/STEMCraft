@@ -20,13 +20,16 @@ import java.util.UUID;
 
 /** Small, explicitly located and bounded workshop actions. Never load chunks or overwrite terrain. */
 public final class RuleWorldActions {
-    public static final Set<String> ACTIONS = Set.of("place-workshop-block", "flash-lamp", "bounce-player", "switch-stage-lamp-on", "switch-stage-lamp-off",WorkshopFloor.ACTION,"plant-workshop-plot");
+    public static final String DROP_ITEM = "drop-item-at";
+    public static final Set<String> ACTIONS = Set.of("place-workshop-block", "flash-lamp", "bounce-player", "switch-stage-lamp-on", "switch-stage-lamp-off",WorkshopFloor.ACTION,"plant-workshop-plot",DROP_ITEM);
     static final String PLANT_PLOT = "plant-workshop-plot";
     public static final String PLACE_PERMISSION = "stemcraft.scriptblocks.place";
     private static final List<String> COLORS = List.of("white","orange","magenta","light blue","yellow","lime","pink","gray",
         "light gray","cyan","purple","blue","brown","green","red","black");
     private static final List<String> BLOCKS = java.util.stream.Stream.concat(
         COLORS.stream().map(color -> color.replace(' ','_') + "_wool"), java.util.stream.Stream.of("poppy","dandelion")).toList();
+    private static final Map<UUID,PlacementBudget> drops = new HashMap<>();
+    private static int lastDropPrune;
     private static final Map<UUID,PlacementBudget> placements = new HashMap<>();
     private static final Set<Lamp> flashing = new java.util.HashSet<>();
     private static int lastPrune;
@@ -38,6 +41,9 @@ public final class RuleWorldActions {
 
     static List<Map<String,Object>> catalogue(List<String> contexts) {
         return List.of(
+            descriptor(DROP_ITEM,"drop item","items",contexts,List.of(
+                Map.of("id","material","kind","text","label","","initial","cookie"),
+                Map.of("id","amount","kind","number-value","label","count","initial",1,"min",1,"max",64),position("at"))),
             descriptor("place-workshop-block","place if empty","blocks",contexts,List.of(
                 Map.of("id","material","label","","kind","choice","choices",BLOCKS,"initial","white_wool"),position("at"))),
             descriptor("flash-lamp","flash lamp","blocks",contexts,List.of(position("at"))),
@@ -71,6 +77,9 @@ public final class RuleWorldActions {
             return Map.of("who",who,"height",level.intValue());
         }
         var at = ordinary ? RulePositions.normalizeItemLocation(args.get("position")) : RulePositions.normalize(args.get("position"));
+        if (DROP_ITEM.equals(action)) return Map.of("position",at,
+            "material",dropId(args.get("material")),
+            "amount",RuleExpressions.basicNumber(args.get("amount")));
         if (Set.of("flash-lamp","switch-stage-lamp-on","switch-stage-lamp-off").contains(action)) return Map.of("position",at);
         if (PLANT_PLOT.equals(action)) {
             if (!List.of("poppy","dandelion").contains(args.get("flower")))
@@ -93,6 +102,11 @@ public final class RuleWorldActions {
     }
 
     public static void run(String action, Map<String,Object> args, Entity anchor, RulePositions.Point point, UUID eventWorld) {
+        run(action,args,anchor,point,eventWorld,value -> value instanceof Number n ? n.doubleValue() : Double.NaN);
+    }
+
+    public static void run(String action, Map<String,Object> args, Entity anchor, RulePositions.Point point, UUID eventWorld,
+                           java.util.function.ToDoubleFunction<Object> numbers) {
         if ("bounce-player".equals(action)) {
             if (anchor instanceof Player player && eligible(player) && player.isOnGround() && !player.isInsideVehicle()
                 && !player.isFlying() && !player.isGliding() && !player.isSwimming()) {
@@ -105,6 +119,15 @@ public final class RuleWorldActions {
         if (at == null) return;
         if (anchor != null && (!anchor.getWorld().equals(at.getWorld())
             || anchor.getLocation().distanceSquared(at) > 64)) return;
+        if (DROP_ITEM.equals(action)) {
+            if (anchor instanceof Player player && eligible(player) && clearForDrop(at)
+                && (player.getGameMode() != GameMode.CREATIVE || player.hasPermission("stemcraft.creative.override.drop_items"))) {
+                double amount = numbers.applyAsDouble(args.get("amount"));
+                if (Double.isFinite(amount) && amount >= 1 && amount <= 64 && amount == Math.rint(amount))
+                    drop(player,at,(String)args.get("material"),(int)amount);
+            }
+            return;
+        }
         if (PLANT_PLOT.equals(action)) {
             if (anchor instanceof org.bukkit.entity.Mob mob && RuleMobSpawns.owns(mob,mob))
                 plantPlot(mob,at.getBlock(),Material.matchMaterial((String)args.get("flower")));
@@ -122,6 +145,45 @@ public final class RuleWorldActions {
             }
             place(player,at.getBlock(),Material.matchMaterial((String)args.get("material")));
         }
+    }
+
+    public static boolean isClearForDrop(Entity actor,RulePositions.Point point) {
+        return clearForDrop(RuleMobActions.loadedLocation(actor,point));
+    }
+
+    private static boolean clearForDrop(Location at) {
+        return at != null && at.getWorld().getWorldBorder().isInside(at) && at.getBlock().getType().isAir();
+    }
+
+    private static String dropId(Object raw) {
+        String id = RuleExpressions.itemId(raw);
+        if (id.startsWith("stemcraft:")) return id;
+        return RuleInventory.material(id).getKey().toString();
+    }
+
+    private static void drop(Player player,Location at,String id,int amount) {
+        int tick = Bukkit.getCurrentTick();
+        if (tick-lastDropPrune >= 200) {
+            drops.values().removeIf(budget -> tick-budget.window() >= 40);
+            lastDropPrune = tick;
+        }
+        UUID key = player.getUniqueId();
+        var budget = drops.get(key);
+        int count = budget == null || tick-budget.window() >= 40 ? 0 : budget.count();
+        if (count >= 4) return;
+        drops.put(key,new PlacementBudget(count == 0 ? tick : budget.window(),count+1));
+        ItemStack stack;
+        if (id.startsWith("stemcraft:")) {
+            var api = dev.stemcraft.api.STEMCraftAPI.api();
+            if (api == null) return;
+            stack = api.items().createCustomItem(id);
+            if (stack == null || api.items().getAttrib(stack,"destroy-on-drop",Integer.class,0) == 1) return;
+        } else {
+            stack = new ItemStack(RuleInventory.material(id));
+        }
+        stack.setAmount(Math.min(amount,stack.getMaxStackSize()));
+        // Bukkit's normal ItemSpawnEvent lets protection and cleanup plugins veto this.
+        at.getWorld().dropItem(at,stack);
     }
 
     private static boolean eligible(Player player) {

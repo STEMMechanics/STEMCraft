@@ -136,7 +136,8 @@ public final class ItemUseScriptEditor {
         return RuleWorkspace.field(FIELD, visual, catalogue, Map.of("root-type", ROOT, "root-context", CONTEXT,
             "root-default", Map.of("type", ROOT), "max-blocks", 128, "max-depth", 16, "item-use-editor", "true",
             "workspace-context", context, "reporters", ConsumableScriptBlocks.reporters().stream()
-                .filter(row -> Set.of("entry-material","entry-count","entry-item","player-health","player-max-health",RuleExpressions.STOPWATCH_SECONDS).contains(row.get("id")) || RulePlayerLevels.REPORTERS.contains(row.get("id"))).toList(), "instructions", "Add an event, then snap the actions underneath."));
+                .filter(row -> Set.of("entry-material","entry-count","entry-item","player-health","player-max-health",RuleExpressions.STOPWATCH_SECONDS).contains(row.get("id")) || RulePlayerLevels.REPORTERS.contains(row.get("id"))
+                    || RuleMobCounts.REPORTERS.contains(row.get("id"))).toList(), "instructions", "Add an event, then snap the actions underneath."));
     }
 
     private static void collectEffects(Object node, Set<String> effects) {
@@ -247,8 +248,12 @@ public final class ItemUseScriptEditor {
                     : condition.containsKey("variable")
                     ? Map.of("op","variable-truth","name",RuleVariables.name(condition.get("variable")))
                     : condition.containsKey("text-equals") ? RuleExpressions.basicTextCompare(condition.get("text-equals"))
+                    : condition.containsKey("random-chance") ? Map.of("op","random-chance","percent",
+                        RuleExpressions.basicNumber(condition.get("random-chance")))
                     : condition.containsKey("number-compare") ? RuleExpressions.basicNumberCompare(condition.get("number-compare"))
                     : condition.get("boolean") instanceof Boolean flag ? Map.of("op","boolean","value",flag)
+                    : condition.containsKey("drop-location-clear") ? Map.<String,Object>of("op","drop-location-clear",
+                        "position",RulePositions.normalizeItemLocation(condition.get("drop-location-clear")))
                     : condition.get("position-compare") instanceof Map<?,?> positions ? RulePositions.normalizeItemComparison(positions)
                     : condition.containsKey("is-player-online") ? Map.of("op","is-player-online","name",
                         RuleExpressions.basicOnlineNameOperand(condition.get("is-player-online")))
@@ -388,8 +393,10 @@ public final class ItemUseScriptEditor {
                     result.put("if",switch (String.valueOf(condition.get("op"))) {
                         case "mob-exists" -> Map.of("mob-exists",RuleMobActions.reference(condition.get("subject")));
                         case "has-respawn-point" -> Map.of("has-respawn-point",PLAYER);
+                        case "drop-location-clear" -> Map.of("drop-location-clear",RulePositions.normalizeItemLocation(condition.get("position")));
                         case "position-compare" -> Map.of("position-compare",RulePositions.normalizeItemComparison(condition));
                         case "variable-truth" -> Map.of("variable",RuleVariables.name(condition.get("name")));
+                        case "random-chance" -> Map.of("random-chance",RuleExpressions.basicNumber(condition.get("percent")));
                         case "number-compare" -> Map.of("number-compare",RuleExpressions.basicNumberCompare(condition));
                         case "text-equals" -> Map.of("text-equals",RuleExpressions.basicTextCompare(condition));
                         case "boolean" -> {

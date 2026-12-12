@@ -36,20 +36,32 @@
 }
 /* The native rail stays the only delete target; this overlay is just feedback. */
 .blockly-studio .blocklyTrash { display:none !important; }
-.blockly-stem-canvas::after {
+/* Give the workspace tint and the icon independent opacity transitions.
+   The rail remains the only drop target and both layers ignore input. */
+.blockly-stem-canvas::before, .blockly-stem-canvas::after {
     content:"";
     position:absolute;
-    z-index:1250;
     inset:0;
     pointer-events:none;
     opacity:0;
-    transition:opacity 110ms ease-out;
-    background:#c62d3ee8 center / clamp(76px, 17vmin, 144px) no-repeat
+    transition:opacity 220ms ease-out;
+}
+.blockly-stem-canvas::before {
+    z-index:1249;
+    background:#c62d3ee8;
+}
+.blockly-stem-canvas::after {
+    z-index:1250;
+    background:center / clamp(76px, 17vmin, 144px) no-repeat
         url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48' fill='none' stroke='%23fff' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 13h32M18 13V8h12v5m7 0-2 27H13l-2-27m9 7v12m8-12v12'/%3E%3C/svg%3E");
 }
-.blockly-stem-canvas:has(.blocklyToolbox[layout="v"].blocklyToolboxDelete)::after { opacity:1; }
+.blockly-stem-canvas:has(.blocklyToolbox[layout="v"].blocklyToolboxDelete)::before,
+.blockly-stem-canvas:has(.blocklyToolbox[layout="v"].blocklyToolboxDelete)::after {
+    opacity:1;
+    transition-duration:170ms;
+}
 @media (prefers-reduced-motion:reduce) {
-    .blockly-stem-canvas::after { transition:none; }
+    .blockly-stem-canvas::before, .blockly-stem-canvas::after { transition:none !important; }
 }
 .blockly-studio .blocklyToolbox[layout="v"] .blocklyToolboxCategoryContainer { margin:0; }
 .blockly-studio .blocklyToolbox[layout="v"] .blocklyToolboxCategory {

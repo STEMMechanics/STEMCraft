@@ -178,3 +178,15 @@ very large populations are processed in batches. Variables are separate for
 each mob and shared across its hats. Numbers, text and booleans are saved
 with that mob across chunk unloads and restarts. Lists and live object
 references are not saved with the mob; get those again after a load.
+
+### Drop an item at an offset
+
+Make variables `dx`, `dz`, and `spot`. Set each horizontal offset to a random
+integer from −4 to +4. If `dx × dx + dz × dz ≤ 16`, set `spot` to
+**Offset [Location of player] X [dx] Y [4] Z [dz]**. If **Clear for a drop at
+[spot]**, use **Drop item [cookie] at [spot] count [1]**. Store the location
+once so the condition and drop use the same rolled spot. An obstructed or
+unloaded position is skipped; the block checks again at the moment of the
+drop. Normal item-spawn protections and Creative drop permissions still apply.
+The action accepts vanilla and registered STEMCraft item IDs and is limited to four stacks per player
+per two seconds, within eight blocks of the event player.

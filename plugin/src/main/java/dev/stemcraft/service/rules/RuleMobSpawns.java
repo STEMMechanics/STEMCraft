@@ -17,7 +17,7 @@ import java.util.UUID;
 
 /** One passive mob spawn budget per player, shared across ScriptBlocks editors and hats. */
 public final class RuleMobSpawns {
-    public static final List<String> TYPES = List.of("chicken","pig","sheep","cow","rabbit","frog","snow_golem","wolf","slime","zombie","skeleton","spider");
+    public static final List<String> TYPES = List.of("chicken","pig","sheep","cow","rabbit","frog","turtle","snow_golem","wolf","slime","zombie","skeleton","spider");
     public static final String CUSTOM = "spawn-custom-mob";
 
     /** Defines the allowed entity and applies the content-pack metadata after bounded spawning. */

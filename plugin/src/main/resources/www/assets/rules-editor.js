@@ -907,6 +907,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     this.appendValueInput('PLAYER').setCheck(['StemcraftPlayer','StemcraftItemEventPlayer']);
                 if (spec.fields.some(f => f.kind === 'number-value')) {
                     const number = this.appendValueInput('NUMBER').setCheck('StemcraftNumber');
+                    if (spec.id === 'drop-item-at') number.appendField('count');
                     if (['set-stack-amount','set-player-air','set-player-food'].includes(spec.id)) number.appendField('to');
                     if (spec.id === 'pull-player') number.appendField('strength');
                     if (spec.id === 'heal') {
@@ -976,8 +977,22 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 this.setOutput(true,'Boolean');
                 this.setStyle(styleName('condition'));
             });
+            const mobCountRange = new Set(['mob-count-in-range','mob-type-count-in-range']);
+            const mobCountList = 'mob-type-count-in-list';
             for (const [source,reporter] of reporters) make('reporter-'+source,function() {
-                if (['player-health','player-max-health','player-air','player-max-air','player-food','player-max-food'].includes(source))
+                if (mobCountRange.has(source) || source === mobCountList) {
+                    const label = this.appendDummyInput().appendField(reporter.label);
+                    if (reporter['mob-types'])
+                        label.appendField(new B.FieldDropdown(reporter['mob-types'].map(id=>[id.replaceAll('_',' '),id])),'MOB_TYPE');
+                    if (source === mobCountList)
+                        this.appendValueInput('LIST').setCheck('StemcraftList').appendField('in');
+                    else {
+                        if (source === 'mob-type-count-in-range') label.appendField('within');
+                        this.appendValueInput('RADIUS').setCheck('StemcraftNumber');
+                        this.appendValueInput('POSITION').setCheck('StemcraftPosition').appendField('blocks of');
+                    }
+                    this.setInputsInline(true);
+                } else if (['player-health','player-max-health','player-air','player-max-air','player-food','player-max-food'].includes(source))
                     this.appendValueInput('PLAYER').setCheck(['StemcraftPlayer','StemcraftItemEventPlayer'])
                         .appendField(source==='player-health' ? 'health of' : source==='player-max-health' ? 'maximum health of' : reporter.label);
                 else if (source === 'entry-material' || source === 'entry-count')
@@ -988,7 +1003,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     'number':'StemcraftNumber','block-object':'StemcraftBlock','item-object':['StemcraftItem','StemcraftMutableStack']
                 })[reporter.kind] || (source === 'entry-material' ? ['StemcraftText','StemcraftReporter'] : 'StemcraftReporter'));
                 if (reporter.tooltip) this.setTooltip(reporter.tooltip);
-                this.setStyle(styleName('reporter'));
+                this.setStyle(styleName(mobCountRange.has(source) || source === mobCountList ? 'mobs' : 'reporter'));
             });
             // Visible only when restoring a saved shorthand and never offered in the toolbox.
             if (reporters.has('entry-material')) make('legacy-loop-object',function() {
@@ -1001,6 +1016,12 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 this.appendValueInput('LEFT').setCheck('Boolean').appendField('not');
                 this.setOutput(true,'Boolean');
                 this.setStyle(styleName('condition'));
+            });
+            make('drop-location-clear',function() {
+                this.appendValueInput('LOCATION').setCheck('StemcraftPosition').appendField('clear for a drop at');
+                this.setOutput(true,'Boolean');
+                this.setStyle(styleName('condition'));
+                this.setTooltip('True only for air in a loaded place inside the world border.');
             });
             for (const [symbol,op] of equality) make('position-compare-'+op,function() {
                 this.appendValueInput('LEFT').setCheck('StemcraftPosition');
@@ -1048,6 +1069,13 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 this.setInputsInline(true);
                 this.setOutput(true,'StemcraftNumber');
                 this.setTooltip('Both ends are included. Use whole numbers from −100,000 to 100,000.');
+            });
+            make('random-chance',function() {
+                this.appendValueInput('PERCENT').setCheck('StemcraftNumber').appendField('random chance');
+                this.appendDummyInput().appendField('%');
+                this.setInputsInline(true);
+                this.setOutput(true,'Boolean');
+                this.setTooltip('Rolls each time this block runs. 0% is never; 100% is always.');
             });
             const playerInputs = ['StemcraftPlayer','StemcraftItemEventPlayer'];
             for (const [id,label,output] of [['has-item','has item','Boolean'],['item-count','count of','StemcraftNumber']]) {
@@ -1328,9 +1356,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 });
                 make('offset-position',function() {
                     this.appendValueInput('BASE').setCheck('StemcraftPosition').appendField('offset');
-                    const line=this.appendDummyInput().appendField('by');
                     for (const axis of ['x','y','z'])
-                        line.appendField(axis).appendField(new B.FieldNumber(0,-64,64),axis.toUpperCase());
+                        this.appendValueInput(axis.toUpperCase()).setCheck('StemcraftNumber').appendField(axis);
                     this.setInputsInline(true); this.setOutput(true,'StemcraftPosition'); this.setStyle(styleName('values'));
                 });
             }
@@ -1383,6 +1410,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         ? toolBlock(spec.id,null,{MESSAGE:shadowLiteral('Power activated!','text')})
                         : spec.id === 'equip-mob' ? toolBlock(spec.id,null,{MOB_equipment:shadowLiteral('golden_helmet')})
                         : ['replace-drops','add-to-drops'].includes(spec.id) ? toolBlock(spec.id,null,{NUMBER:numberShadow(1)})
+                        : spec.id === 'drop-item-at' ? toolBlock(spec.id,null,{NUMBER:numberShadow(1)})
                         : spec.id === 'pull-player' ? toolBlock(spec.id,null,{NUMBER:numberShadow(1)})
                         : spec.id === 'set-stack-amount' ? toolBlock(spec.id,null,{NUMBER:numberShadow(0)})
                         : ['set-player-air','set-player-food'].includes(spec.id)
@@ -1408,13 +1436,14 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         contents.push(toolBlock('mob-exists'),toolBlock('mobs-in-range'),toolBlock('entry-mob'),toolBlock('custom-mob-id'),toolBlock('mob-tag'),toolBlock('slime-size'));
                     if (extensionOnly) return {kind:'category',name:label,category:kind,colour:categoryColour(kind),contents};
                     if (kind === 'positions') contents.push(toolBlock('location-of'),toolBlock('coordinates'),...['x','y','z'].map(axis=>toolBlock('coordinate-'+axis)),
-                        toolBlock('offset-position'),toolBlock('in-front'),toolBlock('distance'),...equality.map(([,op])=>toolBlock('position-compare-'+op)));
+                        toolBlock('offset-position',null,{X:numberShadow(0),Y:numberShadow(0),Z:numberShadow(0)}),toolBlock('in-front'),toolBlock('distance'),...equality.map(([,op])=>toolBlock('position-compare-'+op)));
                     if (kind === 'math') contents.push(toolBlock('number',{NUMBER:4}),
                         ...mathOps.map(([op])=>toolBlock('arithmetic-'+op,null,{LEFT:numberShadow(4),RIGHT:numberShadow(2)})),
                         ...roundOps.map(([op])=>toolBlock('round-'+op,null,{NUMBER:numberShadow(3.6)})),
                         toolBlock('sqrt',null,{NUMBER:numberShadow(9)}),
-                        toolBlock('random-integer',null,{LEFT:numberShadow(1),RIGHT:numberShadow(4)}));
-                    if (kind === 'condition') contents.push(
+                        toolBlock('random-integer',null,{LEFT:numberShadow(1),RIGHT:numberShadow(4)}),
+                        toolBlock('random-chance',null,{PERCENT:numberShadow(25)}));
+                    if (kind === 'condition') contents.push(toolBlock('drop-location-clear'),
                         ...relations.map(([,op])=>toolBlock('number-compare-'+op,null,{LEFT:numberShadow(1),RIGHT:numberShadow(4)})),
                         ...equality.map(([,op])=>toolBlock('text-equals-'+op,null,{RIGHT:shadowLiteral('Hello','text')})));
                     if (kind === 'world') contents.unshift(...worldQueries.map(([query])=>toolBlock('world-'+query)),
@@ -1425,7 +1454,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     for (const [id,reporter] of reporters) {
                         const category = ({'entry-material':'items','entry-count':'items','entry-item':'items','entry-block':'blocks'})[id]
                             || reporter.category || 'values';
-                        if (category === kind) contents.push(toolBlock('reporter-'+id));
+                        if (category === kind) contents.push(toolBlock('reporter-'+id,null,
+                            mobCountRange.has(id) ? {RADIUS:numberShadow(6)} : undefined));
                     }
                     if (itemUseEditor) {
                         if (kind === 'list' && hasPlayerLists) contents.push(toolBlock('online-players'),toolBlock('empty-list'),toolBlock('named-list'));
@@ -1546,8 +1576,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 }
                 if (value.kind==='respawn-point') return {type:name('respawn-point')};
                 if (value.kind==='coordinates') return {type:name('coordinates'),fields:{X:value.x,Y:value.y,Z:value.z}};
-                if (value.kind==='offset') return {type:name('offset-position'),fields:{X:value.x,Y:value.y,Z:value.z},
-                    inputs:{BASE:{block:fromPosition(value.base)}}};
+                if (value.kind==='offset') return {type:name('offset-position'),
+                    inputs:{BASE:{block:fromPosition(value.base)},X:fromNumber(value.x),Y:fromNumber(value.y),Z:fromNumber(value.z)}};
                 if (['from','to','location'].includes(value.kind)) return {type:name(eventBlockId(value.kind))};
                 return {type:name('location-of'),inputs:{OBJECT:fromPlayer(value.kind==='owner')}};
             };
@@ -1583,6 +1613,10 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (isProcedureValue(value)) return fromProcedureValue(value);
                 if (typeof value==='number') return numberShadow(value);
                 if (value.reporter==='variable') return variableConnection('get-variable',value.name);
+                if (mobCountRange.has(value.reporter) || value.reporter === mobCountList)
+                    return {block:{type:name('reporter-'+value.reporter),fields:value['mob-type'] ? {MOB_TYPE:value['mob-type']} : undefined,
+                        inputs:value.reporter === mobCountList ? {LIST:{block:fromPlayerList(value.list)}} :
+                            {RADIUS:fromNumber(value.radius),POSITION:{block:fromPosition(value.position)}}}};
                 if (Object.hasOwn(textOps,value.reporter)) return fromStringOperation(value.reporter,value);
                 if (value.reporter==='entry-count') return {block:{type:name('reporter-entry-count'),
                     inputs:{OBJECT:fromItemObject(value.object || 'entry-item')}}};
@@ -1655,11 +1689,13 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (expr?.op === 'variable-truth') return variableConnection('get-variable',expr.name).block;
                 if (expr?.op === 'boolean') return {type:name('boolean-value'),fields:{FLAG:String(expr.value)}};
                 if (expr?.op === 'mob-exists') return {type:name('mob-exists'),inputs:{MOB_subject:fromMob(expr.subject)}};
+                if (expr?.op === 'random-chance') return {type:name(expr.op),inputs:{PERCENT:fromNumber(expr.percent)}};
                 if (expr?.op === 'has-respawn-point') return {type:name(expr.op)};
                 if (expr?.op === 'is-player-online') return {type:name(expr.op),inputs:{NAME:fromText(expr.name)}};
                 if (expr?.op === 'has-item') return {type:name(expr.op),fields:{ITEM:expr.material},inputs:{PLAYER:fromPlayer(expr.player)}};
                 if (expr?.op === 'text-equals') return {type:name(expr.op+'-'+(expr.relation || 'eq')),
                     inputs:{LEFT:fromText(expr.left),RIGHT:fromText(expr.right)}};
+                if (expr?.op === 'drop-location-clear') return {type:name(expr.op),inputs:{LOCATION:{block:fromPosition(expr.position)}}};
                 if (expr?.op === 'position-compare') return {type:name(expr.op+'-'+expr.relation),
                     inputs:{LEFT:{block:fromPosition(expr.left)},RIGHT:{block:fromPosition(expr.right)}}};
                 if (expr?.op === 'not') return {type:name(expr.op),inputs:{LEFT:{block:fromExpr(expr.left)}}};
@@ -1823,7 +1859,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (type==='respawn-point') return {kind:'respawn-point'};
                 if (type==='coordinates') return {kind:'coordinates',...coords()};
                 if (type==='in-front') return {kind:'in-front',player:toPlayer(linked(block,'PLAYER')),steps:Number(block.getFieldValue('STEPS'))};
-                if (type==='offset-position') return {kind:'offset',...coords(),base:toPosition(linked(block,'BASE'),depth+1)};
+                if (type==='offset-position') return {kind:'offset',base:toPosition(linked(block,'BASE'),depth+1),
+                    x:toNumber(linked(block,'X')),y:toNumber(linked(block,'Y')),z:toNumber(linked(block,'Z'))};
                 if (type==='get-variable') return {kind:'location-variable',name:variableFrom(block)};
                 if (type==='location-of') {
                     const objectReference=procedureValue(linked(block,'OBJECT'),'object');
@@ -1937,6 +1974,11 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (['event-value-damage','event-value-applied-damage'].includes(kind))
                     return {reporter:kind.slice('event-value-'.length)};
                 const reporter=kind.replace(/^reporter-/, '');
+                if (reporter === mobCountList)
+                    return {reporter,'mob-type':b.getFieldValue('MOB_TYPE'),list:toPlayerList(linked(b,'LIST'))};
+                if (mobCountRange.has(reporter))
+                    return {reporter,...(reporter === 'mob-type-count-in-range' ? {'mob-type':b.getFieldValue('MOB_TYPE')} : {}),
+                        radius:toNumber(linked(b,'RADIUS'),depth+1),position:toPosition(linked(b,'POSITION'))};
                 if (reporter==='entry-count') return {reporter,object:toItemObject(linked(b,'OBJECT'),true)};
                 if (['player-health','player-max-health','player-air','player-max-air','player-food','player-max-food'].includes(reporter)) return {reporter,player:toPlayer(linked(b,'PLAYER'))};
                 if (reporters.get(reporter)?.kind==='number') return {reporter};
@@ -2000,12 +2042,14 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (op === 'get-variable') return {op:'variable-truth',name:variableFrom(block)};
                 if (op === 'boolean-value') return {op:'boolean',value:block.getFieldValue('FLAG')==='true'};
                 if (op === 'mob-exists') return {op,subject:toMob(linked(block,'MOB_subject'))};
+                if (op === 'random-chance') return {op,percent:toNumber(linked(block,'PERCENT'))};
                 if (op === 'has-respawn-point') return {op};
                 if (op === 'is-player-online') return {op,name:toText(linked(block,'NAME'))};
                 if (op === 'has-item') return {op,material:itemId(block),player:toPlayer(linked(block,'PLAYER'))};
                 if (op === 'and' || op === 'or') return {op,
                     left:toExpr(linked(block,'LEFT'),depth+1),right:toExpr(linked(block,'RIGHT'),depth+1)};
                 if (op === 'not') return {op,left:toExpr(linked(block,'LEFT'),depth+1)};
+                if (op === 'drop-location-clear') return {op,position:toPosition(linked(block,'LOCATION'))};
                 if (op.startsWith('position-compare-')) return {op:'position-compare',relation:op.slice(17),
                     left:toPosition(linked(block,'LEFT')),right:toPosition(linked(block,'RIGHT'))};
                 if (op.startsWith('text-equals-')) return {op:'text-equals',relation:op.slice(12),
