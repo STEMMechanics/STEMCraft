@@ -889,6 +889,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     this.appendDummyInput().appendField('get').appendField(variableField(),'VARIABLE');
                     addVariableMenu(this);
                     this.setOutput(true,['StemcraftText','StemcraftNumber','Boolean','StemcraftList','StemcraftPosition','StemcraftEntity']);
+                    if (rootType === 'active-for') this.setTooltip('This variable is shared by this item’s hats for one use. Each use starts fresh.');
                     this.setStyle(styleName('variable'));
                 });
                 make('type-of-variable',function() {
@@ -1159,7 +1160,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     case 'mob-reference': return fromMob(body);
                     case 'condition': return {block:fromExpr(body)};
                     case 'list-value': return {block:fromPlayerList(body)};
-                    case 'object': return {block:{type:name(body.kind==='player' ? 'current-player' : eventBlockId(body.kind))}};
+                    case 'object': return {block:{type:name(body.kind==='player' ? 'current-player' : eventBlockId(body.kind === 'owner' ? 'player' : body.kind))}};
                     case 'entry-material': return {block:{type:name('reporter-entry-material'),inputs:{OBJECT:fromItemObject('legacy-entry')}}};
                     case 'category': return shadowLiteral(body,'category-value');
                     case 'literal': return shadowLiteral(body,'literal');
@@ -1440,7 +1441,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (id==='reporter-entry-material')
                     return toItemObject(linked(block,'OBJECT')) === 'legacy-entry' ? typed('entry-material',true) : typed('text',toText(block));
                 const objects={'event-value-block':'block','event-value-tool':'tool','current-player':'player',
-                    'event-value-player':'player','event-value-damager':'damager'};
+                    'event-value-player':rootType === 'active-for' ? 'owner' : 'player','event-value-damager':'damager'};
                 if (['entry-mob','event-value-mob','event-value-target','event-value-spawned-mob'].includes(id)) return typed('mob-reference',toMob(block));
                 if (Object.hasOwn(objects,id)) return typed('object',{kind:objects[id],property:'name'});
                 if (checks.includes('StemcraftText')) return typed('text',toText(block));

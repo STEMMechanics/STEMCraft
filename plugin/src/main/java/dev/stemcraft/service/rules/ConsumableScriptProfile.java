@@ -52,12 +52,12 @@ import java.util.UUID;
 final class ConsumableScriptProfile implements ConsumableScripts {
     private static final String TASK = "rules:consumables:tick";
     private final STEMCraftAPI api;
-    private record Timer(int expires, int next, int step, List<RuleBlock> blocks) { }
-    private record EventRule(int expires, String event, String block, String tool, List<RuleBlock> blocks) { }
+    private record Timer(int expires, int next, int step, List<RuleBlock> blocks, Activation scope) { }
+    private record EventRule(int expires, String event, String block, String tool, List<RuleBlock> blocks, Activation scope) { }
     private final Map<UUID,List<EventRule>> eventRules = new HashMap<>();
-    private record MiningRule(int expires, String block, String tool, List<RuleBlock> blocks) { }
-    private record EndRule(int expires, UUID world, Object identity, List<RuleBlock> blocks) { }
-    private record Activation(UUID owner, UUID world, Object identity, List<EndRule> endings) { }
+    private record MiningRule(int expires, String block, String tool, List<RuleBlock> blocks, Activation scope) { }
+    private record EndRule(int expires, List<RuleBlock> blocks, Activation scope) { }
+    private record Activation(UUID owner, UUID world, Object identity, RuleVariables variables, List<EndRule> endings) { }
     private static final int MAX_ACTIVE_RULES = 8;
     private final Map<UUID, List<Timer>> timers = new HashMap<>();
     private final Map<UUID, List<MiningRule>> miningRules = new HashMap<>();
@@ -74,7 +74,7 @@ final class ConsumableScriptProfile implements ConsumableScripts {
                 if (current == null || !current.owner().equals(owner.getUniqueId()) || seconds < 1
                     || current.endings().size() >= MAX_ACTIVE_RULES) return;
                 current.endings().add(new EndRule(Bukkit.getCurrentTick() + seconds * 20,
-                    current.world(), current.identity(), children));
+                    children, current));
             }
             public void bindEvent(Player owner, String event, int seconds, List<RuleBlock> children) {
                 bind(owner,event,seconds,"#any","#any",children);
@@ -83,18 +83,19 @@ final class ConsumableScriptProfile implements ConsumableScripts {
                 bind(owner,"on-item-drops",seconds,block,tool,children);
             }
             private void bind(Player owner,String event,int seconds,String block,String tool,List<RuleBlock> children) {
-                var active = eventRules.computeIfAbsent(owner.getUniqueId(), ignored -> new ArrayList<>());
-                active.removeIf(rule -> rule.event().equals(event) && rule.block().equals(block)
-                    && rule.tool().equals(tool) && rule.blocks().equals(children));
+                var scope = activeScope(owner);
+                if (scope == null) return;
+                var active = eventRules.computeIfAbsent(scope.owner(), ignored -> new ArrayList<>());
                 if (active.size() >= MAX_ACTIVE_RULES) active.removeFirst();
-                active.add(new EventRule(Bukkit.getCurrentTick() + seconds * 20,event,block,tool,children));
+                active.add(new EventRule(Bukkit.getCurrentTick() + seconds * 20,event,block,tool,children,scope));
             }
             public void timer(Player owner, int seconds, int every, List<RuleBlock> children) {
+                var scope = activeScope(owner);
+                if (scope == null) return;
                 int now = Bukkit.getCurrentTick();
-                var active = timers.computeIfAbsent(owner.getUniqueId(), ignored -> new ArrayList<>());
-                active.removeIf(timer -> timer.blocks().equals(children) && timer.step() == every * 20);
+                var active = timers.computeIfAbsent(scope.owner(), ignored -> new ArrayList<>());
                 if (active.size() >= MAX_ACTIVE_RULES) active.removeFirst();
-                active.add(new Timer(now + seconds * 20, now + every * 20, every * 20, children));
+                active.add(new Timer(now + seconds * 20, now + every * 20, every * 20, children,scope));
             }
             public void mining(Player owner, int seconds, List<RuleBlock> children) {
                 mining(owner, seconds, "#any", children);
@@ -103,10 +104,11 @@ final class ConsumableScriptProfile implements ConsumableScripts {
                 mining(owner,seconds,"#any",tool,children);
             }
             public void mining(Player owner, int seconds, String block, String tool, List<RuleBlock> children) {
-                var active = miningRules.computeIfAbsent(owner.getUniqueId(), ignored -> new ArrayList<>());
-                active.removeIf(rule -> rule.blocks().equals(children) && rule.tool().equals(tool) && rule.block().equals(block));
+                var scope = activeScope(owner);
+                if (scope == null) return;
+                var active = miningRules.computeIfAbsent(scope.owner(), ignored -> new ArrayList<>());
                 if (active.size() >= MAX_ACTIVE_RULES) active.removeFirst();
-                active.add(new MiningRule(Bukkit.getCurrentTick() + seconds * 20, block, tool, children));
+                active.add(new MiningRule(Bukkit.getCurrentTick() + seconds * 20, block, tool, children,scope));
             }
             public Iterable<Player> nearby(Player owner, int radius) {
                 if (!usable(owner)) return List.of();
@@ -317,17 +319,21 @@ final class ConsumableScriptProfile implements ConsumableScripts {
         return owner -> {
             if (!usable(owner)) return;
             var previous = activation;
-            var current = new Activation(owner.getUniqueId(), owner.getWorld().getUID(), identity, new ArrayList<>());
+            var current = new Activation(owner.getUniqueId(), owner.getWorld().getUID(), identity, new RuleVariables(), new ArrayList<>());
+            // A repeated use of the same item action renews its effect with fresh variables.
+            // Other item actions, even ones with identical blocks, keep their own scopes.
+            removeRenewed(timers.get(current.owner()), rule -> rule.scope().identity().equals(identity));
+            removeRenewed(eventRules.get(current.owner()), rule -> rule.scope().identity().equals(identity));
+            removeRenewed(miningRules.get(current.owner()), rule -> rule.scope().identity().equals(identity));
+            removeRenewed(endRules.get(current.owner()), rule -> rule.scope().identity().equals(identity));
             activation = current;
             try {
-                interpreter.run(blocks, owner, owner, false, ignored -> { });
+                interpreter.run(blocks, owner, owner, "", "", ignored -> { }, current.variables());
             } finally {
                 activation = previous;
             }
             if (usable(owner) && current.world().equals(owner.getWorld().getUID()) && !current.endings().isEmpty()) {
                 var active = endRules.computeIfAbsent(current.owner(), ignored -> new ArrayList<>());
-                // Renew this item action only; legacy callers without identity retain structural matching.
-                active.removeIf(rule -> rule.identity().equals(identity));
                 for (var ending : current.endings()) {
                     if (active.size() >= MAX_ACTIVE_RULES) active.removeFirst();
                     active.add(ending);
@@ -335,6 +341,15 @@ final class ConsumableScriptProfile implements ConsumableScripts {
             }
             flushHealing();
         };
+    }
+
+    private static <T> void removeRenewed(List<T> rules, java.util.function.Predicate<T> matching) {
+        if (rules != null) rules.removeIf(matching);
+    }
+
+    private Activation activeScope(Player player) {
+        var scope = activation;
+        return scope != null && scope.owner().equals(player.getUniqueId()) ? scope : null;
     }
 
     private void clearTimedRules(Player player) {
@@ -364,7 +379,8 @@ final class ConsumableScriptProfile implements ConsumableScripts {
         for (MiningRule rule : active) {
             if (rule.expires() - now > 0 && ConsumableScriptBlocks.matches(rule.block(), block.name())
                 && ConsumableScriptBlocks.matches(rule.tool(), tool.name()))
-                interpreter.run(rule.blocks(), player, player, block.name(), tool.name(), number -> factor[0] = Math.max(factor[0], number));
+                interpreter.run(rule.blocks(), player, player, block.name(), tool.name(),
+                    number -> factor[0] = Math.max(factor[0], number), rule.scope().variables());
         }
         return factor[0];
     }
@@ -500,8 +516,14 @@ final class ConsumableScriptProfile implements ConsumableScripts {
         int now = Bukkit.getCurrentTick();
         for (EventRule rule : List.copyOf(eventRules.getOrDefault(player.getUniqueId(),List.of()))) {
             if (rule.expires() - now > 0 && rule.event().equals("on-item-drops")
-                && ConsumableScriptBlocks.matches(rule.block(),block.name()) && ConsumableScriptBlocks.matches(rule.tool(),tool.name()))
-                interpreter.runEvent(rule.blocks(),player,values,block.name(),tool.name(),bulk,Map.copyOf(inputs));
+                && ConsumableScriptBlocks.matches(rule.block(),block.name()) && ConsumableScriptBlocks.matches(rule.tool(),tool.name())) {
+                var scope = rule.scope().variables();
+                try {
+                    interpreter.runEvent(rule.blocks(),player,values,block.name(),tool.name(),bulk,Map.copyOf(inputs),scope);
+                } finally {
+                    scope.detachEventLists();
+                }
+            }
         }
         flushHealing();
     }
@@ -515,7 +537,7 @@ final class ConsumableScriptProfile implements ConsumableScripts {
         if (active == null || !usable(player)) return;
         int now = Bukkit.getCurrentTick();
         for (EventRule rule : List.copyOf(active))
-            if (rule.expires() - now > 0 && rule.event().equals(event)) interpreter.runEvent(rule.blocks(),player,values);
+            if (rule.expires() - now > 0 && rule.event().equals(event)) interpreter.runEvent(rule.blocks(),player,player,values,rule.scope().variables());
         flushHealing();
     }
 
@@ -526,19 +548,23 @@ final class ConsumableScriptProfile implements ConsumableScripts {
         eventRules.values().removeIf(List::isEmpty);
         miningRules.values().forEach(list -> list.removeIf(rule -> rule.expires() - now <= 0));
         miningRules.values().removeIf(List::isEmpty);
-        for (var entry : timers.entrySet()) {
-            Player owner = Bukkit.getPlayer(entry.getKey());
+        // Actions may synchronously cancel this or another activation.
+        for (UUID playerId : List.copyOf(timers.keySet())) {
+            Player owner = Bukkit.getPlayer(playerId);
+            var active = timers.get(playerId);
+            if (active == null) continue;
             if (!usable(owner)) {
-                entry.getValue().clear();
+                timers.remove(playerId);
                 continue;
             }
-            var list = entry.getValue().listIterator();
-            while (list.hasNext()) {
-                Timer timer = list.next();
-                if (timer.expires() - now < 0) list.remove();
+            for (Timer timer : List.copyOf(active)) {
+                if (timers.get(playerId) != active) break;
+                int index = active.indexOf(timer);
+                if (index < 0) continue;
+                if (timer.expires() - now < 0) active.remove(index);
                 else if (timer.next() - now <= 0) {
-                    interpreter.run(timer.blocks(), owner, owner, false, ignored -> { });
-                    list.set(new Timer(timer.expires(), now + timer.step(), timer.step(), timer.blocks()));
+                    active.set(index, new Timer(timer.expires(), now + timer.step(), timer.step(), timer.blocks(), timer.scope()));
+                    interpreter.run(timer.blocks(), owner, owner, "", "", ignored -> { }, timer.scope().variables());
                 }
             }
         }
@@ -561,8 +587,8 @@ final class ConsumableScriptProfile implements ConsumableScripts {
         for (var entry : due.entrySet()) {
             Player owner = Bukkit.getPlayer(entry.getKey());
             for (var rule : entry.getValue()) {
-                if (!usable(owner) || !rule.world().equals(owner.getWorld().getUID())) continue;
-                interpreter.runEvent(rule.blocks(), owner, Map.of());
+                if (!usable(owner) || !rule.scope().world().equals(owner.getWorld().getUID())) continue;
+                interpreter.run(rule.blocks(), owner, owner, "", "", ignored -> { }, rule.scope().variables());
             }
         }
     }

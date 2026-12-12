@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-/** Small typed scratchpad created for each event run, never shared between players or activations. */
+/** Typed values scoped to one event run, or to one consumable activation across its events. */
 public final class RuleVariables {
     public static final String SET = "set-variable";
     public static final String GET = "variable";
@@ -70,6 +70,25 @@ public final class RuleVariables {
     public void set(String name, Value value) {
         if (value == null) values.remove(name);
         else values.put(name, value);
+    }
+
+    /** Freeze pending drop entries when their event ends; never keep its mutation callbacks. */
+    void detachEventLists() {
+        values.replaceAll((name, value) -> {
+            if (value.type() != Type.LIST || !(value.data() instanceof List<?> list)) return value;
+            if (!(list instanceof ConsumableScriptInterpreter.DropList<?>)
+                && list.stream().noneMatch(entry -> entry instanceof ConsumableScriptInterpreter.Entry<?> item
+                    && (item.scale() != null || item.setAmount() != null))) return value;
+            return list(list.stream().map(entry -> entry instanceof ConsumableScriptInterpreter.Entry<?> item
+                ? detachedEntry(item) : entry).toList());
+        });
+    }
+
+    private static <P> ConsumableScriptInterpreter.Entry<P> detachedEntry(ConsumableScriptInterpreter.Entry<P> item) {
+        if (item.scale() == null && item.setAmount() == null) return item;
+        int amount = item.count() == null ? 0 : item.count().getAsInt();
+        return new ConsumableScriptInterpreter.Entry<>(item.player(),item.material(),
+            item.count() == null ? null : () -> amount,null,item.point(),item.world(),null,item.mob());
     }
 
     public String type(String name) {

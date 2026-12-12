@@ -67,8 +67,8 @@ final class ConsumableScriptInterpreter<P> {
             this(lists,from,to,damage,new RuleVariables(),Map.of());
         }
 
-        EventValues<P> newRun() {
-            return new EventValues<>(lists,from,to,damage,new RuleVariables(),inputs);
+        EventValues<P> newRun(RuleVariables scope) {
+            return new EventValues<>(lists,from,to,damage,scope,inputs);
         }
     }
 
@@ -166,7 +166,13 @@ final class ConsumableScriptInterpreter<P> {
     }
 
     void run(List<RuleBlock> blocks, P owner, P target, String brokenBlock, String heldTool, IntConsumer multiplier) {
-        execute(blocks,owner,target,brokenBlock,heldTool,multiplier,new HashMap<>(),new EventValues<>(Map.of(),null,null,null),null,new int[]{STEP_LIMIT,0});
+        run(blocks,owner,target,brokenBlock,heldTool,multiplier,new RuleVariables());
+    }
+
+    void run(List<RuleBlock> blocks, P owner, P target, String brokenBlock, String heldTool, IntConsumer multiplier,
+             RuleVariables scope) {
+        execute(blocks,owner,target,brokenBlock,heldTool,multiplier,new HashMap<>(),
+            new EventValues<>(Map.of(),null,null,null,scope,Map.of()),null,new int[]{STEP_LIMIT,0});
     }
 
     void runEvent(List<RuleBlock> blocks, P owner, Map<String,List<Entry<P>>> values) {
@@ -179,8 +185,13 @@ final class ConsumableScriptInterpreter<P> {
 
     void runEvent(List<RuleBlock> blocks, P owner, Map<String,List<Entry<P>>> values, String block, String tool,
                   IntConsumer bulk, Map<String,Object> inputs) {
+        runEvent(blocks,owner,values,block,tool,bulk,inputs,new RuleVariables());
+    }
+
+    void runEvent(List<RuleBlock> blocks, P owner, Map<String,List<Entry<P>>> values, String block, String tool,
+                  IntConsumer bulk, Map<String,Object> inputs, RuleVariables scope) {
         execute(blocks,owner,owner,block,tool,bulk,new HashMap<>(),
-            new EventValues<>(values,null,null,null,new RuleVariables(),inputs),null,new int[]{STEP_LIMIT,0});
+            new EventValues<>(values,null,null,null,scope,inputs),null,new int[]{STEP_LIMIT,0});
     }
 
     void runEvent(List<RuleBlock> blocks, P owner, EventValues<P> event) {
@@ -188,7 +199,11 @@ final class ConsumableScriptInterpreter<P> {
     }
 
     void runEvent(List<RuleBlock> blocks, P owner, P target, EventValues<P> event) {
-        execute(blocks,owner,target,"","",ignored -> {},new HashMap<>(),event.newRun(),null,new int[]{STEP_LIMIT,0});
+        runEvent(blocks,owner,target,event,new RuleVariables());
+    }
+
+    void runEvent(List<RuleBlock> blocks, P owner, P target, EventValues<P> event, RuleVariables scope) {
+        execute(blocks,owner,target,"","",ignored -> {},new HashMap<>(),event.newRun(scope),null,new int[]{STEP_LIMIT,0});
     }
 
     private RulePositions.Point position(Map<?,?> value,P owner,P player,EventValues<P> event) {
@@ -344,6 +359,7 @@ final class ConsumableScriptInterpreter<P> {
             case "tool" -> heldTool == null || heldTool.isBlank() ? null
                 : type ? "item" : heldTool.toLowerCase(java.util.Locale.ROOT);
             case "player" -> target == null ? null : type ? "player" : host.playerName(target);
+            case "owner" -> owner == null ? null : type ? "player" : host.playerName(owner);
             case "damager" -> values.damage() == null ? null : type ? values.damage().kind() : values.damage().name();
             default -> null;
         };
@@ -435,9 +451,11 @@ final class ConsumableScriptInterpreter<P> {
             case "condition" -> RuleVariables.bool(condition((Map<?,?>)input,owner,target,block,tool,event,entry));
             case "mob-reference" -> RuleVariables.mob(entity((String)input,owner,target,event,entry));
             case "list-value" -> RuleVariables.list(list((Map<?,?>)input,owner,target,lists,event));
-            case "object" -> "player".equals(((Map<?,?>)input).get("kind")) && target != null
-                ? RuleVariables.player(target,host.playerName(target))
-                : RuleVariables.text(message(raw,owner,target,block,tool,lists,event,entry));
+            case "object" -> switch (String.valueOf(((Map<?,?>)input).get("kind"))) {
+                case "player" -> target == null ? null : RuleVariables.player(target,host.playerName(target));
+                case "owner" -> owner == null ? null : RuleVariables.player(owner,host.playerName(owner));
+                default -> RuleVariables.text(message(raw,owner,target,block,tool,lists,event,entry));
+            };
             default -> RuleVariables.text(message(raw,owner,target,block,tool,lists,event,entry));
         };
     }
@@ -455,7 +473,7 @@ final class ConsumableScriptInterpreter<P> {
                     int duration = block.number("seconds");
                     for (RuleBlock hat : block.children()) {
                         switch (hat.type()) {
-                            case "when-started" -> run(hat.children(), owner, target, brokenBlock, heldTool, multiplier);
+                            case "when-started" -> run(hat.children(), owner, target, brokenBlock, heldTool, multiplier, values.variables());
                             case "when-ended" -> host.bindEnd(owner,duration,hat.children());
                             case "while-active" -> host.timer(owner, ConsumableScriptBlocks.cap(hat,duration), hat.number("every"), hat.children());
                             case "when-block-break" -> host.mining(owner, ConsumableScriptBlocks.cap(hat,duration), String.valueOf(hat.args().getOrDefault("block", "#any")),

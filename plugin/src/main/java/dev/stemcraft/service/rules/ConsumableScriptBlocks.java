@@ -407,7 +407,7 @@ final class ConsumableScriptBlocks {
             case "text" -> RuleExpressions.textOperand(input);
             case "object" -> {
                 Object source = input instanceof Map<?,?> object ? object.get("kind") : input;
-                if (!(source instanceof String id) || !Set.of("block","tool","player","damager").contains(id))
+                if (!(source instanceof String id) || !Set.of("block","tool","player","owner","damager").contains(id))
                     throw new IllegalArgumentException("Choose an object to say.");
                 yield Map.of("kind",id,"property","name");
             }
@@ -558,6 +558,8 @@ final class ConsumableScriptBlocks {
     private static void checkEventValues(Object raw,Map<String,String> event) {
         if (!(raw instanceof Map<?,?> value)) return;
         String kind=String.valueOf(value.get("kind"));
+        if ("owner".equals(kind) && !event.containsKey("player"))
+            throw new InvalidContext("This event does not provide a player chip.");
         if ("location".equals(kind) && !event.containsKey(kind))
             throw new InvalidContext("This event does not provide a location chip.");
         if ("location-of".equals(kind)) {
