@@ -1264,7 +1264,7 @@
             '-title"><div class="dialog-head"><h2 id="' + id + '-title">' + esc(title) +
             '</h2><button type="button" class="button dialog-close" data-advanced-close aria-label="Close">×</button></div>' +
             '<p class="muted">These settings are optional. Choose Done, then save your changes in the main form.</p>' +
-            contents + '<div class="dialog-actions"><button type="button" class="button primary" data-advanced-close>Done</button></div></dialog></div>';
+            '<div class="advanced-section-stack">' + contents + '</div><div class="dialog-actions"><button type="button" class="button primary" data-advanced-close>Done</button></div></dialog></div>';
     }
 
     function bindFormControls(root) {

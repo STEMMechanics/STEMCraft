@@ -21,19 +21,22 @@ const shell = `<!doctype html><html><head>
 <script defer src="/assets/editor.js"></script></body></html>`;
 const modules = [
   {id:'items',title:'Items'}, {id:'worlds',title:'Worlds'},
-  {id:'agriculture',title:'Farming & Gathering'}, {id:'minigames',title:'Minigames'}
+  {id:'agriculture',title:'Farming & Gathering'}, {id:'minigames',title:'Minigames'},
+  {id:'quests',title:'Quests'}, {id:'loot',title:'Loot'}, {id:'server',title:'Server settings'},
+  {id:'extension',title:'Sample extension'}
 ];
 
-const view = agriculture => {
+const view = (agriculture, id=agriculture?'agriculture-entry':'minigame-settings', advanced=false) => {
   const linkedItem = agriculture ? {module:'items',parameter:'item',label:'Open custom item'} : null;
   const panel=(title,name,link)=>({type:'panel',properties:{title,children:[
     {type:'fields',properties:{fields:[{name,label:name,type:'text',value:'Fixture',link}]}}
   ]}});
   const save={id:'save',type:'request',label:agriculture?'Save changes':'Save settings',variant:'primary',endpoint:'save'};
   return {title:'Settings fixture',writable:true,components:[{type:'form',properties:{
-    id:agriculture?'agriculture-entry':'minigame-settings',fields:[],actions:[save],
+    id,fields:[],actions:[save],
     secondaryActions:agriculture?[{id:'delete',type:'request',label:'Remove',variant:'danger',endpoint:'delete'}]:[],
-    children:[panel('Basics','Seed',linkedItem),panel('Extras','Harvest',null)]
+    children:[panel('Basics','Seed',linkedItem),panel('Extras','Harvest',null),
+      ...(advanced?[{type:'advanced',properties:{title:'More options',children:[panel('More','Option',null),panel('Extra','Setting',null)]}}]:[])]
   }}]};
 };
 
@@ -49,6 +52,9 @@ const view = agriculture => {
       if (pathname === '/editor/api/modules') return route.fulfill({json:modules});
       if (pathname==='/editor/api/agriculture/view') return route.fulfill({json:view(true)});
       if (pathname==='/editor/api/minigames/view') return route.fulfill({json:view(false)});
+      const formId = {'worlds':'world-settings','quests':'quest-editor','loot':'loot-config-editor',
+        'server':'server-settings','extension':'arbitrary-extension-settings'}[pathname.split('/').at(-2)];
+      if (formId) return route.fulfill({json:view(false,formId,true)});
       return route.fulfill({json:{title:'Fixture',components:[]}});
     });
     await page.goto('http://sidebar.test/editor');
@@ -108,6 +114,25 @@ const view = agriculture => {
       });
       assert.ok(layout.gap>=10,JSON.stringify(layout));
       assert.ok(layout.saveRight && layout.removeLeft && layout.linkStyled,JSON.stringify(layout));
+    }
+    for (const [title,id] of [['Worlds','world-settings'],['Quests','quest-editor'],
+      ['Loot','loot-config-editor'],['Server settings','server-settings'],['Sample extension','arbitrary-extension-settings']]) {
+      await page.getByRole('button',{name:title,exact:true}).click();
+      const form=page.locator('#'+id);
+      await form.waitFor();
+      const sectionGap=await form.evaluate(form=>{
+        const [top,bottom]=[...form.querySelectorAll(':scope > .webview-panel')].map(panel=>panel.getBoundingClientRect());
+        return bottom.top-top.bottom;
+      });
+      assert.ok(sectionGap>=10,id+': '+sectionGap);
+      await form.getByRole('button',{name:'Advanced options'}).click();
+      const dialog=page.getByRole('dialog',{name:'More options'});
+      const dialogGap=await dialog.evaluate(dialog=>{
+        const [top,bottom]=[...dialog.querySelectorAll('.webview-panel')].map(panel=>panel.getBoundingClientRect());
+        return bottom.top-top.bottom;
+      });
+      assert.ok(dialogGap>=10,id+' advanced: '+dialogGap);
+      await dialog.getByRole('button',{name:'Done'}).click();
     }
     console.log('Sidebar logos, Create grouping, form spacing, themed field links and footer alignment passed.');
   } finally {

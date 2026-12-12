@@ -540,9 +540,12 @@ input[type="range"]::-moz-range-thumb { width: .9rem; height: .9rem; border: 2px
 .editor-form-secondary .advanced-options { margin:0; }
 .editor-form-actions .button { display:inline-flex; align-items:center; justify-content:center; gap:.35rem; min-height:40px; font-size:.9rem; line-height:1.2; }
 .editor-form-actions .button svg { width:1rem; height:1rem; }
-#item-form, #agriculture-entry, #minigame-settings { display:grid; gap:.8rem; }
-:is(#item-form, #agriculture-entry, #minigame-settings) .webview-panel { margin:0; }
-:is(#agriculture-entry, #minigame-settings) > .webview-grid:empty { display:none; }
+/* Give sectioned forms the same rhythm regardless of which module defines their cards. */
+.component-form:has(> :is(.webview-panel, .advanced-inline, .advanced-options)) {
+    display:grid; grid-template-columns:minmax(0,1fr); gap:.8rem;
+}
+.component-form > .webview-grid:empty { display:none; }
+.component-form > :is(.webview-panel, .advanced-inline, .advanced-options) { margin:0; }
 #minigame-settings > .card-actions { justify-content:flex-end; margin-top:0; padding:.7rem 0; }
 /* Keep non-potion forms uncluttered. */
 #item-form .webview-panel:has([data-effect-list]):not(:has([data-when-field]:not([hidden]) [data-effect-list])) { display:none; }

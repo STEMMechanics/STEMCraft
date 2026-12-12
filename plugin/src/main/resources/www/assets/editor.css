@@ -472,7 +472,7 @@
 .advanced-options > button svg, .starter-icon svg { width:1.4rem; height:1.4rem; }
 dialog.advanced-dialog { max-height:min(82vh, 48rem); overflow:auto; }
 dialog.advanced-dialog:not([open]) { display:none; }
-.advanced-dialog > .webview-panel { margin-block:.7rem; }
+.advanced-section-stack, .advanced-inline-body { display:grid; grid-template-columns:minmax(0,1fr); gap:.8rem; }
 .form-feedback, .dialog-feedback { padding:.75rem 1rem; margin:.6rem 0; border:1px solid #e09898; border-left-width:4px; border-radius:.55rem; background:#fff4f4; color:#671919; }
 .form-feedback p, .dialog-feedback p { margin:.2rem 0 0; color:inherit; }
 .starter-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 14rem),1fr)); gap:.65rem; }
