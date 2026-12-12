@@ -2855,10 +2855,54 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         return !spec || !hat(spec) || !linked(block,'DO');
                     };
                     const ordinaryTops = tops.filter(block => idOf(block.type) !== defineProcedure);
-                    const executableTops = layoutEnabled ? ordinaryTops.filter(block => !draft(block)) : ordinaryTops;
-                    const draftTops = layoutEnabled ? ordinaryTops.filter(draft) : [];
-                    executableTops.forEach(block => mark(block, rootContext));
-                    const children = executableTops.flatMap(block => toList(block,rootContext,2));
+                    const executableTops = [], draftTops = [], children = [];
+                    let pausedEvents = 0;
+                    const markPaused = (block, problem) => {
+                        const text = problem ? 'Saved as a draft. This event won’t run. ' + problem : null;
+                        if (block.stemDraftWarning !== text) {
+                            block.stemDraftWarning = text;
+                            block.setWarningText(text,'stemcraft-draft-event');
+                            block.getSvgRoot()?.classList.toggle('stem-draft-event',Boolean(text));
+                        }
+                    };
+                    for (const block of ordinaryTops) {
+                        if (!layoutEnabled) {
+                            mark(block,rootContext);
+                            children.push(...toList(block,rootContext,2));
+                            continue;
+                        }
+                        const spec = byId.get(idOf(block.type));
+                        if (draft(block)) {
+                            if (spec && hat(spec)) {
+                                markPaused(block,'Add a block under this event.');
+                                pausedEvents++;
+                            }
+                            draftTops.push(block);
+                            continue;
+                        }
+                        // Isolate each hat. An unfinished stack goes into layout drafts only,
+                        // so neither part of it nor the older saved version can run.
+                        const countBefore = count;
+                        const warningStart = warnings.length;
+                        let problem;
+                        try {
+                            mark(block,rootContext);
+                            problem = warnings[warningStart];
+                            if (!problem) children.push(...toList(block,rootContext,2));
+                        } catch (error) {
+                            if (!(error instanceof Error)) throw error;
+                            problem = error.message;
+                        }
+                        warnings.length = warningStart;
+                        markPaused(block,problem);
+                        if (problem) {
+                            count = countBefore;
+                            draftTops.push(block);
+                            pausedEvents++;
+                        } else {
+                            executableTops.push(block);
+                        }
+                    }
                     const savedRoot = {...lifetime,children};
                     if (layoutEnabled) {
                         const keys = new Map();
@@ -2910,8 +2954,11 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     delete input.dataset.rulesError;
                     status.classList.remove('is-error');
                     status.textContent = warnings.length ? '⚠ ' + warnings[0] + ' The script won’t run until this is fixed.' : '';
-                    if (!warnings.length && draftTops.length)
-                        status.textContent = 'Loose blocks and empty events are saved, but won’t run.';
+                    if (!warnings.length && pausedEvents)
+                        status.textContent = pausedEvents === 1 ? '1 event is saved as a draft and won’t run.'
+                            : pausedEvents + ' events are saved as drafts and won’t run.';
+                    else if (!warnings.length && draftTops.length)
+                        status.textContent = 'Loose blocks are saved, but won’t run.';
                     if (skippedDrafts) status.textContent += (status.textContent ? ' ' : '')
                         + 'Some saved drafts aren’t available in this editor. They’ll be kept when you save.';
                     status.hidden = !status.textContent;
@@ -2924,8 +2971,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             const unavailableDrafts = [];
             input.ruleSync = sync;
             input.ruleIsDragging = () => workspace?.isDragging() ?? false;
-            // Browser recovery also keeps incomplete connected stacks, which
-            // can't be compiled or written into the server-side YAML.
+            // Browser recovery keeps the whole canvas, even before the user saves.
+            // Incomplete hats in a server save are included only in editor layout.
             input.ruleDraftSnapshot = () => ({
                 blocks: workspace.getTopBlocks(true).map(block => ({...coordinates(block),
                     block:draftState(B.serialization.blocks.save(block,{addCoordinates:false,saveIds:false}))})),

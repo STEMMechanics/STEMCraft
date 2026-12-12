@@ -157,6 +157,7 @@
     filter:drop-shadow(0 0 1px #243148);
 }
 .blockly-studio .stem-invalid-value > .blocklyPath { stroke:#a3261b !important; stroke-width:3px; }
+.blockly-studio .stem-draft-event > .blocklyPath { stroke:#9a4e11 !important; stroke-width:2px; stroke-dasharray:5 3; }
 
 /* Defaults stay in their sockets but can be dragged out as copies. */
 .blockly-studio .stem-event-output-chip.blocklyShadow { cursor: grab; }

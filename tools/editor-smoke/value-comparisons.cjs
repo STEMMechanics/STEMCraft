@@ -70,13 +70,20 @@ const path = require('node:path');
       right.disconnect();
       right.connect(make('number','NUMBER',4).outputConnection);
       const mismatch=input.ruleSync();
+      const droppedProgram=JSON.parse(input.value)[0];
+      const paused=hat.stemDraftWarning;
+      const draftHasHat=droppedProgram['editor-layout']?.drafts?.some(row=>row.block.type==='armour-worn');
+      // Keep the earlier snapshot for the assertions below. Fix the slot before proceeding with other editor tests.
+      right.disconnect();
+      right.connect(make('text','TEXT','minecraft:air').outputConnection);
+      input.ruleSync();
       return {
         variableRound: constants.shapeFor(setSocket)===constants.ROUNDED,
         conditionDiamond: constants.shapeFor(logicSocket)===constants.HEXAGONAL,
         locationConnection: setSocket.targetBlock().type.endsWith('_coordinates'),
         variableValue: readRule()[0]['variable-value'],
         unified: comparison.type.endsWith('_compare_eq') && !comparison.type.endsWith('number_compare_eq'),
-        numberOp,textError,textOp,mismatch
+        numberOp,textError,textOp,mismatch,paused,draftHasHat,compiledCount:droppedProgram.children.length
       };
     });
     assert.equal(result.variableRound,true);
@@ -87,7 +94,10 @@ const path = require('node:path');
     assert.deepEqual(result.numberOp,{op:'number-compare',relation:'eq',left:4,right:4});
     assert.equal(result.textError,'');
     assert.deepEqual(result.textOp,{op:'text-equals',relation:'eq',left:'minecraft:air',right:'minecraft:air'});
-    assert.match(result.mismatch,/Compare two numbers/);
+    assert.equal(result.mismatch,'');
+    assert.match(result.paused,/Compare two numbers/);
+    assert.equal(result.draftHasHat,true);
+    assert.equal(result.compiledCount,0);
     const showVariables=()=>page.evaluate(()=>{
       const toolbox=Blockly.getMainWorkspace().getToolbox();
       toolbox.setSelectedItem(toolbox.getToolboxItems().find(category=>category.getName()==='Variables'));

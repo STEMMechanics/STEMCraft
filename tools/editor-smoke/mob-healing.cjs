@@ -30,14 +30,44 @@ const path = require('node:path');
       const first=w.getTopBlocks(false)[0].getInputTargetBlock('DO');
       const second=first.getNextBlock();
       const error=input.ruleSync();
-      return {error, bothConnected:[first,second].every(b=>b.getInput('PLAYER').connection.isConnected()),
-        targets:JSON.parse(input.value)[0].children[0].children.map(row=>row.who),
-        amount:JSON.parse(input.value)[0].children[0].children[0].hearts};
+      const healthy=JSON.parse(input.value);
+      const target=first.getInputTargetBlock('PLAYER');
+      Blockly.serialization.blocks.append(Blockly.serialization.blocks.save(first.getRootBlock()),w);
+      target.dispose(false);
+      const saveError=input.ruleSync();
+      const saved=JSON.parse(input.value);
+      const marker=first.getRootBlock().getSvgRoot().classList.contains('stem-draft-event');
+      const reason=first.getRootBlock().stemDraftWarning;
+      w.dispose();
+      document.querySelector('main').innerHTML=editor.render({attributes:{
+        '$root-type':'attached-events','$root-context':'ATTACHED_ROOT','$catalogue':JSON.stringify(spec)
+      }},saved,' name="rules"','');
+      const reopened=document.querySelector('[data-rule-list]');
+      editor.bind(reopened);
+      const recovered=Blockly.getMainWorkspace().getTopBlocks(false).find(hat=>hat.stemDraftWarning);
+      const ready=Blockly.getMainWorkspace().getTopBlocks(false).find(hat=>hat!==recovered);
+      const targetType=ready.getInputTargetBlock('DO').getInputTargetBlock('PLAYER').type;
+      const recipient=Blockly.getMainWorkspace().newBlock(targetType);
+      recipient.initSvg();
+      recovered.getInputTargetBlock('DO').getInput('PLAYER').connection.connect(recipient.outputConnection);
+      const fixedInput=reopened.querySelector('[name=rules]');
+      const fixedError=fixedInput.ruleSync(), fixed=JSON.parse(fixedInput.value)[0];
+      return {error, targets:healthy[0].children[0].children.map(row=>row.who), amount:healthy[0].children[0].children[0].hearts,
+        saveError, marker, reason, onlyHealthyRuns:saved[0].children.length===1,
+        draftHasHat:saved[0]['editor-layout'].drafts.some(row=>row.block.type==='mob-hurt'),
+        fixedError, fixedCount:fixed.children.length, fixedWarning:recovered.stemDraftWarning};
     });
     assert.equal(result.error,'');
-    assert.equal(result.bothConnected,true);
     assert.deepEqual(result.targets,['mob','damager']);
     assert.deepEqual(result.amount,{reporter:'damage'});
-    console.log('Mob and attacker chips connect to Heal and round-trip.');
+    assert.equal(result.saveError,'');
+    assert.equal(result.marker,true);
+    assert.match(result.reason,/This event won’t run/);
+    assert.equal(result.onlyHealthyRuns,true);
+    assert.equal(result.draftHasHat,true);
+    assert.equal(result.fixedError,'');
+    assert.equal(result.fixedCount,2);
+    assert.equal(result.fixedWarning,null);
+    console.log('Mob healing round-trips; an incomplete hat saves as a draft, reopens and runs again after repair.');
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});
