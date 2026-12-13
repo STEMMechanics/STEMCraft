@@ -137,14 +137,37 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
         'drop-item-at':'Drops the requested number of items at this location. The location must be air in a loaded chunk inside the world border.',
         'colour-sheep':'Changes the wool colour of a sheep spawned by a script. Connect a name like white or light blue.',
         'navigate-mob':'Asks the mob to walk toward a location. It may stop if it cannot find a path.',
+        'tag-mob':'Gives a mob one hidden tag, such as wave-one. Use tag of to read it later. This replaces its previous tag and does not change its name in Minecraft.',
         'scale-mob':'Changes a mob’s size using Minecraft’s Scale attribute. Slime size and splitting are separate.',
         'mob-exists':'True if this mob is still in the world and alive. False if it died, despawned or failed to spawn.',
         'mobs-in-range':'Makes a list of mobs within the given number of blocks from a location.',
         'npc-name':'Gets the name shown for this NPC.',
         'world-list':'Lists the worlds currently loaded on the server.',
-        'world-named':'Finds a loaded world by its name.',
+        'world-named':'Finds a world that is already loaded. Type its name or connect a Text block.',
         'world-of-player':'Gets the world that the player is currently in.',
         'stopwatch-seconds':'Reports seconds since the stopwatch started. Subtract two readings to measure elapsed time.',
+        'number':'A number you can type and use in maths, timers, or coordinates.',
+        'text':'Text you can type and connect to a block that needs a name or message.',
+        'arithmetic-add':'Add the two numbers together.',
+        'arithmetic-subtract':'Take the second number away from the first.',
+        'arithmetic-multiply':'Multiply the first number by the second.',
+        'arithmetic-divide':'Divide the first number by the second. You can’t divide by zero.',
+        'arithmetic-remainder':'Find the remainder after dividing the first number by the second.',
+        'round-nearest':'Round to the nearest whole number.',
+        'round-up':'Round up to the next whole number.',
+        'round-down':'Round down to the next whole number.',
+        'coordinate-x':'Read the east–west coordinate of a location.',
+        'coordinate-y':'Read the height of a location.',
+        'coordinate-z':'Read the north–south coordinate of a location.',
+        'world-name':'Read the name of the connected world.',
+        'world-dimension':'Read the dimension, such as the Overworld, Nether or End.',
+        'world-weather':'Read whether it’s clear, raining or thundering in the connected world.',
+        'biome-at-player':'Read the Minecraft biome where the player is standing.',
+        'slime-size':'Get the size of a slime or magma cube.',
+        'entry-mob':'Use the current mob inside a loop over a list of mobs.',
+        'boolean-value':'Choose true or false to use in a check.',
+        'get-variable':'Read the value stored in this variable.',
+        'variable-is-unset':'True if this variable has no value. Zero, false and empty text are still values.',
         'not':'Flips a check: true becomes false, and false becomes true.',
         'and':'True only if both checks are true.',
         'or':'True if at least one of the checks is true.'
@@ -356,7 +379,21 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     init.call(this);
                     const category = categoryByType.get(type);
                     if (category) this.setStyle(styleName(category));
-                    if (blockHelp[id]) this.setTooltip(blockHelp[id]);
+                    if (blockHelp[id] && (id !== 'get-variable' || !this.getTooltip())) this.setTooltip(blockHelp[id]);
+                    if (!this.getTooltip()) {
+                        const spec=byId.get(id);
+                        const label=spec?.label || reporters.get(id.replace(/^reporter-/,''))?.label;
+                        const result=this.outputConnection?.getCheck() || [];
+                        const help = spec?.help || (spec && hat(spec)
+                            ? 'Starts the blocks underneath when this event happens.'
+                            : spec?.children ? 'Controls when the blocks inside run: ' + label + '.'
+                            : label ? 'Use this block to ' + label.charAt(0).toLowerCase() + label.slice(1) + '.'
+                            : result.includes('Boolean') ? 'Use the true or false result in an if block.'
+                            : result.includes('StemcraftNumber') ? 'Connect this result to a slot that takes a number.'
+                            : result.includes('StemcraftText') ? 'Connect this result to a slot that takes text.'
+                            : 'Connect this block to another block to use it in your script.');
+                        this.setTooltip(help);
+                    }
                 }};
                 return type;
             };
@@ -449,19 +486,22 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 const dialog = document.createElement('dialog');
                 dialog.className = 'editor-dialog stem-variable-dialog';
                 dialog.setAttribute('aria-labelledby',prefix+'variable-title');
-                dialog.innerHTML = `<div class="stem-procedure-dialog-body">
-                    <header class="dialog-head"><h2 id="${prefix}variable-title">${previous ? 'Rename variable' : 'Make a variable'}</h2></header>
-                    <label class="stem-procedure-name">Variable name
-                        <input type="text" maxlength="24" autocomplete="off" autocapitalize="none" spellcheck="false"
-                            placeholder="cloud-spot" aria-describedby="${prefix}variable-hint ${prefix}variable-error">
-                    </label>
+                dialog.innerHTML = `<header class="dialog-head stem-variable-heading">
+                    <span class="stem-variable-symbol" aria-hidden="true">${previous ? '✎' : '+'}</span>
+                    <h2 id="${prefix}variable-title">${previous ? 'Rename variable' : 'Make a variable'}</h2>
+                </header>
+                <div class="stem-variable-body">
+                    <label for="${prefix}variable-name">Variable name</label>
+                    <input id="${prefix}variable-name" type="text" maxlength="24" autocomplete="off" autocapitalize="none"
+                        spellcheck="false" placeholder="e.g. cloud-spot"
+                        aria-describedby="${prefix}variable-hint ${prefix}variable-error">
                     <small id="${prefix}variable-hint">Start with a letter. Dashes and underscores are fine.</small>
-                    <p id="${prefix}variable-error" class="stem-procedure-error" role="alert" hidden></p>
-                    <div class="dialog-actions">
-                        <button type="button" data-cancel>Cancel</button>
-                        <button type="button" class="primary" data-accept>${previous ? 'Rename' : 'Create variable'}</button>
-                    </div>
-                </div>`;
+                    <p id="${prefix}variable-error" class="stem-variable-error" role="alert" hidden></p>
+                </div>
+                <footer class="dialog-actions stem-variable-actions">
+                    <button type="button" class="button" data-cancel>Cancel</button>
+                    <button type="button" class="button primary" data-accept>${previous ? 'Rename' : 'Create variable'}</button>
+                </footer>`;
                 const field = dialog.querySelector('input');
                 const error = dialog.querySelector('[role=alert]');
                 field.value = previous || '';
@@ -1457,7 +1497,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 this.setTooltip('The world currently being processed in a loop over loaded worlds.');
             });
             make('world-named',function() {
-                this.appendDummyInput().appendField('world named').appendField(textField('','Use a loaded world name or Minecraft ID.'),'NAME');
+                this.appendValueInput('NAME').setCheck('StemcraftText').appendField('world named');
+                this.setInputsInline(true);
                 this.setOutput(true,'StemcraftWorld');
             });
             for (const [query,label,output] of worldQueries) make('world-'+query,function() {
@@ -1705,12 +1746,11 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     this.setTooltip('A player, placed block, held or dropped item, mob or NPC. A plain item ID has no location.');
                 });
                 make('coordinates',function() {
-                    const line = this.appendDummyInput().appendField('location');
-                    for (const axis of ['x','y','z']) {
-                        const max = axis === 'y' ? 2048 : 30000000;
-                        line.appendField(axis).appendField(new B.FieldNumber(axis === 'y' ? 64 : 0,-max,max),axis.toUpperCase());
-                    }
-                    this.setTooltip('X, Y and Z without a specified world.');
+                    for (const axis of ['x','y','z'])
+                        this.appendValueInput(axis.toUpperCase()).setCheck('StemcraftNumber')
+                            .appendField(axis === 'x' ? 'location x' : axis);
+                    this.setInputsInline(true);
+                    this.setTooltip('Type numbers or connect Number blocks for X, Y and Z. This location has no specified world.');
                     this.setOutput(true,'StemcraftPosition');
                     this.setStyle(styleName('literal'));
                 });
@@ -1830,7 +1870,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             };
             const variablePalette = () => {
                 const names = sortedVariables();
-                const makeVariable = {kind:'button',text:'Make a variable',callbackkey:'stem-variable-make'};
+                const makeVariable = {kind:'button',text:'+ Make a variable',callbackkey:'stem-variable-make',
+                    'web-class':'stem-make-variable'};
                 if (!names.length) return [makeVariable];
                 const shared = ['set-variable', ...(byId.has('unset-variable') ? ['unset-variable'] : []),
                     'type-of-variable', ...(byId.has('unset-variable') ? ['variable-is-unset'] : [])];
@@ -1891,7 +1932,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         toolBlock('split-text',null,{TEXT_SOURCE:shadowLiteral('wither|weakness|slowness','text'),SEPARATOR:shadowLiteral('|','text')}),
                         toolBlock('random-text-from-list'));
                     if (extensionOnly) return {kind:'category',name:label,category:kind,colour:categoryColour(kind),contents};
-                    if (kind === 'positions') contents.push(toolBlock('location-of'),toolBlock('coordinates'),...['x','y','z'].map(axis=>toolBlock('coordinate-'+axis)),
+                    if (kind === 'positions') contents.push(toolBlock('location-of'),toolBlock('coordinates',null,{X:numberShadow(0),Y:numberShadow(64),Z:numberShadow(0)}),...['x','y','z'].map(axis=>toolBlock('coordinate-'+axis)),
                         toolBlock('offset-position',null,{X:numberShadow(0),Y:numberShadow(0),Z:numberShadow(0)}),toolBlock('in-front',null,{STEPS:numberShadow(1)}),toolBlock('distance'),toolBlock('safe-standing-spot',null,{RADIUS:numberShadow(2)}),toolBlock('can-player-stand'));
                     if (kind === 'math') contents.push(toolBlock('number',{NUMBER:4}),
                         ...mathOps.map(([op])=>toolBlock('arithmetic-'+op,null,{LEFT:numberShadow(4),RIGHT:numberShadow(2)})),
@@ -1904,7 +1945,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         ...relations.filter(([,op])=>!['eq','ne'].includes(op))
                             .map(([,op])=>toolBlock('number-compare-'+op,null,{LEFT:numberShadow(1),RIGHT:numberShadow(4)})));
                     if (kind === 'world') contents.unshift(...worldQueries.map(([query])=>toolBlock('world-'+query)),
-                        toolBlock('biome-at-player'),toolBlock('world-of-player'),toolBlock('world-named'),
+                        toolBlock('biome-at-player'),toolBlock('world-of-player'),toolBlock('world-named',null,{NAME:shadowLiteral('','text')}),
                         toolBlock('world-list'),...(hasPlayerLists ? [toolBlock('world-entry')] : []));
                     if (kind === 'items') contents.push(toolBlock('held-item-main'),toolBlock('held-item-off'));
                     if (kind === 'target') {
@@ -2071,7 +2112,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 }
                 if (value.kind==='block-position') return {type:name('location-of'),inputs:{OBJECT:{block:fromBlockAt(value.position)}}};
                 if (value.kind==='respawn-point') return {type:name('respawn-point')};
-                if (value.kind==='coordinates') return {type:name('coordinates'),fields:{X:value.x,Y:value.y,Z:value.z}};
+                if (value.kind==='coordinates') return {type:name('coordinates'),inputs:{X:fromNumber(value.x),Y:fromNumber(value.y),Z:fromNumber(value.z)}};
                 if (value.kind==='safe-standing-spot') return {type:name('safe-standing-spot'),
                     inputs:{BASE:{block:fromPosition(value.base)},RADIUS:fromNumber(value.radius)}};
                 if (value.kind==='offset') return {type:name('offset-position'),
@@ -2084,7 +2125,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 : (owner===true || owner==='owner') ? {block:{type:name(eventBlockId('player'))}}
                 : {block:{type:name('current-player')}};
             const fromWorld = (owner,named,entry=false) => isProcedureValue(named) ? fromProcedureValue(named) : entry ? {block:{type:name('world-entry')}} : named
-                ? {block:{type:name('world-named'),fields:{NAME:named}}}
+                ? {block:{type:name('world-named'),inputs:{NAME:fromText(named?.text ?? named)}}}
                 : {block:{type:name('world-of-player'),inputs:{PLAYER:fromPlayer(owner)}}};
             const fromStringOperation = (id,value) => ({block:{
                 type:name('string-'+id),
@@ -2375,6 +2416,21 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     out.inputs.NUMBER ??= numberShadow(times);
                     out.fields = otherFields;
                 }
+                if (restore && id === 'world-named' && typeof out.fields?.NAME === 'string') {
+                    const {NAME,...fields} = out.fields;
+                    out.inputs ??= {};
+                    out.inputs.NAME ??= shadowLiteral(NAME,'text');
+                    out.fields=fields;
+                }
+                if (restore && id === 'coordinates' && out.fields) {
+                    const fields={...out.fields};
+                    for (const axis of ['X','Y','Z']) if (Number.isFinite(fields[axis])) {
+                        out.inputs ??= {};
+                        out.inputs[axis] ??= numberShadow(fields[axis]);
+                        delete fields[axis];
+                    }
+                    out.fields=fields;
+                }
                 const oldNumber = ({'in-front':'STEPS','mobs-in-range':'RADIUS','players-in-range':'RADIUS','other-players-in-range':'RADIUS'})[id];
                 if (restore && oldNumber && Number.isFinite(out.fields?.[oldNumber])) {
                     const {[oldNumber]:number,...otherFields} = out.fields;
@@ -2475,7 +2531,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (reference) return reference;
                 if (!block || depth>4) throw new Error('Connect a position with at most three offsets.');
                 const type=idOf(block.type);
-                const coords=()=>({x:block.getFieldValue('X'),y:block.getFieldValue('Y'),z:block.getFieldValue('Z')});
+                const coords=()=>Object.fromEntries(['x','y','z'].map(axis=>[axis,toNumber(linked(block,axis.toUpperCase()))]));
                 if (type==='respawn-point') return {kind:'respawn-point'};
                 if (type==='coordinates') return {kind:'coordinates',...coords()};
                 if (type==='in-front') return {kind:'in-front',player:toPlayer(linked(block,'PLAYER')),steps:toNumber(linked(block,'STEPS'))};
@@ -2546,7 +2602,9 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (id==='world-of-player') return {player:toPlayer(linked(block,'PLAYER'))};
                 if (id==='world-entry') return {'world-entry':true};
                 if (id==='world-named') {
-                    const world=block.getFieldValue('NAME').trim();
+                    const value=toText(linked(block,'NAME'));
+                    if (typeof value !== 'string') return {world:{text:value}};
+                    const world=value.trim();
                     if (!/^[a-zA-Z0-9_.:/-]{1,100}$/.test(world)) throw new Error('Enter a loaded world name or ID.');
                     return {world};
                 }

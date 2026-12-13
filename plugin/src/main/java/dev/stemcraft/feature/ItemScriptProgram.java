@@ -195,7 +195,7 @@ final class ItemScriptProgram {
             case "players-in-world" -> {
                 var selected = selectedPlayer("player".equals(source.get("player")) ? "current" : "owner",ctx,frame);
                 var world = Boolean.TRUE.equals(source.get("world-entry")) ? frame.loopWorld()
-                    : source.get("world") instanceof String name ? ctx.loadedWorld(name)
+                    : source.containsKey("world") ? namedWorld(source.get("world"),ctx,frame)
                     : selected == null ? playerWorld(ctx) : selected.getWorld();
                 yield new java.util.ArrayList<>(RuleWorlds.players(world));
             }
@@ -281,6 +281,11 @@ final class ItemScriptProgram {
                 .map(RuleListValues.TextEntry::text).toList()));
     }
 
+    private static World namedWorld(Object source,Context ctx,Frame frame) {
+        String name = RuleExpressions.worldValue(source,value -> textValue(value,ctx,frame));
+        return name == null ? null : ctx.loadedWorld(name);
+    }
+
     private static World playerWorld(Context ctx) {
         var location = ctx.playerLocation();
         return location == null ? null : location.getWorld();
@@ -345,7 +350,7 @@ final class ItemScriptProgram {
             };
         }
         World world = Boolean.TRUE.equals(source.get("world-entry")) ? frame.loopWorld()
-            : source.get("world") instanceof String name ? ctx.loadedWorld(name) : playerWorld(ctx);
+            : source.containsKey("world") ? namedWorld(source.get("world"),ctx,frame) : playerWorld(ctx);
         return world == null ? Double.NaN : world.getTime();
     }
 

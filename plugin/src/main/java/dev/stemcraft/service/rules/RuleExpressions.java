@@ -191,7 +191,7 @@ public final class RuleExpressions {
                 && java.util.Set.of("name","dimension","weather","biome").contains(String.valueOf(kind)))
                 return Map.of("property",property,"kind",kind);
             if (java.util.Set.of("named-world:name","named-world:dimension","named-world:weather").contains(String.valueOf(property)))
-                return Map.of("property",property,"kind",worldName(kind));
+                return Map.of("property",property,"kind",worldOperand(kind,v -> basicTextOperand(v,depth+1)));
             if (java.util.Set.of("entry-world:name","entry-world:dimension","entry-world:weather").contains(String.valueOf(property)))
                 return Map.of("property",property,"kind","world");
             if (RuleVariables.GET.equals(property) || RuleVariables.TYPE.equals(property))
@@ -217,6 +217,10 @@ public final class RuleExpressions {
         if (RuleListValues.RANDOM_TEXT.equals(query.get("text-op"))) return extra.randomText((Map<?,?>)query.get("list"));
         if (query.get("text-op") instanceof String id && RuleTextOperations.TEXT.contains(id))
             return RuleTextOperations.text(query,id,value -> basicTextValue(value,variables,numbers,extra),numbers);
+        if (query.get("property") instanceof String property && property.startsWith("named-world:")) {
+            String world = worldValue(query.get("kind"),value -> basicTextValue(value,variables,numbers,extra));
+            return world == null ? null : extra.value(property,world);
+        }
         if (!(query.get("kind") instanceof String name)) return null;
         if ("block-at".equals(name)) return blockTextValue(query,extra);
         if (RuleVariables.GET.equals(query.get("property"))) return variables.textValue(name);
@@ -286,7 +290,7 @@ public final class RuleExpressions {
             if (property instanceof String queryKind && java.util.Set.of("entry-world:name","entry-world:dimension","entry-world:weather").contains(queryKind))
                 return Map.of("property",property,"kind","world");
             if (property instanceof String queryKind && java.util.Set.of("named-world:name","named-world:dimension","named-world:weather").contains(queryKind))
-                return Map.of("property",property,"kind",worldName(kind));
+                return Map.of("property",property,"kind",worldOperand(kind,v -> textOperand(v,values,depth+1)));
             if (property instanceof String queryKind && java.util.Set.of("world-of-player:name","world-of-player:dimension",
                 "world-of-player:weather","world-of-player:biome").contains(queryKind) && TypedProcedures.isAlias(kind))
                 return Map.of("property",property,"kind",kind);
@@ -310,12 +314,30 @@ public final class RuleExpressions {
         if (value.get("text-op") instanceof String id && RuleTextOperations.TEXT.contains(id))
             return RuleTextOperations.text(value,id,v -> textValue(v,objects,numbers),v -> numberValue(v,numbers,objects));
         if ("block-at".equals(value.get("kind"))) return blockTextValue(value,objects);
+        if (value.get("property") instanceof String property && property.startsWith("named-world:")) {
+            String world = worldValue(value.get("kind"),input -> textValue(input,objects,numbers));
+            return world == null ? null : objects.value(property,world);
+        }
         return objects.value(String.valueOf(value.get("property")),String.valueOf(value.get("kind")));
     }
 
-    static String worldName(Object raw) {
-        if (raw instanceof String text && text.strip().matches("[a-zA-Z0-9_.:/-]{1,100}")) return text.strip();
-        throw new IllegalArgumentException("Enter a loaded Minecraft world name or ID.");
+    static Object worldOperand(Object raw, java.util.function.Function<Object,Object> text) {
+        if (raw instanceof Map<?,?> dynamic && dynamic.containsKey("text"))
+            return Map.of("text",text.apply(dynamic.get("text")));
+        if (raw instanceof String literal && validWorldName(literal.strip())) return literal.strip();
+        throw new IllegalArgumentException("Enter a loaded Minecraft world name or connect a Text block.");
+    }
+
+    public static String worldValue(Object raw, java.util.function.Function<Object,String> text) {
+        String value = raw instanceof Map<?,?> dynamic ? text.apply(dynamic.get("text"))
+            : raw instanceof String literal ? literal : null;
+        if (value == null) return null;
+        value = value.strip();
+        return validWorldName(value) ? value : null;
+    }
+
+    private static boolean validWorldName(String value) {
+        return value.matches("[a-zA-Z0-9_.:/-]{1,100}");
     }
 
     public static String itemCrouchPlayer(Object input) {
@@ -387,7 +409,8 @@ public final class RuleExpressions {
             if ("world-time".equals(id) && Boolean.TRUE.equals(reporter.get("world-entry")))
                 return Map.of("reporter",id,"world-entry",true);
             if ("world-time".equals(id) && reporter.containsKey("world"))
-                return Map.of("reporter",id,"world",worldName(reporter.get("world")));
+                return Map.of("reporter",id,"world",worldOperand(reporter.get("world"),
+                    v -> basic ? basicTextOperand(v,depth+1) : textOperand(v,values,depth+1)));
             if ("world-time".equals(id) && reporter.containsKey("player"))
                 return Map.of("reporter",id,"player",playerSource(reporter));
             if (basic && "entry-count".equals(id) &&

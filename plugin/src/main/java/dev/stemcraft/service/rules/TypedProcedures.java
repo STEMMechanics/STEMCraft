@@ -233,8 +233,8 @@ final class TypedProcedures {
             case "world" -> {
                 if (!(raw instanceof Map<?, ?> world)) throw invalid("Connect a world block.");
                 var selector = new LinkedHashMap<String,Object>();
-                if (world.get("world") instanceof String named && named.matches("[a-zA-Z0-9_./:-]{1,100}"))
-                    selector.put("world",named);
+                if (world.containsKey("world"))
+                    selector.put("world",RuleExpressions.worldOperand(world.get("world"),RuleExpressions::textOperand));
                 else if (world.get("player") instanceof String player && (Set.of("owner","player").contains(player) || isAlias(player)))
                     selector.put("player",player);
                 else if (Boolean.TRUE.equals(world.get("world-entry"))) selector.put("world-entry",true);

@@ -109,7 +109,7 @@ public final class RuleListValues {
     private static Map<String,Object> playersInWorld(Map<?,?> input) {
         String kind = "players-in-world";
         if (Boolean.TRUE.equals(input.get("world-entry"))) return Map.of("kind",kind,"world-entry",true);
-        if (input.containsKey("world")) return Map.of("kind",kind,"world",RuleExpressions.worldName(input.get("world")));
+        if (input.containsKey("world")) return Map.of("kind",kind,"world",RuleExpressions.worldOperand(input.get("world"),RuleExpressions::basicTextOperand));
         return Map.of("kind",kind,"player",RuleExpressions.requiredPlayer(input.get("player"),true,"Players in world"));
     }
 

@@ -19,6 +19,8 @@ const path = require('node:path');
         ...[['spawn-mob','mob','chicken'],['spawn-custom-mob','custom-id','lab/friendly-zombie']].map(([id,key,initial])=>
           ({id,label:id==='spawn-mob'?'spawn':'spawn custom mob',category:'mobs',contexts:['DAMAGE'],children:'',fields:[
             {id:key,kind:'action-message',initial},{id:'position',kind:'position'}]})),
+        {id:'tag-mob',label:'tag',category:'mobs',contexts:['DAMAGE'],children:'',fields:[
+          {id:'subject',kind:'mob-reference'},{id:'tag',label:'as',kind:'text',initial:'wave-one'}]},
         {id:'tell',label:'tell',category:'target',contexts:['DAMAGE'],children:'',fields:[
           {id:'recipients',kind:'recipients'},{id:'message',kind:'say-value'},{id:'message-type',kind:'text',initial:'info'}]},
         {id:'say',label:'say',category:'target',contexts:['DAMAGE'],children:'',fields:[{id:'message',kind:'say-value'}]}
@@ -26,7 +28,7 @@ const path = require('node:path');
       const pos = {kind:'in-front',steps:3,player:'owner'};
       const program = [{type:'attached-events',children:[{type:'mob-hurt',children:[
         {type:'spawn-mob',mob:'axolotl',position:pos,result:'spawn-a'},
-        {type:'spawn-custom-mob','custom-id':'lab/friendly-zombie',position:pos,result:'spawn-b'},
+        {type:'spawn-custom-mob','custom-id':'lab/friendly-zombie',position:{kind:'coordinates',x:0,y:64,z:0},result:'spawn-b'},
         {type:'tell',recipients:{kind:'online-players'},message:{kind:'list-value',value:{kind:'mobs-in-range',radius:6,position:pos}}},
         {type:'tell',recipients:{kind:'players-in-world',world:'creative'},'message-type':'warning',message:'Hello'},
         {type:'tell',recipients:{kind:'players-in-range',radius:5,'exclude-owner':false,position:pos},message:'Hello'},
@@ -64,11 +66,20 @@ const path = require('node:path');
       replacement(one,'ACTION_mob','text','TEXT','chicken');
       replacement(two,'ACTION_custom-id','text','TEXT','events/snowman');
       replacement(one.getInputTargetBlock('POSITION'),'STEPS','number','NUMBER','-2');
+      const coordinates=two.getInputTargetBlock('POSITION');
+      if (!['X','Y','Z'].every(axis=>coordinates.getInputTargetBlock(axis)?.isShadow())) throw Error('Coordinate defaults are not editable shadows');
+      replacement(coordinates,'X','number','NUMBER','12');
       const firstSay = two.getNextBlock(), worldSay = firstSay.getNextBlock(), rangeSay = worldSay.getNextBlock();
       if (firstSay.getInputTargetBlock('RECIPIENTS').getInput('')?.fieldRow?.[0]?.getText() !== 'all players'
         && !firstSay.getInputTargetBlock('RECIPIENTS').type.endsWith('_say_all')) throw Error('Default broadcast chip missing');
       replacement(firstSay.getInputTargetBlock('MESSAGE'),'RADIUS','text','TEXT','12');
       replacement(firstSay,'RECIPIENTS','text','TEXT','James');
+      const world=worldSay.getInputTargetBlock('RECIPIENTS').getInputTargetBlock('WORLD');
+      const join=ws.newBlock(world.type.match(/^sc_rule_\d+_/)[0]+'string_join');
+      join.initSvg();
+      world.getInput('NAME').connection.connect(join.outputConnection);
+      replacement(join,'text','text','TEXT','crea');
+      replacement(join,'other','text','TEXT','tive');
       replacement(rangeSay.getInputTargetBlock('RECIPIENTS'),'RADIUS','number','NUMBER','9');
       replacement(rangeSay.getNextBlock().getInputTargetBlock('RECIPIENTS'),'RADIUS','number','NUMBER','10');
       const err=input.ruleSync();
@@ -76,6 +87,13 @@ const path = require('node:path');
       const saved=JSON.parse(input.value);
       ws.dispose();
       const [reopened,input2]=open(saved);
+      const toolbox=reopened.getToolbox();
+      toolbox.showCategories();
+      const blocks=toolbox.getFlyout().getWorkspace().getAllBlocks(false);
+      if (blocks.length < 10 || blocks.some(block=>!block.getTooltip()?.trim()))
+        throw Error('A block in the drawer is missing hover help');
+      if (!blocks.find(block=>block.type.endsWith('_tag_mob'))?.getTooltip().includes('hidden tag'))
+        throw Error('Tag as does not explain what it changes');
       const error=input2.ruleSync();
       const [roundTrip]=JSON.parse(input2.value)[0].children;
       reopened.dispose();
@@ -120,9 +138,10 @@ const path = require('node:path');
     assert.equal(verified.children[0].position.steps,-2);
     assert.equal(verified.children[1].result,'spawn-b');
     assert.equal(verified.children[1]['custom-id'],'events/snowman');
+    assert.deepEqual(verified.children[1].position,{kind:'coordinates',x:12,y:64,z:0});
     assert.deepEqual(verified.children[2].message.value.radius,{text:'12'});
     assert.deepEqual(verified.children[2].recipients,{kind:'named-player',name:'James'});
-    assert.deepEqual(verified.children[3].recipients,{kind:'players-in-world',world:'creative'});
+    assert.deepEqual(verified.children[3].recipients,{kind:'players-in-world',world:{text:{'text-op':'join',text:'crea',other:'tive'}}});
     assert.equal(verified.children[3]['message-type'],'warning');
     assert.equal(verified.children[4].recipients.radius,9);
     assert.equal(verified.children[4].recipients['exclude-owner'],false);

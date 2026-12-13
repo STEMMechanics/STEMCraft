@@ -11,6 +11,8 @@ const shell = `<!doctype html><body data-editor-version="fixture">
   <h1 id="pageTitle"></h1><main id="workspace" style="width:1000px"></main>
   <div id="editorToasts"></div><div id="editorToastStatus"></div><div id="editorToastAlert"></div>
   <dialog id="editor-dialog" aria-labelledby="editor-dialog-title"></dialog>
+  <link rel="stylesheet" href="/assets/editor.css">
+  <link rel="stylesheet" href="/assets/site.css">
   <link rel="stylesheet" href="/assets/rules-editor.css">
   <script defer src="/assets/vendor/blockly/blockly_compressed.js"></script>
   <script defer src="/assets/vendor/blockly/en.js"></script>
@@ -23,6 +25,8 @@ let revision=1, storedName='Cloud Boots', storedRule=[{type:'attached-events',ch
 const ruleSpec=[
   {id:'armour-worn',label:'wears this armour',category:'event',contexts:['ATTACHED_ROOT'],children:'WORN',
     'event-values':{player:'player'},'event-heading':['While','{player}','wears this armour'],fields:[]},
+  {id:'set-variable',label:'set variable',category:'variable',contexts:['WORN'],children:'',fields:[
+    {id:'name',kind:'variable-name'},{id:'value',kind:'variable-value'}]},
   {id:'say',label:'say',category:'action',contexts:['WORN'],children:'',fields:[{id:'message',kind:'say-value'}]}
 ];
 const field = (name,type,value,attributes={})=>({name,type,value,label:name,attributes,options:[]});
@@ -78,6 +82,28 @@ page.on('pageerror',error=>errors.push(error.message));
 try{
   await page.goto('http://127.0.0.1:'+server.address().port+'/editor?module=items&item=cloud-boots');
   const form=page.locator('#item-form'), name=form.locator('[name=name]'), save=form.getByRole('button',{name:'Save item'});
+  await page.locator('.blocklyToolboxCategory').filter({hasText:'Variables'}).click();
+  const makeVariable=page.locator('.stem-make-variable');
+  assert.match(await makeVariable.textContent(),/Make a variable/);
+  await makeVariable.click();
+  const variable=page.getByRole('dialog',{name:'Make a variable'});
+  const variableName=variable.getByLabel('Variable name');
+  await variable.waitFor();
+  assert.ok(await variableName.evaluate(node=>node===document.activeElement));
+  assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).overflow),'hidden');
+  await variableName.fill('1-no');
+  await variableName.press('Enter');
+  assert.match(await variable.getByRole('alert').innerText(),/letter/i);
+  await variableName.fill('cloud-spot');
+  await variable.getByRole('button',{name:'Create variable'}).click();
+  await variable.waitFor({state:'hidden'});
+  assert.deepEqual(await page.evaluate(()=>document.querySelector('[name=rule]').ruleDraftSnapshot().variables),['cloud-spot']);
+  await makeVariable.click();
+  await variableName.fill('cloud-spot');
+  await variableName.press('Enter');
+  assert.match(await variable.getByRole('alert').innerText(),/already exists/);
+  await variableName.press('Escape');
+  await variable.waitFor({state:'hidden'});
   await name.fill('Draft boots');
   const edited=await page.evaluate(()=>{
     const B=Blockly, w=B.getMainWorkspace(), input=document.querySelector('[name=rule]');

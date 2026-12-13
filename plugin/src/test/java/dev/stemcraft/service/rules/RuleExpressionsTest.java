@@ -59,4 +59,30 @@ class RuleExpressionsTest {
         var fractional = Map.of("reporter","random-integer","left",1.5,"right",4);
         assertTrue(Double.isNaN(RuleExpressions.numberValue(RuleExpressions.basicNumber(fractional), x -> Double.NaN)));
     }
+
+    @Test
+    void coordinatesAcceptNumericBlocksButRejectOutOfRangeResults() {
+        var sum = Map.of("reporter","arithmetic","operator","add","left",10,"right",2);
+        var source = RulePositions.normalize(Map.of("kind","coordinates","x",sum,"y",64,"z",-3));
+        var point = RulePositions.locate(source,ignored -> null,(player,steps) -> null,
+            value -> RuleExpressions.numberValue(value,ignored -> Double.NaN));
+        assertEquals(new RulePositions.Point(12,64,-3),point);
+        assertEquals(new RulePositions.Point(12,64,-3),
+            RulePositions.locate(Map.of("kind","coordinates","x",12,"y",64,"z",-3),ignored -> null));
+        assertNull(RulePositions.locate(source,ignored -> null,(player,steps) -> null,ignored -> 30_000_001));
+        assertThrows(IllegalArgumentException.class,
+            () -> RulePositions.normalize(Map.of("kind","coordinates","x",0,"y",3000,"z",0)));
+    }
+
+    @Test
+    void worldNamesCanBeBuiltWithTextBlocks() {
+        var join = Map.of("text-op","join","text","survival_","other","nether");
+        var operand = Map.of("text",join);
+        var property = RuleExpressions.basicTextOperand(Map.of("property","named-world:name","kind",operand));
+        assertEquals("survival_nether",RuleExpressions.basicTextValue(property,new RuleVariables(),ignored -> Double.NaN,
+            (kind,world) -> world));
+        assertEquals("survival_nether",RuleExpressions.textValue(property,(kind,world) -> world));
+        assertEquals("world", RuleExpressions.worldValue("world",ignored -> fail()));
+        assertNull(RuleExpressions.worldValue(operand,ignored -> "not a world id"));
+    }
 }

@@ -325,7 +325,7 @@ final class ConsumableScriptInterpreter<P> {
             raw -> number(raw,owner,target,lists,event,entry),objectValues(owner,target,"","",event,entry,lists)));
         if (radius == 0) return null;
         Map<?,?> pos=(Map<?,?>)query.get("position");
-        if (java.util.Set.of("owner","player","coordinates").contains(String.valueOf(pos.get("kind"))))
+        if (java.util.Set.of("owner","player").contains(String.valueOf(pos.get("kind"))))
             return Map.of("radius",radius,"exclude-owner",query.get("exclude-owner"),"position",pos);
         var point=position(pos,owner,target,event,entry);
         if (point == null) return null;
@@ -354,7 +354,7 @@ final class ConsumableScriptInterpreter<P> {
             }
             case "world-time" -> Boolean.TRUE.equals(value.get("world-entry"))
                 ? entry == null || entry.world() == null ? Double.NaN : host.namedWorldTime(entry.world())
-                : value.get("world") instanceof String name ? host.namedWorldTime(resolveWorld(name,event)) : host.worldTime(selected);
+                : value.containsKey("world") ? host.namedWorldTime(worldName(value.get("world"),owner,target,lists,event,entry)) : host.worldTime(selected);
             case "distance" -> {
                 var left = position((Map<?,?>)value.get("left"),owner,target,event,entry);
                 var right = position((Map<?,?>)value.get("right"),owner,target,event,entry);
@@ -536,7 +536,7 @@ final class ConsumableScriptInterpreter<P> {
         if ("players-in-world".equals(query.get("kind"))) {
             Iterable<P> players;
             if (Boolean.TRUE.equals(query.get("world-entry"))) players = host.playersInWorld(entry == null ? null : entry.world());
-            else if (query.get("world") instanceof String name) players = host.playersInWorld(resolveWorld(name,event));
+            else if (query.containsKey("world")) players = host.playersInWorld(worldName(query.get("world"),owner,target,lists,event,entry));
             else players = host.playersInWorldOf(selectPlayer(query.get("player"),owner,target,event));
             return java.util.stream.StreamSupport.stream(players.spliterator(),false).map(Entry::player).toList();
         }
@@ -668,6 +668,11 @@ final class ConsumableScriptInterpreter<P> {
         return alias == null ? null : alias.data();
     }
 
+    private String worldName(Object raw,P owner,P target,Map<String,List<Entry<P>>> lists,EventValues<P> values,Entry<P> entry) {
+        String name = RuleExpressions.worldValue(raw,value -> mobTypeText(value,owner,target,lists,values,entry));
+        return name == null ? null : resolveWorld(name,values);
+    }
+
     private static String resolveWorld(String reference,EventValues<?> values) {
         if (!reference.startsWith("variable:")) return reference;
         Object value = aliasData(values,reference);
@@ -732,7 +737,7 @@ final class ConsumableScriptInterpreter<P> {
                 case "category" -> new RuleVariables.Value(RuleVariables.Type.CATEGORY,input,null);
                 case "world" -> {
                     Map<?,?> ref = (Map<?,?>)input;
-                    String world = ref.get("world") instanceof String name ? resolveWorld(name,scope)
+                    String world = ref.containsKey("world") ? worldName(ref.get("world"),owner,target,lists,scope,entry)
                         : Boolean.TRUE.equals(ref.get("world-entry")) ? entry == null ? null : entry.world()
                         : host.worldText(selectPlayer(ref.get("player"),owner,target,scope),"name");
                     yield world == null ? null : new RuleVariables.Value(RuleVariables.Type.WORLD,world,null);

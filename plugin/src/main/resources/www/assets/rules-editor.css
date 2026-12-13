@@ -199,3 +199,27 @@
 
 /* Keep the editor viewport still while a variable name is being edited. */
 html:has(.stem-variable-dialog[open]) { overflow: hidden; }
+
+/* Keep the action distinct from draggable orange variable blocks. */
+.blockly-studio .stem-make-variable .blocklyFlyoutButtonShadow { display:none; }
+.blockly-studio .stem-make-variable .blocklyFlyoutButtonBackground {
+    fill:#fff; stroke:#d6b89d; stroke-width:1px; rx:7px; ry:7px;
+}
+.blockly-studio .stem-make-variable .blocklyText { fill:#773504; font-size:13px; font-weight:700; }
+.blockly-studio .stem-make-variable:is(:hover,:focus-visible) .blocklyFlyoutButtonBackground {
+    fill:#fff2df; stroke:#a94c0d;
+}
+
+.editor-dialog.stem-variable-dialog { width:min(25rem,calc(100vw - 2rem)); }
+.stem-variable-heading { padding:1.15rem 1.25rem 0; }
+.stem-variable-symbol {
+    display:grid; flex:0 0 2.125rem; height:2.125rem; place-items:center;
+    border-radius:9px; background:#fff0dc; color:#8a3d06; font-size:1.25rem; font-weight:700;
+}
+.stem-variable-body { display:grid; gap:.4rem; padding:1rem 1.25rem 1.2rem; }
+.stem-variable-body label { font-size:.875rem; font-weight:700; }
+.stem-variable-body input { width:100%; min-width:0; margin:0; font-weight:400; }
+.stem-variable-body small { color:var(--muted,#536076); font-size:.8rem; }
+.stem-variable-body input[aria-invalid="true"] { border-color:var(--danger,#b42318); }
+.stem-variable-error { margin:0; color:var(--danger,#b42318); font-size:.85rem; }
+.stem-variable-actions { padding:.8rem 1.25rem; border-top:1px solid var(--line,#dbe1e8); background:var(--surface-soft,#f8fafc); }
