@@ -18,6 +18,8 @@
 }
 .blockly-stem-expanded .blockly-stem-mount { height:auto; min-height:0; flex:1 1 auto; }
 .blocklyWidgetDiv, .blocklyDropDownDiv, .blocklyTooltipDiv { z-index:1200 !important; }
+/* Blockly sizes the popup from scrollHeight, which excludes its transparent border. */
+.blocklyWidgetDiv .blocklyMenu.blocklyContextMenu { border:0; }
 @media (max-width:44rem) {
     .blockly-stem-mount { height:450px; }
     .blockly-stem-expanded .blockly-stem-mount { height:auto; }

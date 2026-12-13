@@ -7,6 +7,8 @@ const path = require('node:path');
   try {
     const page = await browser.newPage();
     await page.setContent('<main style="width:1000px"></main>');
+    for (const file of ['editor.css','site.css','rules-editor.css'])
+      await page.addStyleTag({path:path.resolve(__dirname,'../../plugin/src/main/resources/www/assets',file)});
     for (const file of ['vendor/blockly/blockly_compressed.js','vendor/blockly/en.js','rules-editor.js'])
       await page.addScriptTag({path:path.resolve(__dirname,'../../plugin/src/main/resources/www/assets',file)});
     const verified = await page.evaluate(async () => {
@@ -87,6 +89,9 @@ const path = require('node:path');
         chip.getSvgRoot().dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:140,clientY:140}));
         const action=[...document.querySelectorAll('[role=menuitem]')].find(item=>item.textContent.includes('Rename result'));
         if (!action) throw Error('The chip did not open its rename menu');
+        const menu=action.closest('.blocklyContextMenu');
+        if (!menu || menu.scrollHeight > menu.clientHeight)
+          throw Error('The result menu scrolls even though there is room: '+menu?.scrollHeight+'/'+menu?.clientHeight);
         for (const type of ['pointerdown','mousedown','pointerup','mouseup','click'])
           action.dispatchEvent(new MouseEvent(type,{bubbles:true,button:0,clientX:145,clientY:145}));
         if (!document.querySelector('dialog[open]')) action.click();
@@ -176,6 +181,11 @@ const path = require('node:path');
       attributes['$custom-mob-choices']='[]';
       const [empty] = open(program,{blocks:[{x:24,y:32,block:{type:'spawn-custom-mob'}}]});
       const unset = empty.getTopBlocks(true)[0];
+      const status=document.querySelector('[data-rule-status]');
+      if (!status.hidden || status.textContent) throw Error('Loose blocks displayed a status message');
+      const savedDrafts=JSON.parse(document.querySelector('[name=rules]').value)[0]['editor-layout'].drafts;
+      if (savedDrafts.length !== 1 || savedDrafts[0].block.type !== 'spawn-custom-mob')
+        throw Error('A loose block was not kept in the saved draft');
       const picker = unset.getInputTargetBlock('ACTION_custom-id');
       if (picker.getField('MOB')?.getOptions()[0]?.[0] !== 'No custom mobs loaded')
         throw Error('An empty custom mob catalogue hid the dropdown');

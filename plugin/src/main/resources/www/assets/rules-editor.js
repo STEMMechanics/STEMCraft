@@ -3321,8 +3321,6 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     if (!warnings.length && pausedEvents)
                         status.textContent = pausedEvents === 1 ? '1 event is saved as a draft and won’t run.'
                             : pausedEvents + ' events are saved as drafts and won’t run.';
-                    else if (!warnings.length && draftTops.length)
-                        status.textContent = 'Loose blocks are saved, but won’t run.';
                     if (skippedDrafts) status.textContent += (status.textContent ? ' ' : '')
                         + 'Some saved drafts aren’t available in this editor. They’ll be kept when you save.';
                     status.hidden = !status.textContent;
