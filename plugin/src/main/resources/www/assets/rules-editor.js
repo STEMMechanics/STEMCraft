@@ -76,7 +76,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
 
     function render(field, value, common, disabled) {
         const program = Array.isArray(value) ? JSON.stringify(value) : value;
-        const options = Object.fromEntries(['catalogue','effect-choices','tool-choices','block-choices','max-blocks','max-depth','root-type','root-context','root-default','reporters','instructions','item-use-editor','extension-only','workspace-context','workspace-notes','workspace-layout']
+        const options = Object.fromEntries(['catalogue','effect-choices','vanilla-mob-choices','custom-mob-choices','tool-choices','block-choices','max-blocks','max-depth','root-type','root-context','root-default','reporters','instructions','item-use-editor','extension-only','workspace-context','workspace-notes','workspace-layout']
             .map(key => [key,field.attributes?.['$'+key] || '']));
         return '<div class="webview-field wide stemcraft-rules" data-rule-list data-rule-options="' +
             esc(JSON.stringify(options)) + '"' + (disabled ? ' data-read-only' : '') + '>' +
@@ -1036,6 +1036,23 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             });
             makeEffectDropdown('shared-effect-choice');
             makeEffectDropdown('status-effect-choice');
+            const mobInputs = {
+                'spawn-mob': {field:'mob', picker:'vanilla-mob-choice', choices:JSON.parse(opts['vanilla-mob-choices'] || '["chicken"]')},
+                'spawn-custom-mob': {field:'custom-id', picker:'custom-mob-choice', choices:JSON.parse(opts['custom-mob-choices'] || '[]')}
+            };
+            for (const {picker,choices} of Object.values(mobInputs)) make(picker,function() {
+                const options = choices.length ? choices.map(id=>[id.replaceAll('_',' '),id]) : [['No custom mobs loaded','']];
+                this.appendDummyInput().appendField(new B.FieldDropdown(options),'MOB');
+                this.setOutput(true,'StemcraftText');
+                this.setStyle(styleName('mobs'));
+            });
+            const messageStyles = ['info','success','warning','error'];
+            const unifiesSay = byId.get('tell')?.fields.some(field=>field.kind==='recipients');
+            if (unifiesSay) make('say-all',function() {
+                this.appendDummyInput().appendField('all players');
+                this.setOutput(true,'StemcraftList');
+                this.setStyle(styleName('list'));
+            });
             registered.forEach(spec => make(spec.id,function() {
                 this.setStyle(styleName(spec.category));
 
@@ -1059,10 +1076,10 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         }
                     }
                 } else {
-                    header.appendField(spec.label);
+                    header.appendField(spec.id==='tell' && unifiesSay ? 'say' : spec.label);
                 }
                 const valueRow = splitValues ? this.appendDummyInput('EVENT_VALUES') : header;
-                for (const [key,label] of eventValues) valueRow.appendField(new EventChip(key,label));
+                if (!isSpawn(spec.id)) for (const [key,label] of eventValues) valueRow.appendField(new EventChip(key,label));
                 if (spec['event-suffix']) header.appendField(spec['event-suffix']);
                 let line = header;
                 if (spec.fields.some(f => f.kind === 'event-player')) {
@@ -1080,6 +1097,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     line = this.appendDummyInput('ROUND');
                 }
                 for (const f of spec.fields) {
+                    if (spec.id==='tell' && unifiesSay && f.id==='message-type') continue;
                     if (effectAction(spec.id) && effectNumbers.has(f.id)) {
                         const socket = this.appendValueInput('EFFECT_'+f.id).setCheck('StemcraftNumber').appendField(f.label);
                         if (f.suffix) this.appendDummyInput().appendField(f.suffix);
@@ -1168,12 +1186,18 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     }
                 }
                 if (spec.fields.some(f => f.kind === 'recipients')) {
-                    this.appendValueInput('RECIPIENTS').setCheck(['StemcraftList','StemcraftPlayer']);
+                    this.appendValueInput('RECIPIENTS').setCheck(['StemcraftList','StemcraftPlayer','StemcraftItemEventPlayer','StemcraftText']).appendField('to');
                 }
                 if (spec.fields.some(f => f.kind === 'say-value')) {
                     this.appendValueInput('MESSAGE').setCheck(['StemcraftText','StemcraftNumber','StemcraftPosition','StemcraftList',
                         'StemcraftReporter','StemcraftEntity','StemcraftPlayer','StemcraftBlock','StemcraftCategory','StemcraftLiteral','Boolean']);
                     this.setTooltip('Show a message or the value of a connected block in the player’s chat.');
+                }
+                if (spec.id==='tell' && unifiesSay) {
+                    this.moveInputBefore('MESSAGE','RECIPIENTS');
+                    this.appendDummyInput('MESSAGE_STYLE').appendField('as')
+                        .appendField(new B.FieldDropdown(messageStyles.map(style=>[style,style])),'message-type');
+                    this.setTooltip('Send the message to all online players, one player, a Minecraft username, or a list of players.');
                 }
                 if (spec.fields.some(f => f.kind === 'entity'))
                     this.appendValueInput('ENTITY').setCheck('StemcraftEntity').appendField('hearts of damage to');
@@ -1207,6 +1231,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     }
                 }
                 if (isSpawn(spec.id)) {
+                    const result = this.appendDummyInput('SPAWN_RESULT');
+                    for (const [key,label] of eventValues) result.appendField(new EventChip(key,label));
                     this.stemSpawnResult = self.crypto.randomUUID?.() || Array.from(self.crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-');
                     // Blockly copies the extra state from the flyout, so omit flyout IDs.
                     this.saveExtraState = () => this.isInFlyout ? null : {result:this.stemSpawnResult};
@@ -1631,12 +1657,13 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     this.setOutput(true,'Boolean'); this.setStyle(styleName('mobs'));
                 });
                 make('mobs-in-range',function() {
-                    this.appendDummyInput().appendField('mobs within').appendField(new B.FieldNumber(6,1,32,1),'RADIUS');
+                    this.appendValueInput('RADIUS').setCheck(['StemcraftNumber','StemcraftText']).appendField('mobs within');
                     this.appendValueInput('POSITION').setCheck('StemcraftPosition').appendField('blocks of');
                     this.setOutput(true,'StemcraftList'); this.setStyle(styleName('mobs')); this.setInputsInline(true);
+                    this.setTooltip('Lists up to 24 live mobs within 1–32 blocks of the location. Type a number or connect a Number or numeric Text block.');
                 });
             }
-            const hasPlayerLists = registered.some(s => s.fields.some(f => f.kind === 'player-list'));
+            const hasPlayerLists = registered.some(s => s.fields.some(f => ['player-list','recipients'].includes(f.kind)));
             make('world-list',function() {
                 this.appendDummyInput().appendField('loaded worlds');
                 this.setOutput(true,'StemcraftList');
@@ -1655,9 +1682,14 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     this.setOutput(true,'StemcraftList');
                     this.setStyle(styleName('list'));
                 });
+                make('players-in-world',function() {
+                    this.appendValueInput('WORLD').setCheck('StemcraftWorld').appendField('players in');
+                    this.setOutput(true,'StemcraftList'); this.setStyle(styleName('target'));
+                    this.setTooltip('Lists all online players in the connected world. Does not load worlds.');
+                });
                 for (const other of [false,true]) make(other ? 'other-players-in-range':'players-in-range',function() {
-                    this.appendDummyInput().appendField(other ? 'other players within':'players within').appendField(new B.FieldNumber(5,1,12,1),'RADIUS').appendField('blocks');
-                    this.appendValueInput('POSITION').setCheck('StemcraftPosition').appendField('of');
+                    this.appendValueInput('RADIUS').setCheck('StemcraftNumber').appendField(other ? 'other players within':'players within');
+                    this.appendValueInput('POSITION').setCheck('StemcraftPosition').appendField('blocks of');
                     this.setInputsInline(true);
                     this.setOutput(true,'StemcraftList');
                     this.setTooltip('“Other players” leaves out the player who started the script.');
@@ -1696,7 +1728,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     this.setTooltip('Straight-line distance in blocks between two positions.');
                 });
                 make('in-front',function() {
-                    this.appendDummyInput().appendField('location').appendField(new B.FieldNumber(1,-8,8,1),'STEPS');
+                    this.appendValueInput('STEPS').setCheck('StemcraftNumber').appendField('location');
                     this.appendValueInput('PLAYER').setCheck(playerInputs).appendField('blocks ahead of');
                     this.setOutput(true,'StemcraftPosition');
                     this.setStyle(styleName('positions'));
@@ -1762,6 +1794,14 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     ? {shadow:{type:name(ordinary ? 'status-effect-choice' : 'shared-effect-choice'),fields:{EFFECT:key}}}
                     : typeof value === 'string' ? shadowLiteral(value,'text') : fromText(value);
             };
+            const fromMobType = (value,id) => {
+                const {picker,choices} = mobInputs[id];
+                if (typeof value !== 'string') return {...(choices.length ? {
+                    shadow:{type:name(picker),fields:{MOB:choices.includes('chicken') ? 'chicken' : choices[0]}}
+                } : {}),...fromText(value)};
+                return choices.includes(value) ? {shadow:{type:name(picker),fields:{MOB:value}}} : shadowLiteral(value,'text');
+            };
+            const numericSocket = (value,initial) => ({...numberShadow(initial),...fromNumber(value)});
             const toolBlock = (id,fields,inputs) => {
                 const effectDefaults = effectAction(id) ? Object.fromEntries((byId.get(id)?.fields || [])
                     .filter(field=>effectNumbers.has(field.id))
@@ -1769,7 +1809,10 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 const textDefaults = Object.fromEntries((byId.get(id)?.fields || [])
                     .filter(field => field.kind === 'action-message' && typeof field.initial === 'string')
                     .map(field => ['ACTION_'+field.id,effectAction(id) && field.id === 'effect'
-                        ? fromEffectText(field.initial,id === 'effect') : shadowLiteral(field.initial,'text')]));
+                        ? fromEffectText(field.initial,id === 'effect')
+                        : mobInputs[id]?.field === field.id ? fromMobType(mobInputs[id].choices.includes(field.initial)
+                            ? field.initial : mobInputs[id].choices[0] || field.initial,id)
+                        : shadowLiteral(field.initial,'text')]));
                 const sockets = {...textDefaults,...effectDefaults,...inputs};
                 return {kind:'block',type:name(id),...(fields ? {fields} : {}),
                     ...(Object.keys(sockets).length ? {inputs:sockets} : {})};
@@ -1795,8 +1838,9 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     items:'Items',blocks:'Blocks',drops:'Drops',mobs:'Mobs',npcs:'NPCs',world:'World',positions:'Locations',
                     list:'Lists',variable:'Variables',procedure:'My Blocks',values:'Values',action:'Actions'})
                 .map(([kind,label]) => {
-                    let contents = registered.filter(s => categoryOf(s) === kind && !['multiply-drops','scale-entry-count'].includes(s.id)).map(spec => spec.id === 'tell'
-                        ? toolBlock(spec.id,null,{MESSAGE:shadowLiteral('Hello!','text')})
+                    let contents = registered.filter(s => categoryOf(s) === kind && !['multiply-drops','scale-entry-count'].includes(s.id)
+                        && (!unifiesSay || s.id !== 'say')).map(spec => spec.id === 'tell'
+                        ? toolBlock(spec.id,null,{MESSAGE:shadowLiteral('Hello!','text'),...(unifiesSay ? {RECIPIENTS:{shadow:{type:name('say-all')}}} : {})})
                         : spec.id==='say' || spec.fields.some(f=>f.kind==='recipients')
                         ? toolBlock(spec.id,null,{MESSAGE:shadowLiteral('Power activated!','text')})
                         : spec.id === 'colour-sheep' ? toolBlock(spec.id,null,{MOB_colour:shadowLiteral('white','text')})
@@ -1828,7 +1872,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         }
                     }
                     if (kind === 'mobs' && byId.has('spawn-mob'))
-                        contents.push(toolBlock('mob-exists'),toolBlock('mobs-in-range'),toolBlock('entry-mob'),toolBlock('custom-mob-id'),toolBlock('mob-tag'),toolBlock('slime-size'));
+                        contents.push(toolBlock('mob-exists'),toolBlock('mobs-in-range',null,{RADIUS:numberShadow(6)}),toolBlock('entry-mob'),toolBlock('custom-mob-id'),toolBlock('mob-tag'),toolBlock('slime-size'));
                     if (kind === 'condition' && hasPlayerLists) contents.push(
                         toolBlock('text-in-list',null,{TEXT_SOURCE:shadowLiteral('wither','text')}),
                         toolBlock('any-list-items-in'),toolBlock('all-list-items-in'));
@@ -1837,7 +1881,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         toolBlock('random-text-from-list'));
                     if (extensionOnly) return {kind:'category',name:label,category:kind,colour:categoryColour(kind),contents};
                     if (kind === 'positions') contents.push(toolBlock('location-of'),toolBlock('coordinates'),...['x','y','z'].map(axis=>toolBlock('coordinate-'+axis)),
-                        toolBlock('offset-position',null,{X:numberShadow(0),Y:numberShadow(0),Z:numberShadow(0)}),toolBlock('in-front'),toolBlock('distance'),toolBlock('safe-standing-spot',null,{RADIUS:numberShadow(2)}),toolBlock('can-player-stand'));
+                        toolBlock('offset-position',null,{X:numberShadow(0),Y:numberShadow(0),Z:numberShadow(0)}),toolBlock('in-front',null,{STEPS:numberShadow(1)}),toolBlock('distance'),toolBlock('safe-standing-spot',null,{RADIUS:numberShadow(2)}),toolBlock('can-player-stand'));
                     if (kind === 'math') contents.push(toolBlock('number',{NUMBER:4}),
                         ...mathOps.map(([op])=>toolBlock('arithmetic-'+op,null,{LEFT:numberShadow(4),RIGHT:numberShadow(2)})),
                         ...roundOps.map(([op])=>toolBlock('round-'+op,null,{NUMBER:numberShadow(3.6)})),
@@ -1869,11 +1913,11 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     if (itemUseEditor) {
                         if (kind === 'list' && hasPlayerLists) contents.push(toolBlock('online-players'),toolBlock('empty-list'),toolBlock('named-list'));
                         if (kind === 'target' && hasPlayerLists) contents.push(toolBlock('current-player'),
-                            toolBlock('players-in-range'),toolBlock('other-players-in-range'));
+                            toolBlock('players-in-range',null,{RADIUS:numberShadow(5)}),toolBlock('other-players-in-range',null,{RADIUS:numberShadow(5)}),toolBlock('players-in-world'));
                         if (kind === 'target') contents.push(toolBlock('has-respawn-point'),toolBlock('is-player-online'),toolBlock('respawn-point'));
                         return {kind:'category',name:label,category:kind,colour:categoryColour(kind),contents};
                     }
-                    if (kind === 'target' && hasPlayerLists) contents.push(toolBlock('players-in-range'),toolBlock('other-players-in-range'));
+                    if (kind === 'target' && hasPlayerLists) contents.push(toolBlock('players-in-range',null,{RADIUS:numberShadow(5)}),toolBlock('other-players-in-range',null,{RADIUS:numberShadow(5)}),toolBlock('players-in-world'));
                     if (kind === 'list' && hasPlayerLists) contents.push(toolBlock('online-players'),toolBlock('empty-list'));
                     if (kind === 'target') contents.push(toolBlock('is-player-online'));
                     if (eventLists.has('npc') && kind === 'npcs') contents.push(toolBlock('npc-name'));
@@ -2002,7 +2046,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 throw new Error('A saved parameter does not belong to a My Block.');
             };
             const fromPosition = value => {
-                if (value.kind==='in-front') return {type:name('in-front'),fields:{STEPS:value.steps},inputs:{PLAYER:fromPlayer(value.player)}};
+                if (value.kind==='in-front') return {type:name('in-front'),inputs:{STEPS:numericSocket(value.steps,1),PLAYER:fromPlayer(value.player)}};
                 if (isProcedureValue(value)) return fromProcedureValue(value).block;
                 if (value.kind==='location-variable') return variableConnection('get-variable',value.name).block;
                 if (value.kind==='npc-location') return {type:name('location-of'),inputs:{OBJECT:{block:{type:name(eventBlockId('npc'))}}}};
@@ -2194,13 +2238,16 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (value?.kind==='split-text') return {type:name(value.kind),inputs:{
                     TEXT_SOURCE:fromText(value.text),SEPARATOR:fromText(value.separator)}};
                 if (['online-players','world-list','empty-list'].includes(value?.kind)) return {type:name(value.kind)};
-                if (value?.kind === 'mobs-in-range') return {type:name('mobs-in-range'),fields:{RADIUS:value.radius},
-                    inputs:{POSITION:{block:fromPosition(value.position)}}};
+                if (value?.kind === 'mobs-in-range') return {type:name('mobs-in-range'),inputs:{
+                    RADIUS:value.radius && Object.hasOwn(value.radius,'text') ?
+                        {...numberShadow(6),...fromText(value.radius.text)} : numericSocket(value.radius,6),
+                    POSITION:{block:fromPosition(value.position)}}};
                 if (value?.kind === 'event-list') return {type:name('event-list-'+value.name)};
                 if (value?.kind === 'list') return {type:name('named-list'),fields:{NAME:value.name}};
+                if (value?.kind === 'players-in-world') return {type:name(value.kind),inputs:{WORLD:fromWorld(value.player,value.world,value['world-entry'])}};
                 const centre=fromPosition(value.position);
-                return {type:name(value['exclude-owner'] ? 'other-players-in-range':'players-in-range'),fields:{RADIUS:value.radius},
-                    inputs:{POSITION:{block:centre}}};
+                return {type:name(value['exclude-owner'] ? 'other-players-in-range':'players-in-range'),
+                    inputs:{RADIUS:numericSocket(value.radius,5),POSITION:{block:centre}}};
             };
             const fromMessage = value => {
                 if (isProcedureValue(value)) return fromProcedureValue(value);
@@ -2233,7 +2280,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 : ref.startsWith('spawn:') ? {block:{type:name(eventBlockId('spawned-mob')),extraState:{result:ref.slice(6)}}}
                 : {block:{type:name(mobBlock(ref))}};
             const fromList = (nodes,index=0,definition=null) => {
-                const node = nodes[index];
+                const entry = nodes[index];
+                const node = entry?.type==='say' && unifiesSay ? {...entry,type:'tell',recipients:{kind:'player'},'message-type':'info'} : entry;
                 if (!node) return null;
                 if (proceduresEnabled && node.type === callProcedure) {
                     const next = fromList(nodes,index+1,definition);
@@ -2257,14 +2305,20 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     }
                     else if (f.kind === 'action-message') {
                         if (node[f.id] != null) out.inputs['ACTION_'+f.id] = effectAction(node.type) && f.id === 'effect'
-                            ? fromEffectText(node[f.id],node.type === 'effect') : fromText(node[f.id]);
+                            ? fromEffectText(node[f.id],node.type === 'effect')
+                            : mobInputs[node.type]?.field === f.id ? fromMobType(node[f.id],node.type) : fromText(node[f.id]);
                     }
                     else if (effectAction(node.type) && effectNumbers.has(f.id)) out.inputs['EFFECT_'+f.id] = fromNumber(node[f.id] ?? f.initial);
                     else if (f.kind === 'variable-name') out.fields.VARIABLE = node[f.id];
                     else if (f.kind === 'variable-value') out.inputs.VARIABLE_VALUE = fromMessage(node[f.id]);
                     else if (f.kind === 'expression') out.inputs.TEST = {block:fromExpr(node[f.id])};
-                    else if (f.kind === 'recipients') out.inputs.RECIPIENTS = ['player','owner'].includes(node[f.id]?.kind)
-                        ? fromPlayer(node[f.id].kind==='owner') : {block:fromPlayerList(node[f.id])};
+                    else if (f.kind === 'recipients') {
+                        const audience=node[f.id];
+                        out.inputs.RECIPIENTS = !audience || ['player','owner'].includes(audience.kind)
+                            ? fromPlayer(audience?.kind==='owner')
+                            : audience.kind==='online-players' ? {shadow:{type:name('say-all')}}
+                            : audience.kind==='named-player' ? fromText(audience.name) : {block:fromPlayerList(audience)};
+                    }
                     else if (f.kind === 'heal-target') out.inputs.PLAYER = node.type==='heal' && !itemUseEditor &&
                         typeof node[f.id]==='string' && !['current','owner'].includes(node[f.id]) ? fromMob(node[f.id]) : fromPlayer(node[f.id]);
                     else if (f.kind === 'player-list') out.inputs.LIST = {block:fromPlayerList(node[f.id])};
@@ -2280,6 +2334,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     else if (f.kind === 'text-value') out.inputs.MESSAGE = shadowLiteral(node[f.id],'text');
                     else if (f.kind !== 'event-player') out.fields[f.id] = node[f.id] ?? f.initial;
                 }
+                if (node.type==='tell' && unifiesSay) out.fields['message-type']=node['message-type'] || 'info';
                 if (node.children?.length) out.inputs.DO = {block:fromList(node.children,0,definition)};
                 if (spec['else-socket'] && node.otherwise?.length) out.inputs.ELSE = {block:fromList(node.otherwise,0,definition)};
                 if (isSpawn(node.type) && node.result) out.extraState={result:node.result};
@@ -2293,7 +2348,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             // Only this profile's registered Blockly types can be restored. On disk use
             // their stable IDs, never the Blockly names generated for a particular tab.
             const draftState = (data, restore = false) => {
-                const id = restore ? data.type : idOf(data.type);
+                const oldSay = restore && data.type==='say' && unifiesSay;
+                const id = oldSay ? 'tell' : restore ? data.type : idOf(data.type);
                 const type = restore ? registeredDraftTypes.get(id) : id;
                 if (!type) throw new Error('A draft block is not available in this editor.');
                 const out = {type};
@@ -2308,6 +2364,19 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     out.inputs.NUMBER ??= numberShadow(times);
                     out.fields = otherFields;
                 }
+                const oldNumber = ({'in-front':'STEPS','mobs-in-range':'RADIUS','players-in-range':'RADIUS','other-players-in-range':'RADIUS'})[id];
+                if (restore && oldNumber && Number.isFinite(out.fields?.[oldNumber])) {
+                    const {[oldNumber]:number,...otherFields} = out.fields;
+                    out.inputs ??= {};
+                    out.inputs[oldNumber] ??= numberShadow(number);
+                    out.fields = otherFields;
+                }
+                if (restore && id === 'spawn-custom-mob' && typeof out.fields?.['custom-id'] === 'string') {
+                    const {'custom-id':mob,...otherFields} = out.fields;
+                    out.inputs ??= {};
+                    out.inputs['ACTION_custom-id'] ??= fromMobType(mob,id);
+                    out.fields = otherFields;
+                }
                 if (restore && effectAction(id) && out.fields) {
                     const fields={...out.fields};
                     for (const key of effectNumbers) if (Number.isFinite(fields[key])) {
@@ -2316,6 +2385,11 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         delete fields[key];
                     }
                     out.fields=fields;
+                }
+                if (oldSay) {
+                    out.inputs ??= {};
+                    out.inputs.RECIPIENTS = fromPlayer(false);
+                    out.fields = {...out.fields,'message-type':'info'};
                 }
                 if (data.next) out.next = connection(data.next);
                 return out;
@@ -2377,7 +2451,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 const coords=()=>({x:block.getFieldValue('X'),y:block.getFieldValue('Y'),z:block.getFieldValue('Z')});
                 if (type==='respawn-point') return {kind:'respawn-point'};
                 if (type==='coordinates') return {kind:'coordinates',...coords()};
-                if (type==='in-front') return {kind:'in-front',player:toPlayer(linked(block,'PLAYER')),steps:Number(block.getFieldValue('STEPS'))};
+                if (type==='in-front') return {kind:'in-front',player:toPlayer(linked(block,'PLAYER')),steps:toNumber(linked(block,'STEPS'))};
                 if (type==='safe-standing-spot') return {kind:'safe-standing-spot',base:toPosition(linked(block,'BASE'),depth+1),
                     radius:toNumber(linked(block,'RADIUS'))};
                 if (type==='offset-position') return {kind:'offset',base:toPosition(linked(block,'BASE'),depth+1),
@@ -2517,6 +2591,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (id.startsWith('string-') && Object.hasOwn(textOps,id.slice(7)))
                     return toStringOperation(id.slice(7),block,depth);
                 if (id==='status-effect-choice' || id==='shared-effect-choice') return block.getFieldValue('EFFECT');
+                if (id==='vanilla-mob-choice' || id==='custom-mob-choice') return block.getFieldValue('MOB');
                 if (id==='text') return block.getFieldValue('TEXT');
                 if (id==='player-name') return {property:'player-name',kind:toPlayer(linked(block,'PLAYER'))};
                 if (id==='player-team-name') return {property:'player-team',kind:toPlayer(linked(block,'PLAYER'))};
@@ -2644,14 +2719,21 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (kind==='player-effects') return {kind,player:toPlayer(linked(block,'PLAYER'))};
                 if (kind==='split-text') return {kind,text:toText(linked(block,'TEXT_SOURCE'),depth+1),
                     separator:toText(linked(block,'SEPARATOR'),depth+1)};
+                if (kind==='say-all') return {kind:'online-players'};
                 if (['online-players','world-list','empty-list'].includes(kind)) return {kind};
                 if (kind==='get-variable') return {kind:'variable',name:variableFrom(block)};
                 if (kind.startsWith('event-list-')) return {kind:'event-list',name:kind.slice('event-list-'.length)};
                 if (kind === 'named-list') return {kind:'list',name:listName(block.getFieldValue('NAME'))};
-                if (kind==='mobs-in-range') return {kind,radius:block.getFieldValue('RADIUS'),position:toPosition(linked(block,'POSITION'))};
+                if (kind==='mobs-in-range') {
+                    const input=linked(block,'RADIUS'), checks=input?.outputConnection?.getCheck() || [];
+                    const radius=checks.includes('StemcraftText') && !checks.includes('StemcraftNumber')
+                        ? {text:toText(input,depth+1)} : toNumber(input,depth+1);
+                    return {kind,radius,position:toPosition(linked(block,'POSITION'))};
+                }
+                if (kind==='players-in-world') return {kind,...toWorld(linked(block,'WORLD'))};
                 if (!['players-in-range','other-players-in-range'].includes(kind)) throw new Error('Connect a list.');
                 const position=toPosition(linked(block,'POSITION'));
-                return {kind:'players-in-range',radius:block.getFieldValue('RADIUS'),'exclude-owner':kind==='other-players-in-range',position};
+                return {kind:'players-in-range',radius:toNumber(linked(block,'RADIUS'),depth+1),'exclude-owner':kind==='other-players-in-range',position};
             };
             const toMessage = block => {
                 const reference=procedureValue(block,undefined);
@@ -2799,9 +2881,11 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                             else if (f.kind === 'recipients') {
                                 const recipient=linked(block,'RECIPIENTS');
                                 const recipientType=idOf(recipient?.type || '');
-                                if (!recipient) throw new Error('Connect a player or a list to Tell.');
+                                if (!recipient) throw new Error('Connect a player, Minecraft username, or player list to Say.');
+                                const types=recipient.outputConnection?.getCheck() || [];
                                 node[f.id] = recipientType === 'current-player' || recipientType === eventBlockId('player')
-                                    ? {kind:toPlayer(recipient)} : toPlayerList(recipient);
+                                    ? {kind:toPlayer(recipient)} : types.includes('StemcraftText')
+                                    ? {kind:'named-player',name:toText(recipient)} : toPlayerList(recipient);
                             }
                             else if (f.kind === 'heal-target') {
                                 const recipient=linked(block,'PLAYER');
@@ -2841,6 +2925,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                             node.children = toList(child,spec['inherits-context'] ? context : spec.children,depth+1,procedureBody);
                         }
                         if (spec['else-socket'] && linked(block,'ELSE')) node.otherwise = toList(linked(block,'ELSE'),context,depth+1,procedureBody);
+                        if (type==='tell' && unifiesSay) node['message-type']=block.getFieldValue('message-type') || 'info';
                         if (isSpawn(spec.id)) node.result=block.stemSpawnResult;
                         if (block.stemLegacyCap != null) node['legacy-cap'] = block.stemLegacyCap;
                         out.push(node);

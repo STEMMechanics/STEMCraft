@@ -90,6 +90,7 @@ public final class RuleListValues {
         if (SPLIT.equals(value.get("kind"))) return textSource(raw,false,RuleExpressions::textOperand);
         if ("online-players".equals(value.get("kind"))) return Map.of("kind", "online-players");
         if ("world-list".equals(value.get("kind"))) return Map.of("kind","world-list");
+        if ("players-in-world".equals(value.get("kind"))) return playersInWorld(value);
         if ("empty-list".equals(value.get("kind"))) return Map.of("kind", "empty-list");
         if (RuleVariables.GET.equals(value.get("kind"))) return Map.of("kind",RuleVariables.GET,"name",RuleVariables.name(value.get("name")));
         if ("list".equals(value.get("kind"))) return Map.of("kind","list","name",name(value.get("name")));
@@ -99,26 +100,98 @@ public final class RuleListValues {
             return Map.of("kind","event-list","name",value.get("name"));
         }
         if ("mobs-in-range".equals(value.get("kind"))) {
-            if (!(value.get("radius") instanceof Number n) || n.doubleValue() != n.intValue() || n.intValue() < 1 || n.intValue() > 32)
-                throw new IllegalArgumentException("Choose a range between 1 and 32 blocks.");
-            return Map.of("kind","mobs-in-range","radius",n.intValue(),"position",RulePositions.normalize(value.get("position")));
+            return mobRange(value,false);
         }
         if (!"players-in-range".equals(value.get("kind"))) throw new IllegalArgumentException("Choose a list.");
-        if (!(value.get("radius") instanceof Number n) || n.doubleValue() != n.intValue() || n.intValue() < 1 || n.intValue() > 12)
+        return playerRange(value,false);
+    }
+
+    private static Map<String,Object> playersInWorld(Map<?,?> input) {
+        String kind = "players-in-world";
+        if (Boolean.TRUE.equals(input.get("world-entry"))) return Map.of("kind",kind,"world-entry",true);
+        if (input.containsKey("world")) return Map.of("kind",kind,"world",RuleExpressions.worldName(input.get("world")));
+        return Map.of("kind",kind,"player",RuleExpressions.requiredPlayer(input.get("player"),true,"Players in world"));
+    }
+
+    private static Map<String,Object> playerRange(Map<?,?> row, boolean ordinary) {
+        Object raw = row.get("radius");
+        checkMobRadiusDepth(raw,1);
+        if (raw instanceof Number number && boundedPlayerRadius(number.doubleValue()) == 0)
             throw new IllegalArgumentException("Choose a range between 1 and 12 blocks.");
-        if (!(value.get("exclude-owner") instanceof Boolean exclude))
+        if (!(row.get("exclude-owner") instanceof Boolean exclude))
             throw new IllegalArgumentException("Choose whether to include the player who started the script.");
-        return Map.of("kind","players-in-range","radius",n.intValue(),"exclude-owner",exclude,"position", RulePositions.normalize(value.get("position")));
+        return Map.of("kind","players-in-range","radius",numericRadius(raw,ordinary),"exclude-owner",exclude,"position",ordinary
+            ? RulePositions.normalizeItemLocation(row.get("position")) : RulePositions.normalize(row.get("position")));
+    }
+
+    public static int boundedPlayerRadius(double radius) {
+        return radius >= 1 && radius <= 12 && radius == Math.rint(radius) ? (int) radius : 0;
+    }
+
+    private static Object numericRadius(Object input, boolean ordinary) {
+        return ordinary ? RuleExpressions.basicNumber(input) : RuleExpressions.numberOperand(input,
+            (op,id,value) -> {
+                if (Set.of("damage","applied-damage","entry-count").contains(id)) return id;
+                throw new IllegalArgumentException("Connect a number for the range.");
+            });
+    }
+
+    private static Map<String,Object> mobRange(Map<?,?> row, boolean ordinary) {
+        Object raw = row.get("radius");
+        checkMobRadiusDepth(raw, 1);
+        Object radius;
+        if (raw instanceof Number number) {
+            int distance = boundedRadius(number.doubleValue());
+            if (distance == 0) throw new IllegalArgumentException("Choose a range between 1 and 32 blocks.");
+            radius = distance;
+        } else if (raw instanceof Map<?,?> input && input.containsKey("text")) {
+            var source = input.get("text");
+            radius = Map.of("text",ordinary ? RuleExpressions.basicTextOperand(source) : RuleExpressions.textOperand(source));
+        } else {
+            radius = numericRadius(raw,ordinary);
+        }
+        return Map.of("kind","mobs-in-range","radius",radius,"position", ordinary
+            ? RulePositions.normalizeItemLocation(row.get("position")) : RulePositions.normalize(row.get("position")));
+    }
+
+    private static void checkMobRadiusDepth(Object input, int depth) {
+        if (depth > 14) throw new IllegalArgumentException("Use fewer nested blocks for the mob range.");
+        if (input instanceof Map<?,?> map) for (var value : map.values()) checkMobRadiusDepth(value,depth+1);
+        else if (input instanceof List<?> list) for (var value : list) checkMobRadiusDepth(value,depth+1);
+    }
+
+    public static int resolveMobRadius(Object input, java.util.function.ToDoubleFunction<Object> numbers,
+                                       Function<Object,String> texts) {
+        if (!(input instanceof Map<?,?> field) || !field.containsKey("text"))
+            return boundedRadius(numbers.applyAsDouble(input));
+        String text = texts.apply(field.get("text"));
+        if (text == null || text.length() > 16 || !text.strip().matches("[0-9]{1,2}")) return 0;
+        return boundedRadius(Integer.parseInt(text.strip()));
+    }
+
+    private static int boundedRadius(double radius) {
+        return radius >= 1 && radius <= 32 && radius == Math.rint(radius) ? (int) radius : 0;
+    }
+
+    public static Map<String,Object> messageRecipients(Object raw, boolean ordinary) {
+        if (raw instanceof Map<?,?> row) {
+            if (Set.of("player","owner").contains(String.valueOf(row.get("kind")))) return Map.of("kind",row.get("kind"));
+            if ("named-player".equals(row.get("kind"))) return Map.of("kind","named-player","name",ordinary
+                ? RuleExpressions.basicTextOperand(row.get("name")) : RuleExpressions.textOperand(row.get("name")));
+        }
+        return ordinary ? basicSource(raw) : normalize(raw);
     }
 
     /** List sources common to the item-use and attached script runtimes. */
     public static Map<String,Object> basicSource(Object value) {
         if (value instanceof Map<?,?> row) {
             if (EFFECTS.equals(row.get("kind"))) return effects(row,true);
+            if ("mobs-in-range".equals(row.get("kind"))) return mobRange(row,true);
+            if ("players-in-range".equals(row.get("kind"))) return playerRange(row,true);
             if (SPLIT.equals(row.get("kind"))) return textSource(value,true,RuleExpressions::basicTextOperand);
         }
         var normalized = normalize(value);
-        if (!Set.of("online-players","world-list","empty-list","list","mobs-in-range","players-in-range",RuleVariables.GET).contains(normalized.get("kind")))
+        if (!Set.of("online-players","world-list","empty-list","list","mobs-in-range","players-in-range","players-in-world",RuleVariables.GET).contains(normalized.get("kind")))
             throw new IllegalArgumentException("Connect a list of players, mobs or worlds, an empty list, or a named list.");
         return normalized;
     }

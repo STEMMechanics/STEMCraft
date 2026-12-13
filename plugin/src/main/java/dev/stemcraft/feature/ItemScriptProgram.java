@@ -185,10 +185,20 @@ final class ItemScriptProgram {
             case "online-players" -> new java.util.ArrayList<>(ctx.onlinePlayers());
             case "world-list" -> new java.util.ArrayList<>(ctx.loadedWorlds());
             case "mobs-in-range" -> new java.util.ArrayList<>(RuleMobActions.nearby(ctx.player(),
-                location((Map<?,?>)source.get("position"),ctx,frame),((Number)source.get("radius")).intValue()));
-            case "players-in-range" -> new java.util.ArrayList<>(ctx.nearbyPlayers(
-                location((Map<?,?>)source.get("position"),ctx,frame),((Number)source.get("radius")).intValue(),
-                Boolean.TRUE.equals(source.get("exclude-owner"))));
+                location((Map<?,?>)source.get("position"),ctx,frame),RuleListValues.resolveMobRadius(source.get("radius"),
+                    value -> numberValue(value,ctx,frame),value -> textValue(value,ctx,frame))));
+            case "players-in-range" -> {
+                int range = RuleListValues.boundedPlayerRadius(numberValue(source.get("radius"),ctx,frame));
+                yield range == 0 ? new java.util.ArrayList<>() : new java.util.ArrayList<>(ctx.nearbyPlayers(
+                    location((Map<?,?>)source.get("position"),ctx,frame),range,Boolean.TRUE.equals(source.get("exclude-owner"))));
+            }
+            case "players-in-world" -> {
+                var selected = selectedPlayer("player".equals(source.get("player")) ? "current" : "owner",ctx,frame);
+                var world = Boolean.TRUE.equals(source.get("world-entry")) ? frame.loopWorld()
+                    : source.get("world") instanceof String name ? ctx.loadedWorld(name)
+                    : selected == null ? playerWorld(ctx) : selected.getWorld();
+                yield new java.util.ArrayList<>(RuleWorlds.players(world));
+            }
             case "empty-list" -> new java.util.ArrayList<>();
             case RuleVariables.GET -> {
                 var selected = frame.variables().get((String)source.get("name"));
@@ -567,7 +577,7 @@ final class ItemScriptProgram {
             keys(block, at, Set.of("tell"));
             Map<?, ?> args = map(block.get("tell"), at + ".tell");
             keys(args, at + ".tell", Set.of("player", "recipients", "type", "message"));
-            var recipients = args.containsKey("recipients") ? RuleListValues.basicSource(args.get("recipients")) : null;
+            var recipients = args.containsKey("recipients") ? RuleListValues.messageRecipients(args.get("recipients"),true) : null;
             if (recipients == null || args.containsKey("player")) player(args.get("player"), at + ".tell.player");
             if (recipients != null && args.containsKey("player")) throw invalid(at, "choose a player or a list, not both");
             Object rawType = args.containsKey("type") ? args.get("type") : "info";
@@ -584,8 +594,13 @@ final class ItemScriptProgram {
                 String text = literal == null ? RuleVariables.display(variableValue(operand,ctx,frame)) : literal;
                 if (text == null) text = "(no value)";
                 if (recipients == null) ctx.tell(type,text);
-                else ctx.tellPlayers(type,text,list(recipients,ctx,frame).stream().filter(String.class::isInstance)
-                    .map(String.class::cast).collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new)));
+                else if ("named-player".equals(recipients.get("kind"))) {
+                    String name = textValue(recipients.get("name"),ctx,frame);
+                    if (name != null && !name.isBlank()) ctx.tellPlayers(type,text,Set.of(name.strip()));
+                } else ctx.tellPlayers(type,text,list(recipients,ctx,frame).stream()
+                    .map(value -> value instanceof org.bukkit.entity.Player player ? player.getName()
+                        : value instanceof String name ? name : null).filter(java.util.Objects::nonNull)
+                    .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new)));
             };
         }
         if (block.containsKey("set-player-list")) {
@@ -663,7 +678,8 @@ final class ItemScriptProgram {
             var args = RuleMobSpawns.validateCustom(map(block.get(RuleMobSpawns.CUSTOM),at),true);
             return (ctx,frame) -> {
                 var point = location((Map<?,?>)args.get("position"),ctx,frame);
-                var spawned = point == null ? null : ctx.spawnMobResult((String)args.get("custom-id"),point);
+                String mob = RuleMobSpawns.resolvedCustomId(textValue(args.get("custom-id"),ctx,frame));
+                var spawned = point == null || mob == null ? null : ctx.spawnMobResult(mob,point);
                 frame.spawned().put("",spawned);
                 if (args.get("result") instanceof String id) frame.spawned().put(id,spawned);
             };

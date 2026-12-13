@@ -183,6 +183,7 @@ public final class RuleMobActions {
     }
 
     public static List<LivingEntity> nearby(Entity actor, RulePositions.Point point, int radius) {
+        if (radius < 1 || radius > 32) return List.of();
         Location at = loadedLocation(actor,point);
         if (at == null) return List.of();
         return at.getWorld().getNearbyEntities(at,radius,radius,radius,e -> e instanceof org.bukkit.entity.Mob

@@ -47,11 +47,12 @@ public final class RulePositions {
             }
             case "in-front" -> {
                 Object player = pos.get("player"), steps = pos.get("steps");
-                if (!(player instanceof String name) || !Set.of("owner","player").contains(name)
-                    || !(steps instanceof Number distance) || distance.doubleValue() != distance.intValue()
-                    || distance.intValue() < -8 || distance.intValue() > 8)
-                    throw new IllegalArgumentException("Connect a player and choose up to 8 blocks ahead or behind.");
-                yield Map.of("kind",kind,"player",name,"steps",distance.intValue());
+                if (!(player instanceof String name) || !Set.of("owner","player").contains(name))
+                    throw new IllegalArgumentException("Connect a player.");
+                if (steps instanceof Number distance && !validSteps(distance.doubleValue()))
+                    throw new IllegalArgumentException("Choose a whole number from −8 to 8.");
+                checkOffsetDepth(steps,0);
+                yield Map.of("kind",kind,"player",name,"steps",RuleExpressions.basicNumber(steps));
             }
             case "location-variable" -> Map.of("kind",kind,"name",RuleVariables.name(pos.get("name")));
             case "coordinates" -> Map.of("kind",kind,"x",coord(pos.get("x"),30000000),
@@ -143,7 +144,10 @@ public final class RulePositions {
                 var point = locate((Map<?,?>)pos.get("position"),source,inFront,numbers);
                 yield point == null ? null : new Point(Math.floor(point.x()),Math.floor(point.y()),Math.floor(point.z()),point.world());
             }
-            case "in-front" -> inFront.apply((String)pos.get("player"),((Number)pos.get("steps")).intValue());
+            case "in-front" -> {
+                double steps = numbers.applyAsDouble(pos.get("steps"));
+                yield validSteps(steps) ? inFront.apply((String)pos.get("player"),(int)steps) : null;
+            }
             case RuleStandingSpots.KIND -> {
                 Point base = locate((Map<?,?>)pos.get("base"),source,inFront,numbers);
                 yield base == null ? null : RuleStandingSpots.find(base,numbers.applyAsDouble(pos.get("radius")));
@@ -156,6 +160,10 @@ public final class RulePositions {
             }
             default -> source.apply(String.valueOf(pos.get("kind")));
         };
+    }
+
+    private static boolean validSteps(double steps) {
+        return steps >= -8 && steps <= 8 && steps == Math.rint(steps);
     }
 
     public static Point inFront(org.bukkit.Location at,int steps) {

@@ -1,0 +1,102 @@
+const {chromium} = require('playwright');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+(async () => {
+  const browser = await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE || undefined,headless:true,args:['--no-sandbox']});
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<main style="width:1000px"></main>');
+    for (const file of ['vendor/blockly/blockly_compressed.js','vendor/blockly/en.js','rules-editor.js'])
+      await page.addScriptTag({path:path.resolve(__dirname,'../../plugin/src/main/resources/www/assets',file)});
+    const verified = await page.evaluate(() => {
+      let id = 0;
+      const esc = text => String(text).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+      const editor = STEMCraftRulesEditor({esc,iconSvg:()=>'',updateMessage:'',nextId:()=>++id});
+      const spec = [
+        {id:'mob-hurt',label:'When this mob takes damage',category:'event',children:'DAMAGE',contexts:['ATTACHED_ROOT'],
+          'event-values':{player:'player'},fields:[]},
+        ...[['spawn-mob','mob','chicken'],['spawn-custom-mob','custom-id','lab/friendly-zombie']].map(([id,key,initial])=>
+          ({id,label:id==='spawn-mob'?'spawn':'spawn custom mob',category:'mobs',contexts:['DAMAGE'],children:'',fields:[
+            {id:key,kind:'action-message',initial},{id:'position',kind:'position'}]})),
+        {id:'tell',label:'tell',category:'target',contexts:['DAMAGE'],children:'',fields:[
+          {id:'recipients',kind:'recipients'},{id:'message',kind:'say-value'},{id:'message-type',kind:'text',initial:'info'}]},
+        {id:'say',label:'say',category:'target',contexts:['DAMAGE'],children:'',fields:[{id:'message',kind:'say-value'}]}
+      ];
+      const pos = {kind:'in-front',steps:3,player:'owner'};
+      const program = [{type:'attached-events',children:[{type:'mob-hurt',children:[
+        {type:'spawn-mob',mob:'axolotl',position:pos,result:'spawn-a'},
+        {type:'spawn-custom-mob','custom-id':'lab/friendly-zombie',position:pos,result:'spawn-b'},
+        {type:'tell',recipients:{kind:'online-players'},message:{kind:'list-value',value:{kind:'mobs-in-range',radius:6,position:pos}}},
+        {type:'tell',recipients:{kind:'players-in-world',world:'creative'},'message-type':'warning',message:'Hello'},
+        {type:'tell',recipients:{kind:'players-in-range',radius:5,'exclude-owner':false,position:pos},message:'Hello'},
+        {type:'tell',recipients:{kind:'players-in-range',radius:4,'exclude-owner':true,position:pos},message:'Hello'},
+        {type:'say',message:'Legacy private message'}
+      ]}]}];
+      const attributes = {'$root-type':'attached-events','$root-context':'ATTACHED_ROOT','$catalogue':JSON.stringify(spec),
+        '$vanilla-mob-choices':'["chicken","axolotl"]','$custom-mob-choices':'["lab/friendly-zombie","events/snowman"]'};
+      function open(data) {
+        document.querySelector('main').innerHTML=editor.render({attributes},data,' name="rules"','');
+        const root=document.querySelector('[data-rule-list]');
+        editor.bind(root);
+        return [Blockly.getMainWorkspace(),root.querySelector('[name=rules]')];
+      }
+      const [ws,input] = open(program);
+      if (!ws) throw Error(document.querySelector("main").innerText);
+      const one = ws.getTopBlocks(false)[0].getInputTargetBlock('DO'), two = one.getNextBlock();
+      const tail = b => b.inputList.map(i=>i.name).indexOf('SPAWN_RESULT') > b.inputList.map(i=>i.name).indexOf('POSITION');
+      if (![one,two].every(b=>tail(b)&&b.getInput('SPAWN_RESULT').fieldRow.length===1)) throw Error('Chip is not after the location');
+      const vanilla = one.getInputTargetBlock('ACTION_mob');
+      const custom = two.getInputTargetBlock('ACTION_custom-id');
+      if (vanilla.getField('MOB').getOptions().length!==2 || custom.getField('MOB').getOptions().length!==2)
+        throw Error('Dropdowns did not load');
+      if (!one.getInputTargetBlock('POSITION').getInputTargetBlock('STEPS').isShadow())
+        throw Error('Typed default step missing');
+      const types=Object.keys(Blockly.Blocks);
+      const type = label => types.find(name=>/^sc_rule_\d+_$/.test(name.slice(0,-label.length)) && name.endsWith(label));
+      const replacement = (block,socket,label,field,value) => {
+        const chip=ws.newBlock(type(label));
+        chip.initSvg();
+        chip.setFieldValue(value,field);
+        const connection=block.getInput(socket).connection;
+        connection.connect(chip.outputConnection);
+        if (connection.targetBlock()!==chip) throw Error(socket+' did not accept '+label);
+      };
+      replacement(one,'ACTION_mob','text','TEXT','chicken');
+      replacement(two,'ACTION_custom-id','text','TEXT','events/snowman');
+      replacement(one.getInputTargetBlock('POSITION'),'STEPS','number','NUMBER','-2');
+      const firstSay = two.getNextBlock(), worldSay = firstSay.getNextBlock(), rangeSay = worldSay.getNextBlock();
+      if (firstSay.getInputTargetBlock('RECIPIENTS').getInput('')?.fieldRow?.[0]?.getText() !== 'all players'
+        && !firstSay.getInputTargetBlock('RECIPIENTS').type.endsWith('_say_all')) throw Error('Default broadcast chip missing');
+      replacement(firstSay.getInputTargetBlock('MESSAGE'),'RADIUS','text','TEXT','12');
+      replacement(firstSay,'RECIPIENTS','text','TEXT','James');
+      replacement(rangeSay.getInputTargetBlock('RECIPIENTS'),'RADIUS','number','NUMBER','9');
+      replacement(rangeSay.getNextBlock().getInputTargetBlock('RECIPIENTS'),'RADIUS','number','NUMBER','10');
+      const err=input.ruleSync();
+      if (err) throw Error(err);
+      const saved=JSON.parse(input.value);
+      ws.dispose();
+      const [reopened,input2]=open(saved);
+      const error=input2.ruleSync();
+      const [roundTrip]=JSON.parse(input2.value)[0].children;
+      reopened.dispose();
+      return {error,children:roundTrip.children};
+    });
+    assert.equal(verified.error,'');
+    assert.equal(verified.children[0].result,'spawn-a');
+    assert.equal(verified.children[0].mob,'chicken');
+    assert.equal(verified.children[0].position.steps,-2);
+    assert.equal(verified.children[1].result,'spawn-b');
+    assert.equal(verified.children[1]['custom-id'],'events/snowman');
+    assert.deepEqual(verified.children[2].message.value.radius,{text:'12'});
+    assert.deepEqual(verified.children[2].recipients,{kind:'named-player',name:'James'});
+    assert.deepEqual(verified.children[3].recipients,{kind:'players-in-world',world:'creative'});
+    assert.equal(verified.children[3]['message-type'],'warning');
+    assert.equal(verified.children[4].recipients.radius,9);
+    assert.equal(verified.children[4].recipients['exclude-owner'],false);
+    assert.equal(verified.children[5].recipients.radius,10);
+    assert.equal(verified.children[5].recipients['exclude-owner'],true);
+    assert.deepEqual(verified.children[6].recipients,{kind:'player'});
+    console.log('Both spawn dropdowns accept Text and keep their chips at the end; distance and range sockets round-trip.');
+  } finally { await browser.close(); }
+})().catch(error=>{console.error(error);process.exitCode=1;});

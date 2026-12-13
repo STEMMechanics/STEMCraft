@@ -76,7 +76,8 @@ final class AttachedMobScripts implements EditorWebModule {
             var definition = definitions.get(id);
             return definition == null ? null : new RuleMobSpawns.CustomMob(definition.type(),
                 (spawned, actor) -> configure(definition,spawned,actor));
-        }, entity -> entity.getPersistentDataContainer().get(mobKey,PersistentDataType.STRING));
+        }, entity -> entity.getPersistentDataContainer().get(mobKey,PersistentDataType.STRING),
+            () -> definitions.keySet().stream().sorted().toList());
         if (api.editorWeb() != null) api.editorWeb().registerModule(this);
         listeners.add(api.events().register(EntityDeathEvent.class, this::died, EventPriority.MONITOR, false));
         listeners.add(api.events().register(ProjectileLaunchEvent.class,this::shot,EventPriority.MONITOR,true));
@@ -109,7 +110,7 @@ final class AttachedMobScripts implements EditorWebModule {
     }
 
     void disable() {
-        RuleMobSpawns.registerCustomMobs(ignored -> null,ignored -> null);
+        RuleMobSpawns.registerCustomMobs(ignored -> null,ignored -> null,List::of);
         listeners.forEach(HandlerList::unregisterAll);
         listeners.clear();
         api.tasks().cancel(TICK_TASK);

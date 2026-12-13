@@ -107,7 +107,7 @@ public final class ItemUseScriptEditor {
             block(ONCE, "debounce", "control", PASSIVE, List.of(), true),
             block(THROTTLE, "run at most once", "control", PASSIVE,
                 List.of(Map.of("id","seconds","label","every","kind","number","min",.25,"max",60,"initial",2,"suffix","seconds","precision",.05)), true),
-            block("tell", "tell", "action", ANY, List.of(choice("message-type", "as", "info", MESSAGE_TYPES),
+            block("tell", "say", "action", ANY, List.of(choice("message-type", "as", "info", MESSAGE_TYPES),
                 Map.of("id","recipients","kind","recipients"), Map.of("id","message","kind","say-value")), false),
             block(RuleVariables.SET, "set variable", "variable", ANY, List.of(
                 Map.of("id","variable-name","kind","variable-name","initial","score"),
@@ -119,7 +119,7 @@ public final class ItemUseScriptEditor {
             block("for-each-world", "for each entry in", "list", ANY,
                 List.of(Map.of("id","list","kind","player-list")), true),
             block("spawn-mob", "spawn", "mobs", ANY,
-                List.of(Map.of("id","mob","kind","action-message","label","","initial",RuleMobSpawns.TYPES.getFirst()),
+                List.of(Map.of("id","mob","kind","action-message","label","","initial","chicken"),
                     Map.of("id","position","kind","position")), false),
             block("heal","heal","target",ANY,List.of(Map.of("id","who","kind","heal-target"),
                 Map.of("id","hearts","kind","number-value")),false),
@@ -319,7 +319,7 @@ public final class ItemUseScriptEditor {
                 if (!tell.containsKey("recipients")) checkPlayer(tell);
                 return Map.<String,Object>of("type","tell","message",tell.get("message"),"message-type",
                     tell.containsKey("type") ? string(tell.get("type")).toLowerCase(java.util.Locale.ROOT) : "info",
-                    "recipients",tell.containsKey("recipients") ? RuleListValues.basicSource(tell.get("recipients")) : Map.of("kind","player"));
+                    "recipients",tell.containsKey("recipients") ? RuleListValues.messageRecipients(tell.get("recipients"),true) : Map.of("kind","player"));
             }
             for (String key : List.of("set-player-list","add-player-to-list","remove-player-from-list")) {
                 if (!row.containsKey(key)) continue;
@@ -484,7 +484,7 @@ public final class ItemUseScriptEditor {
                     Map<String,Object> tell = new LinkedHashMap<>();
                     if (node.get("recipients") == null || Set.of("player","owner").contains(map(node.get("recipients")).get("kind")))
                         tell.putAll(PLAYER);
-                    else tell.put("recipients",RuleListValues.basicSource(node.get("recipients")));
+                    else tell.put("recipients",RuleListValues.messageRecipients(node.get("recipients"),true));
                     if (!"info".equals(level)) tell.put("type",level);
                     Object message = node.get("message");
                     tell.put("message",message instanceof String ? string(message) : RuleVariables.basicOperand(message));

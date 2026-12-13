@@ -136,6 +136,8 @@ final class ConsumableScriptProfile implements ConsumableScripts {
             }
             public String playerName(Player player) { return player == null ? null : player.getName(); }
             public Iterable<Player> onlinePlayers() { return List.copyOf(Bukkit.getOnlinePlayers()); }
+            public Iterable<Player> playersInWorld(String name) { return RuleWorlds.players(RuleWorlds.loaded(name)); }
+            public Iterable<Player> playersInWorldOf(Player player) { return player == null ? List.of() : RuleWorlds.players(player.getWorld()); }
             public boolean canMessagePlayer(Player player) { return player != null && player.isOnline(); }
             public void warning(String message) { Bukkit.getLogger().warning(message); }
             public int itemCount(Player player, String material) { return inventoryItemCount(player, material); }
@@ -185,6 +187,15 @@ final class ConsumableScriptProfile implements ConsumableScripts {
                 if (hurt(player)) pendingHeals.merge(player,hearts,Math::max);
             }
             public void message(Player player, String message) { if (usable(player)) player.sendMessage(Component.text(message)); }
+            public void message(Player player,String message,String style) {
+                if (!canMessagePlayer(player)) return;
+                switch (style) {
+                    case "success" -> api.messages().success(player,message);
+                    case "warning" -> api.messages().warn(player,message);
+                    case "error" -> api.messages().error(player,message);
+                    default -> message(player,message);
+                }
+            }
     }
 
     private final PlayerHost playerHost = new PlayerHost();

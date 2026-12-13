@@ -313,7 +313,7 @@ public final class RuleExpressions {
         return objects.value(String.valueOf(value.get("property")),String.valueOf(value.get("kind")));
     }
 
-    private static String worldName(Object raw) {
+    static String worldName(Object raw) {
         if (raw instanceof String text && text.strip().matches("[a-zA-Z0-9_.:/-]{1,100}")) return text.strip();
         throw new IllegalArgumentException("Enter a loaded Minecraft world name or ID.");
     }

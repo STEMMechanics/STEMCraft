@@ -136,9 +136,12 @@ final class ConsumableScriptInterpreter<P> {
         default void bindEnd(P owner,int seconds,List<RuleBlock> children) { }
         default String playerName(P player) { return null; }
         default Iterable<P> onlinePlayers() { return List.of(); }
+        default Iterable<P> playersInWorld(String name) { return List.of(); }
+        default Iterable<P> playersInWorldOf(P player) { return List.of(); }
         default Iterable<String> loadedWorldNames() {
             return org.bukkit.Bukkit.getWorlds().stream().map(org.bukkit.World::getName).sorted().toList();
         }
+        default void message(P player,String message,String style) { message(player,message); }
         default boolean canMessagePlayer(P player) { return player != null; }
         default void warning(String message) { }
         default RulePositions.Point position(P player) { return null; }
@@ -317,14 +320,18 @@ final class ConsumableScriptInterpreter<P> {
         return event.inputs().get(key) instanceof org.bukkit.Location at ? RulePositions.Point.of(at) : null;
     }
 
-    private Map<?,?> queryAt(Map<?,?> query,P owner,P target,EventValues<P> event) {
+    private Map<?,?> queryAt(Map<?,?> query,P owner,P target,Map<String,List<Entry<P>>> lists,EventValues<P> event,Entry<P> entry) {
+        int radius=RuleListValues.boundedPlayerRadius(RuleExpressions.numberValue(query.get("radius"),
+            raw -> number(raw,owner,target,lists,event,entry),objectValues(owner,target,"","",event,entry,lists)));
+        if (radius == 0) return null;
         Map<?,?> pos=(Map<?,?>)query.get("position");
-        if (java.util.Set.of("owner","player","coordinates").contains(String.valueOf(pos.get("kind")))) return query;
-        var point=position(pos,owner,target,event);
+        if (java.util.Set.of("owner","player","coordinates").contains(String.valueOf(pos.get("kind"))))
+            return Map.of("radius",radius,"exclude-owner",query.get("exclude-owner"),"position",pos);
+        var point=position(pos,owner,target,event,entry);
         if (point == null) return null;
         var coordinates = new java.util.LinkedHashMap<String,Object>(Map.of("kind","coordinates","x",point.x(),"y",point.y(),"z",point.z()));
         if (point.world() != null) coordinates.put("world",point.world());
-        return Map.of("radius",query.get("radius"),"exclude-owner",query.get("exclude-owner"),"position",Map.copyOf(coordinates));
+        return Map.of("radius",radius,"exclude-owner",query.get("exclude-owner"),"position",Map.copyOf(coordinates));
     }
 
     private String mobTypeText(Object source,P owner,P target,Map<String,List<Entry<P>>> lists,EventValues<P> event,Entry<P> entry) {
@@ -522,7 +529,17 @@ final class ConsumableScriptInterpreter<P> {
         }
         if ("mobs-in-range".equals(query.get("kind")))
             return RuleMobActions.nearby(entity("owner",owner,target,event,entry),position((Map<?,?>)query.get("position"),owner,target,event,entry),
-                ((Number)query.get("radius")).intValue()).stream().map(Entry::<P>mob).toList();
+                RuleListValues.resolveMobRadius(query.get("radius"),
+                    input -> RuleExpressions.numberValue(input,raw -> number(raw,owner,target,lists,event,entry),
+                        objectValues(owner,target,"","",event,entry,lists)),
+                    input -> mobTypeText(input,owner,target,lists,event,entry))).stream().map(Entry::<P>mob).toList();
+        if ("players-in-world".equals(query.get("kind"))) {
+            Iterable<P> players;
+            if (Boolean.TRUE.equals(query.get("world-entry"))) players = host.playersInWorld(entry == null ? null : entry.world());
+            else if (query.get("world") instanceof String name) players = host.playersInWorld(resolveWorld(name,event));
+            else players = host.playersInWorldOf(selectPlayer(query.get("player"),owner,target,event));
+            return java.util.stream.StreamSupport.stream(players.spliterator(),false).map(Entry::player).toList();
+        }
         return RuleListValues.resolve(query,lists,event.lists(), source -> {
             if ("world-list".equals(source.get("kind")))
                 return () -> java.util.stream.StreamSupport.stream(host.loadedWorldNames().spliterator(),false)
@@ -530,7 +547,7 @@ final class ConsumableScriptInterpreter<P> {
             if ("online-players".equals(source.get("kind")))
                 return () -> java.util.stream.StreamSupport.stream(host.onlinePlayers().spliterator(),false)
                     .map(Entry::player).iterator();
-            var located=queryAt(source,owner,target,event);
+            var located=queryAt(source,owner,target,lists,event,entry);
             if (located == null) return List.of();
             return () -> java.util.stream.StreamSupport.stream(host.playersNear(owner,target,located).spliterator(),false)
                 .map(Entry::player).iterator();
@@ -866,10 +883,17 @@ final class ConsumableScriptInterpreter<P> {
                 }
                 case "tell" -> {
                     var recipients = (Map<?,?>) block.args().get("recipients");
-                    var targets = switch (String.valueOf(recipients.get("kind"))) {
+                    List<Entry<P>> targets = switch (String.valueOf(recipients.get("kind"))) {
                         case "player" -> List.of(Entry.player(target));
                         case "owner" -> List.of(Entry.player(owner));
-                        default -> list(recipients,owner,target,lists,values);
+                        case "named-player" -> {
+                            String name = mobTypeText(recipients.get("name"),owner,target,lists,values,entry);
+                            if (name == null || name.isBlank()) yield List.of();
+                            yield java.util.stream.StreamSupport.stream(host.onlinePlayers().spliterator(),false)
+                                .filter(candidate -> name.strip().equalsIgnoreCase(host.playerName(candidate)))
+                                .limit(1).map(Entry::player).toList();
+                        }
+                        default -> list(recipients,owner,target,lists,values,entry);
                     };
                     String text = message(block.args().get("message"),owner,target,brokenBlock,heldTool,lists,values,entry);
                     boolean skipped = false;
@@ -877,20 +901,21 @@ final class ConsumableScriptInterpreter<P> {
                     for (Entry<P> candidate : targets) {
                         P player = candidate.player();
                         if (!host.canMessagePlayer(player)) skipped = true;
-                        else if (sent.add(player)) host.message(player,text);
+                        else if (sent.add(player)) host.message(player,text,block.text("message-type"));
                     }
-                    if (skipped && fuel[WARNED_RECIPIENT]++ == 0) host.warning("ScriptBlocks Tell skipped an entry that is not an online player.");
+                    if (skipped && fuel[WARNED_RECIPIENT]++ == 0) host.warning("ScriptBlocks Say skipped an entry that is not an online player.");
                 }
                 case RuleLoopCount.ACTION -> {
                     int count = RuleLoopCount.iterations(RuleExpressions.numberValue(block.args().get("times"),
                         operand -> number(operand,owner,target,lists,values,entry),
                         objectValues(owner,target,brokenBlock,heldTool,values,entry,lists)));
-                    for (int i=0;i<count && fuel[STEPS]>0;i++)
+                    for (int i=0;i<count && fuel[STEPS]>=0;i++)
                         execute(block.children(),owner,target,brokenBlock,heldTool,multiplier,lists,values,entry,fuel);
                 }
                 case "spawn-mob", RuleMobSpawns.CUSTOM -> {
-                    String mob = RuleMobSpawns.CUSTOM.equals(block.type()) ? block.text("custom-id")
-                        : RuleMobSpawns.vanillaId(mobTypeText(block.args().get("mob"),owner,target,lists,values,entry));
+                    String id = mobTypeText(block.args().get(RuleMobSpawns.CUSTOM.equals(block.type()) ? "custom-id" : "mob"),
+                        owner,target,lists,values,entry);
+                    String mob = RuleMobSpawns.CUSTOM.equals(block.type()) ? RuleMobSpawns.resolvedCustomId(id) : RuleMobSpawns.vanillaId(id);
                     var point=position((Map<?,?>)block.args().get("position"),owner,target,values,entry);
                     var anchor = owner instanceof org.bukkit.entity.Entity actor ? actor : entity("mob",owner,target,values,entry);
                     values.spawn().last = point == null || mob == null ? null : owner != null ? host.spawnMobResult(owner,mob,point)

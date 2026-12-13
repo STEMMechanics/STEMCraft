@@ -101,8 +101,9 @@ final class ConsumableScriptBlocks {
             List.of(new Field("player-name","Player name",1,16,"current"), new Field("name","List",0,24,"team"))),
         new Block("remove-player-from-list", "remove player", "list", PEOPLE, null,
             List.of(new Field("player-name","Player name",1,16,"current"), new Field("name","List",0,24,"team"))),
-        new Block("tell", "tell", "action", PEOPLE, null,
-            List.of(new Field("recipients","Player or list",0,0,Map.of("kind","player")), new Field("message","Message",1,80,"Hello!"))),
+        new Block("tell", "say", "action", PEOPLE, null,
+            List.of(new Field("recipients","Player or list",0,0,Map.of("kind","player")), new Field("message","Message",1,80,"Hello!"),
+                new Field("message-type","Style",0,16,"info"))),
         new Block("say", "say", "action", PEOPLE, null,
             List.of(new Field("message", "Message", 1, 80, "Power activated!"))),
         new Block("on-mine", "Whenever you mine a block", "control", Set.of(Context.CONSUME), Context.MINING,
@@ -673,7 +674,7 @@ final class ConsumableScriptBlocks {
                         checkProcedureValues(binding.call(),event,locals,entry);
             }
             if ("tell".equals(kind) && block.args().get("recipients") instanceof Map<?,?> recipients
-                && !Set.of("player","owner").contains(recipients.get("kind"))) listType(recipients,event,locals);
+                && !Set.of("player","owner","named-player").contains(recipients.get("kind"))) listType(recipients,event,locals);
             if (("say".equals(kind) || "tell".equals(kind)) && block.args().get("message") instanceof Map<?,?> message) {
                 if ("list-value".equals(message.get("kind"))) listType((Map<?,?>)message.get("value"),event,locals);
             }
@@ -907,9 +908,12 @@ final class ConsumableScriptBlocks {
                         throw new IllegalArgumentException("Enter a Minecraft player name, or current.");
                     args.put(field.id(), text.strip());
                 } else if ("recipients".equals(field.id())) {
-                    if (value instanceof Map<?,?> selection && Set.of("player","owner").contains(String.valueOf(selection.get("kind"))))
-                        args.put("recipients", Map.of("kind",selection.get("kind")));
-                    else args.put("recipients", RuleListValues.normalize(value));
+                    args.put("recipients", RuleListValues.messageRecipients(value,false));
+                } else if ("message-type".equals(field.id())) {
+                    Object style = value == null ? "info" : value;
+                    if (!List.of("info","success","warning","error").contains(style))
+                        throw new IllegalArgumentException("Choose a message style.");
+                    args.put("message-type",style);
                 }
                 else if ("matches".equals(field.id())) {
                     if (!(value instanceof List<?> list) || list.isEmpty() || list.size() > 6)

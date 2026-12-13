@@ -6,6 +6,7 @@ import org.bukkit.Location;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Mob;
 import org.bukkit.entity.Player;
 import org.bukkit.event.entity.CreatureSpawnEvent;
 
@@ -17,7 +18,17 @@ import java.util.UUID;
 
 /** One passive mob spawn budget per player, shared across ScriptBlocks editors and hats. */
 public final class RuleMobSpawns {
-    public static final List<String> TYPES = List.of("chicken","pig","sheep","cow","rabbit","frog","turtle","snow_golem","wolf","slime","zombie","skeleton","spider");
+    public static final List<String> TYPES = java.util.Arrays.stream(EntityType.values())
+        .filter(RuleMobSpawns::supportedVanilla)
+        .map(type -> type.name().toLowerCase(Locale.ROOT)).sorted().toList();
+    private static final java.util.Set<String> VANILLA_IDS = java.util.Set.copyOf(TYPES);
+    private static boolean supportedVanilla(EntityType type) {
+        // Bosses remain outside workshop spawn blocks, even when supplied as text.
+        var entity = type.getEntityClass();
+        return type.isSpawnable() && entity != null && Mob.class.isAssignableFrom(entity)
+            && type != EntityType.WITHER && type != EntityType.ENDER_DRAGON;
+    }
+
     public static final String CUSTOM = "spawn-custom-mob";
 
     /** Defines the allowed entity and applies the content-pack metadata after bounded spawning. */
@@ -27,10 +38,16 @@ public final class RuleMobSpawns {
 
     private static java.util.function.Function<org.bukkit.entity.Entity, String> mobIdentity = ignored -> null;
 
+    private static java.util.function.Supplier<List<String>> customIds = List::of;
+
+    public static List<String> customChoices() { return customIds.get(); }
+
     public static void registerCustomMobs(java.util.function.Function<String, CustomMob> lookup,
-                                          java.util.function.Function<org.bukkit.entity.Entity, String> identity) {
+                                          java.util.function.Function<org.bukkit.entity.Entity, String> identity,
+                                          java.util.function.Supplier<List<String>> ids) {
         customMobs = lookup;
         mobIdentity = identity;
+        customIds = ids;
     }
 
     public static String customIdOf(org.bukkit.entity.Entity mob) {
@@ -39,8 +56,17 @@ public final class RuleMobSpawns {
     }
 
     public static String customId(Object value) {
-        if (value instanceof String id && id.matches("[a-z0-9][a-z0-9_-]{0,59}/[a-z0-9][a-z0-9_-]{0,59}")) return id;
+        if (value instanceof String text) {
+            String id = resolvedCustomId(text);
+            if (id != null) return id;
+        }
         throw new IllegalArgumentException("Enter a custom mob ID like workshop/super-zombie.");
+    }
+
+    public static String resolvedCustomId(String text) {
+        if (text == null || text.length() > 121) return null;
+        String id = text.strip().toLowerCase(Locale.ROOT);
+        return id.matches("[a-z0-9][a-z0-9_-]{0,59}/[a-z0-9][a-z0-9_-]{0,59}") ? id : null;
     }
 
     /** Resolve an approved vanilla mob from its Minecraft name. Never treat it as a custom mob ID. */
@@ -48,7 +74,7 @@ public final class RuleMobSpawns {
         if (text == null || text.length() > 80) return null;
         String id = text.strip().toLowerCase(Locale.ROOT).replace(' ','_');
         if (id.startsWith("minecraft:")) id = id.substring("minecraft:".length());
-        return TYPES.contains(id) ? id : null;
+        return VANILLA_IDS.contains(id) ? id : null;
     }
 
     public static Object vanillaSource(Object raw, boolean ordinary) {
@@ -62,7 +88,7 @@ public final class RuleMobSpawns {
 
     static Map<String,Object> customBlock(List<String> contexts) {
         return Map.of("id", CUSTOM, "label", "spawn custom mob", "category", "mobs", "contexts", contexts, "children", "",
-            "fields", List.of(Map.of("id", "custom-id", "kind", "text", "label", "", "initial", "workshop/super-zombie"),
+            "fields", List.of(Map.of("id", "custom-id", "kind", "action-message", "label", "", "initial", "workshop/super-zombie"),
                 Map.of("id", "position", "kind", "position", "label", "at")));
     }
 
@@ -70,7 +96,9 @@ public final class RuleMobSpawns {
 
     public static Map<String,Object> validateCustom(Map<?,?> row, boolean item) {
         var args = new java.util.LinkedHashMap<String,Object>();
-        args.put("custom-id", customId(row.get("custom-id")));
+        Object source = row.get("custom-id");
+        args.put("custom-id", source instanceof String ? customId(source)
+            : item ? RuleExpressions.basicTextOperand(source) : RuleExpressions.textOperand(source));
         args.put("position", item ? RulePositions.normalizeItemLocation(row.get("position")) : RulePositions.normalize(row.get("position")));
         if (row.containsKey("result")) args.put("result", RuleMobActions.spawnId(row.get("result")));
         return Map.copyOf(args);
@@ -104,9 +132,9 @@ public final class RuleMobSpawns {
     }
 
     static LivingEntity spawnFrom(Location origin,Player player,String mob,RulePositions.Point point) {
-        // A slash distinguishes a custom content-pack ID from the small vanilla allowlist.
+        // A slash distinguishes a custom content-pack ID from the supported vanilla mob IDs.
         CustomMob custom = mob.contains("/") ? customMobs.apply(mob) : null;
-        if (custom == null && !TYPES.contains(mob)) return null;
+        if (custom == null && !VANILLA_IDS.contains(mob)) return null;
         var type = custom == null ? EntityType.valueOf(mob.toUpperCase(Locale.ROOT)) : custom.type();
         if (origin == null || player != null && (!player.isOnline() || player.isDead() || player.getGameMode() == GameMode.SPECTATOR)
             || point == null) return null;

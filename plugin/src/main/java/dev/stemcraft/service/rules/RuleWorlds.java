@@ -9,10 +9,16 @@ public final class RuleWorlds {
     private RuleWorlds() { }
 
     public static World loaded(String name) {
+        if (name == null || name.isBlank()) return null;
         var world = Bukkit.getWorld(name);
         if (world != null || !name.contains(":")) return world;
         var key = NamespacedKey.fromString(name);
         return key == null ? null : Bukkit.getWorld(key);
+    }
+
+    public static java.util.List<org.bukkit.entity.Player> players(World world) {
+        return world == null ? java.util.List.of() : world.getPlayers().stream()
+            .filter(org.bukkit.entity.Player::isOnline).toList();
     }
 
     public static String text(World world, String property) {
