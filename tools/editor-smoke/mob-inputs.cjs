@@ -18,6 +18,11 @@ const path = require('node:path');
       const spec = [
         {id:'mob-hurt',label:'When this mob takes damage',category:'event',children:'DAMAGE',contexts:['ATTACHED_ROOT'],
           'event-values':{player:'player'},fields:[]},
+        {id:'armour-worn',label:'Every second while a player wears this armour',category:'event',
+          children:'DAMAGE',contexts:['ATTACHED_ROOT'],'event-values':{player:'player'},
+          'event-heading':['Every','{interval}','{unit}','while','{player}','wears this armour'],
+          fields:[{id:'interval',kind:'number',initial:1,min:1,max:1200},
+            {id:'unit',kind:'choice',initial:'seconds',choices:['seconds','ticks']}]},
         ...[['spawn-mob','mob','chicken'],['spawn-custom-mob','custom-id','lab/friendly-zombie']].map(([id,key,initial])=>
           ({id,label:id==='spawn-mob'?'spawn':'spawn custom mob',category:'mobs',contexts:['DAMAGE'],children:'',fields:[
             {id:key,kind:'action-message',initial},{id:'position',kind:'position'}]})),
@@ -193,6 +198,25 @@ const path = require('node:path');
       if (!unset.getInput('ACTION_custom-id').connection.getShadowState())
         throw Error('Replacing the picker removed its fallback dropdown');
       empty.dispose();
+
+      const [armour,armourInput]=open([{type:'attached-events',children:[
+        {type:'armour-worn',children:[{type:'say',message:'Timer'}]}
+      ]}]);
+      const timer=armour.getTopBlocks(false)[0];
+      const heading=timer.getInput('HEADER').fieldRow.map(field=>field.getText()).join(' ');
+      if (!heading.startsWith('Every 1 seconds while') || !heading.endsWith('wears this armour'))
+        throw Error('The legacy timer did not get the editable one-second default: '+heading);
+      timer.setFieldValue('ticks','unit');
+      timer.setFieldValue(7,'interval');
+      if (armourInput.ruleSync()) throw Error('The tick timer could not be saved');
+      const timed=JSON.parse(armourInput.value)[0].children[0];
+      if (timed.unit!=='ticks' || timed.interval!==7) throw Error('The edited interval did not persist');
+      armour.dispose();
+      const [timerReopened]=open([{type:'attached-events',children:[timed]}]);
+      const reopenedTimer=timerReopened.getTopBlocks(false)[0];
+      if (reopenedTimer.getFieldValue('interval')!==7 || reopenedTimer.getFieldValue('unit')!=='ticks')
+        throw Error('The edited interval did not reopen');
+      timerReopened.dispose();
       return {error,children:roundTrip.children};
     });
     assert.equal(verified.error,'');

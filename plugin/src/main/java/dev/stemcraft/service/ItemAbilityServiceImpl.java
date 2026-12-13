@@ -63,6 +63,7 @@ import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -76,6 +77,8 @@ import java.util.concurrent.ThreadLocalRandom;
 public final class ItemAbilityServiceImpl extends BaseService implements ItemAbilityService {
     private static final int MAX_PARTICLES = 64;
     private static final int MAX_FLOWERS_PER_TRIGGER = 1;
+    private static final List<EquipmentSlot> ARMOUR_SLOTS =
+        List.of(EquipmentSlot.FEET,EquipmentSlot.LEGS,EquipmentSlot.CHEST,EquipmentSlot.HEAD);
     private AttachedMobScripts mobScripts;
     private ScopeScriptBlocks scopeScripts;
     private final Map<String, List<Ability>> abilities = new LinkedHashMap<>();
@@ -83,6 +86,7 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
     private final Map<String, Set<String>> ownedItems = new HashMap<>();
     private final Map<UUID, Map<String, Long>> cooldowns = new HashMap<>();
     private final Map<UUID, Map<PotionEffectType, AppliedEffect>> appliedEffects = new HashMap<>();
+    private final Map<UUID, Map<EquipmentSlot, WornArmourTimer>> armourTimers = new HashMap<>();
     private final Map<UUID, Map<String, Location>> walkAnchors = new HashMap<>();
     private final Map<UUID, List<Ability>> projectileSnapshots = new HashMap<>();
     private NamespacedKey projectileKey;
@@ -106,6 +110,7 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
             cooldowns.remove(event.getPlayer().getUniqueId());
             appliedEffects.remove(event.getPlayer().getUniqueId());
             walkAnchors.remove(event.getPlayer().getUniqueId());
+            armourTimers.remove(event.getPlayer().getUniqueId());
         });
         api.events().register(PlayerItemHeldEvent.class, event -> scheduleRefresh(event.getPlayer()));
         api.events().register(PlayerSwapHandItemsEvent.class, event -> scheduleRefresh(event.getPlayer()));
@@ -133,7 +138,7 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
         api.events().register(PlayerMoveEvent.class, this::handleWalk, EventPriority.MONITOR, true);
         api.tasks().repeating("workshop:item-abilities:refresh", 40L, 40L,
             () -> Bukkit.getOnlinePlayers().forEach(this::refresh));
-        api.tasks().repeating("workshop:item-abilities:worn", 20L, 20L,
+        api.tasks().repeating("workshop:item-abilities:worn", 1L, 1L,
             () -> Bukkit.getOnlinePlayers().forEach(this::handleWornArmour));
         reloadAll();
     }
@@ -148,6 +153,7 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
         cooldowns.clear();
         appliedEffects.clear();
         walkAnchors.clear();
+        armourTimers.clear();
         projectileSnapshots.clear();
         previewAbilities.clear();
         if (scopeScripts != null) scopeScripts.disable();
@@ -404,10 +410,50 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
     }
 
     private void handleWornArmour(Player player) {
-        if (player.isDead() || !player.isValid()) return;
-        for (Equipped gear : equipped(player))
-            if (wornArmour(gear))
-                runAttachment(player, gear.item(), gear.slot(), "on-hurt", AttachedScripts.Hat.ARMOUR_WORN, null, null);
+        UUID id = player.getUniqueId();
+        if (player.isDead() || !player.isValid()) {
+            armourTimers.remove(id);
+            return;
+        }
+        var timers = armourTimers.get(id);
+        var inventory = player.getInventory();
+        for (EquipmentSlot slot : ARMOUR_SLOTS) {
+            var gear = new Equipped(slot,inventory.getItem(slot));
+            if (!wornArmour(gear)) {
+                if (timers != null) timers.remove(slot);
+                continue;
+            }
+            var matching = abilitiesFor(gear.item());
+            if (matching.stream().noneMatch(ability -> wornAbility(ability,slot))) {
+                if (timers != null) timers.remove(slot);
+                continue;
+            }
+            if (timers == null) {
+                timers = new EnumMap<>(EquipmentSlot.class);
+                armourTimers.put(id,timers);
+            }
+            // A different definition (including a reload) starts a fresh timer for this slot.
+            var prior = timers.get(slot);
+            long elapsed = prior != null && prior.abilities() == matching ? prior.elapsed() + 1 : 1;
+            timers.put(slot,new WornArmourTimer(matching,elapsed));
+            for (Ability ability : matching) {
+                if (!wornAbility(ability,slot) || ability.actions().stream().noneMatch(action ->
+                    action.attachment() != null && action.attachment().armourDue(elapsed)) ||
+                    !ready(player,ability) || !roll(ability.chance(),1D) ||
+                    !api.conditions().matches(ability.conditions(),conditionContext(player,null)) ||
+                    !targetAllowed(ability.targetFilter(),null)) continue;
+                markCooldown(player,ability);
+                for (ActionDefinition action : ability.actions())
+                    if (action.attachment() != null && action.attachment().armourDue(elapsed) &&
+                        roll(action.values().get("chance"),1D)) action.attachment().tickArmour(player,elapsed);
+            }
+        }
+        if (timers != null && timers.isEmpty()) armourTimers.remove(id);
+    }
+
+    private static boolean wornAbility(Ability ability, EquipmentSlot slot) {
+        return "on-hurt".equals(ability.trigger()) && slotMatches(ability.slot(),slot) &&
+            ability.actions().stream().anyMatch(action -> relevantAttachment(action,AttachedScripts.Hat.ARMOUR_WORN,false));
     }
 
     private static boolean relevantAttachment(ActionDefinition action, AttachedScripts.Hat hat, boolean fire) {
@@ -773,6 +819,8 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
                                     AttachedScripts.Program attachment) { }
 
     private record Equipped(EquipmentSlot slot, ItemStack item) { }
+
+    private record WornArmourTimer(List<Ability> abilities, long elapsed) { }
 
     private record AppliedEffect(int amplifier, int durationTicks) { }
 }
