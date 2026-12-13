@@ -1246,17 +1246,21 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 const headingFields = new Set();
                 if (hasHeading) {
                     for (const part of heading) {
+                        const controlId = /^\[\[([\w-]+)\]\]$/.exec(part)?.[1];
+                        if (controlId) {
+                            const control = spec.fields.find(f => f.id === controlId && ['number','choice'].includes(f.kind));
+                            if (control) {
+                                headingFields.add(controlId);
+                                header.appendField(control.kind === 'choice'
+                                    ? new B.FieldDropdown(control.choices.map(value=>[value,value])) : field(control), controlId);
+                            }
+                            continue;
+                        }
                         const key = /^\{([\w-]+)\}$/.exec(part)?.[1];
                         if (!key) header.appendField(part);
                         else if (eventValues.has(key)) {
                             header.appendField(new EventChip(key, eventValues.get(key)));
                             eventValues.delete(key);
-                        } else {
-                            const control = spec.fields.find(f => f.id === key && ['number','choice'].includes(f.kind));
-                            if (!control) continue;
-                            headingFields.add(key);
-                            header.appendField(control.kind === 'choice'
-                                ? new B.FieldDropdown(control.choices.map(value=>[value,value])) : field(control), key);
                         }
                     }
                 } else {
@@ -1274,6 +1278,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (spec.id === 'give-effect') line = this.appendDummyInput('DETAILS');
                 if (spec.id === 'armour-worn') this.setTooltip(
                     'Runs repeatedly while the player wears this armour. Choose 1–60 seconds or 1–1200 ticks. 20 ticks is normally one second.');
+                if (['mob-tick','while-active','item-while-held','item-while-carried'].includes(spec.id))
+                    this.setTooltip('Run the blocks below repeatedly while this event is active. 20 ticks is normally one second.');
                 if (spec.id === 'when-ended') this.setTooltip(
                     'Runs when the player’s timer ends, but not if they leave, die or change worlds.');
                 if (spec.id === 'on-item-drops') this.setTooltip(
@@ -3204,7 +3210,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         }
                         if (spec['else-socket'] && linked(block,'ELSE')) node.otherwise = toList(linked(block,'ELSE'),context,depth+1,procedureBody);
                         if (type==='tell' && unifiesSay) node['message-type']=block.getFieldValue('message-type') || 'info';
-                        if (type==='armour-worn' && node.unit==='seconds' && node.interval>60)
+                        if (node.unit==='seconds' && (node.interval ?? (type==='while-active' ? node.every : 0))>60)
                             throw new Error('Choose at most 60 seconds, or switch the timer to ticks.');
                         if (isSpawn(spec.id)) node.result=block.stemSpawnResult;
                         if (block.stemLegacyCap != null) node['legacy-cap'] = block.stemLegacyCap;

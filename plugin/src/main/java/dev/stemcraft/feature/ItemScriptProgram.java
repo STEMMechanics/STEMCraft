@@ -134,7 +134,7 @@ final class ItemScriptProgram {
             if (!trigger.repeats() && event.containsKey("interval-ticks"))
                 throw invalid(at + ".interval-ticks", "only supported by repeating held/carried events");
             int interval = event.containsKey("interval-ticks")
-                ? rangedInt(event.get("interval-ticks"), at + ".interval-ticks", 5, 1200) : 20;
+                ? rangedInt(event.get("interval-ticks"), at + ".interval-ticks", 1, 1200) : 20;
             var statements = blocks(event.get("do"), at + ".do", 0, count, trigger, false);
             compiled.put(trigger, new EventProgram(new ItemScriptProgram(statements), interval));
         }

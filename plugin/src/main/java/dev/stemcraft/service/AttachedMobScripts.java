@@ -55,7 +55,8 @@ final class AttachedMobScripts implements EditorWebModule {
     private final Map<UUID,MobInstance> mobs = new LinkedHashMap<>();
     private final List<Listener> listeners = new ArrayList<>();
     private final Set<String> reportedErrors = new LinkedHashSet<>();
-    private record MobInstance(LivingEntity entity,RuleVariables variables) { }
+    private record MobInstance(LivingEntity entity,RuleVariables variables,long loaded,long lastScan) { }
+    private long timerTick;
 
     private record Definition(String pack, String file, String id, String name, EntityType type, double hearts,
                               Object blocks, AttachedScripts.Program program) {
@@ -86,7 +87,7 @@ final class AttachedMobScripts implements EditorWebModule {
         }));
         listeners.add(api.events().register(EntityRemoveFromWorldEvent.class,event -> mobs.remove(event.getEntity().getUniqueId())));
         api.tasks().nextTick(() -> Bukkit.getWorlds().forEach(world -> world.getLivingEntities().forEach(this::track)));
-        api.tasks().repeating(TICK_TASK,20,20,this::tickMobs);
+        api.tasks().repeating(TICK_TASK,1,1,this::tickMobs);
         api.commands().create("workshopmob")
             .description("Spawn one of your custom STEMCraft mobs")
             .usage("/workshopmob <pack/mob>")
@@ -201,35 +202,48 @@ final class AttachedMobScripts implements EditorWebModule {
 
     private void track(LivingEntity entity) {
         if (entity.getPersistentDataContainer().has(mobKey,PersistentDataType.STRING))
-            mobs.computeIfAbsent(entity.getUniqueId(),ignored -> new MobInstance(entity,MobProgramVariables.load(entity)));
+            mobs.computeIfAbsent(entity.getUniqueId(),ignored -> new MobInstance(entity,MobProgramVariables.load(entity),timerTick,timerTick));
     }
 
     private void run(Definition definition,AttachedScripts.Hat hat,LivingEntity mob,Entity other,Player observer,
                      EntityDamageEvent damage,List<org.bukkit.inventory.ItemStack> drops) {
         if (AttachedScripts.running() || !definition.program().has(hat)) return;
-        var state = mobs.computeIfAbsent(mob.getUniqueId(),ignored -> new MobInstance(mob,MobProgramVariables.load(mob))).variables();
+        var state = mobs.computeIfAbsent(mob.getUniqueId(),ignored -> new MobInstance(mob,MobProgramVariables.load(mob),timerTick,timerTick)).variables();
         try {
             definition.program().runMob(hat,mob,other,observer,damage,drops,state);
             MobProgramVariables.save(mob,state);
         } catch (RuntimeException failure) {
-            // A broken mob program should not spam logs or stop other mobs in the tick batch.
-            String key = definition.key()+"/"+hat.name();
-            if (reportedErrors.size() >= 128 && !reportedErrors.contains(key))
-                reportedErrors.remove(reportedErrors.iterator().next());
-            if (reportedErrors.add(key)) plugin.getLogger().warning("[Mob ScriptBlocks " + key + "] " + failure.getMessage());
+            report(definition,hat,failure);
         }
     }
 
+    private void report(Definition definition,AttachedScripts.Hat hat,RuntimeException failure) {
+        // A broken mob program should not spam logs or stop other mobs in the tick batch.
+        String key = definition.key()+"/"+hat.name();
+        if (reportedErrors.size() >= 128 && !reportedErrors.contains(key))
+            reportedErrors.remove(reportedErrors.iterator().next());
+        if (reportedErrors.add(key)) plugin.getLogger().warning("[Mob ScriptBlocks " + key + "] " + failure.getMessage());
+    }
+
     private void tickMobs() {
+        long now = ++timerTick;
         if (mobs.isEmpty() || definitions.values().stream().noneMatch(def -> def.program().has(AttachedScripts.Hat.MOB_TICK))) return;
-        // Rotate through loaded mobs without scanning every world on each tick.
+        // If the batch is full, run missed periods once rather than replaying a backlog.
         var batch = mobs.keySet().stream().limit(MAX_TICK_WORK).toList();
         for (UUID id : batch) {
             var instance = mobs.remove(id);
             if (instance == null || !instance.entity().isValid() || instance.entity().isDead()) continue;
-            mobs.put(id,instance);
-            var definition = byEntity(instance.entity());
-            if (definition != null) run(definition,AttachedScripts.Hat.MOB_TICK,instance.entity(),null,null,null,null);
+            var mob = instance.entity();
+            mobs.put(id,new MobInstance(mob,instance.variables(),instance.loaded(),now));
+            var definition = byEntity(mob);
+            long previous = instance.lastScan() - instance.loaded(), elapsed = now - instance.loaded();
+            if (definition == null || !definition.program().mobDue(previous,elapsed)) continue;
+            try {
+                definition.program().tickMob(mob,previous,elapsed,instance.variables());
+                MobProgramVariables.save(mob,instance.variables());
+            } catch (RuntimeException failure) {
+                report(definition,AttachedScripts.Hat.MOB_TICK,failure);
+            }
         }
     }
 

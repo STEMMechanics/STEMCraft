@@ -120,6 +120,7 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
     private final Map<UUID, Map<HeldKey, HeldState>> held = new HashMap<>();
     private boolean hasPassiveScripts;
     private boolean hasCarriedScripts;
+    private boolean needsFineHoldScan;
     private long holdingTick;
     private boolean live;
     private boolean reloadQueued;
@@ -149,7 +150,7 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
         }
         api.config().watch("config.yml");
         rootSubscription = api.config().onChange("config.yml", "custom-items", event -> queueScriptReload());
-        api.tasks().repeating(HOLD_TASK, HOLD_SCAN_TICKS, HOLD_SCAN_TICKS, this::tickHeld);
+        api.tasks().repeating(HOLD_TASK, 1L, 1L, this::tickHeld);
         api.events().register(PlayerInteractEvent.class, this::interact, EventPriority.HIGH, false);
         api.events().register(PlayerLaunchProjectileEvent.class, event ->
             launch(event.getPlayer(),event.getProjectile(),event.getItemStack()), EventPriority.MONITOR,true);
@@ -303,6 +304,8 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
         hasPassiveScripts = definitions.values().stream().anyMatch(Definition::passive);
         hasCarriedScripts = definitions.values().stream().anyMatch(d -> d.passive()
             && (d.scope() == HoldScope.CARRIED || d.events().containsKey(ItemScriptProgram.Trigger.WHILE_CARRIED)));
+        needsFineHoldScan = definitions.values().stream().anyMatch(definition -> definition.events().entrySet().stream()
+            .anyMatch(event -> event.getKey().repeats() && event.getValue().intervalTicks() % HOLD_SCAN_TICKS != 0));
         if (!hasPassiveScripts) held.clear();
         reportedRuntimeErrors.clear();
     }
@@ -693,9 +696,10 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
     }
 
     private void tickHeld() {
-        tickDroppedItems();
-        if (!hasPassiveScripts) return;
-        holdingTick += HOLD_SCAN_TICKS;
+        ++holdingTick;
+        boolean regularScan = holdingTick % HOLD_SCAN_TICKS == 0;
+        if (regularScan) tickDroppedItems();
+        if (!hasPassiveScripts || !regularScan && !needsFineHoldScan) return;
         for (Player player : Bukkit.getOnlinePlayers()) advanceHeld(player, holdingTick);
     }
 

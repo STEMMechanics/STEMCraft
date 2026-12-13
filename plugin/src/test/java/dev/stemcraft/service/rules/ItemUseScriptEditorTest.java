@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -61,6 +62,19 @@ class ItemUseScriptEditorTest {
     }
 
     @Test
+    void intervalUnitsPersistAsNativeTicks() {
+        var action = Map.of("type","effect","effect","minecraft:speed","duration-ticks",24,"amplifier",0);
+        var held = Map.of("type","item-while-held","interval",1,"unit","ticks","children",List.of(action));
+        var carried = Map.of("type","item-while-carried","interval",2,"unit","seconds","children",List.of(action));
+        var raw = List.of(Map.of("type","item-events","children",List.of(held,carried)));
+        var nativeRules = ItemUseScriptEditor.toNative(raw);
+        assertEquals(1,nativeRules.getFirst().get("interval-ticks"));
+        assertEquals(40,nativeRules.getLast().get("interval-ticks"));
+        var reopened = ItemUseScriptEditor.editor(nativeRules,null);
+        assertEquals(nativeRules,ItemUseScriptEditor.toNative(new Gson().fromJson(reopened.value(),List.class)));
+    }
+
+    @Test
     void passiveTeleportIsRejectedBeforeSaving() {
         var teleport = Map.of("type", "teleport", "position", Map.of("kind", "respawn-point"));
         var held = Map.of("type", "item-while-held", "children", List.of(teleport));
@@ -78,14 +92,15 @@ class ItemUseScriptEditorTest {
         var visual = ItemUseScriptEditor.editor(nativeRules,scope);
         assertEquals("rule-list",visual.type());
         assertTrue(visual.value().contains("run-once"));
-        assertTrue(visual.value().contains("run-after-cooldown"));
+        assertFalse(visual.value().contains("run-after-cooldown"));
         var item = new LinkedHashMap<String,Object>(Map.of("item-hold",scope,"scriptblocks",nativeRules));
         ItemUseScriptEditor.save(item,new Gson().fromJson(visual.value(),List.class),"legacy");
         var saved = (List<?>) item.get("scriptblocks");
         assertEquals(1,saved.size());
         var hat = (Map<?,?>) saved.getFirst();
         assertEquals("item-while-carried",hat.get("event"));
-        assertEquals(List.of(Map.of("once",List.of(message)), Map.of("throttle",Map.of("ticks",10,"do",List.of(branch)))),hat.get("do"));
+        assertEquals(10,hat.get("interval-ticks"));
+        assertEquals(List.of(Map.of("once",List.of(message)),branch),hat.get("do"));
         assertEquals(null,item.get("item-hold"));
     }
 

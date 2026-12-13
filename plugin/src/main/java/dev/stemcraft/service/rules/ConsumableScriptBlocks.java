@@ -190,14 +190,23 @@ final class ConsumableScriptBlocks {
         List<String> parts = switch ((String) block.get("id")) {
             case "when-started" -> List.of("When", "{player}", consumeVerb((String) block.get("label")));
             case "when-ended" -> List.of("When scripts stop for", "{player}");
-            case "while-active" -> List.of("While scripts are active for", "{player}", ", every");
+            case "while-active" -> List.of("Every", "[[every]]", "[[unit]]", "while scripts are active for", "{player}");
             case "on-walk" -> List.of("When", "{player}", "walks from", "{from}", "to", "{to}");
             case "on-damage" -> List.of("When", "{player}", "is hurt");
             case "on-explosion" -> List.of("When an explosion near", "{player}", "breaks", "{blocks}");
             case "on-item-drops" -> List.of("When", "{player}", "breaks", "{block}");
             default -> List.of();
         };
+        if ("while-active".equals(block.get("id"))) {
+            var timer = new LinkedHashMap<>(block);
+            timer.put("fields",RuleInterval.fields("every",1,"seconds"));
+            return eventHeading(timer,parts);
+        }
         return eventHeading(block, parts);
+    }
+
+    static int repeatTicks(RuleBlock hat) {
+        return RuleInterval.ticks(hat.number("every"),hat.args().getOrDefault("unit","seconds"));
     }
 
     private static String consumeVerb(String label) {
@@ -604,7 +613,7 @@ final class ConsumableScriptBlocks {
         if (program.size() == 1 && ACTIVE.equals(program.getFirst().type())) {
             var lifetime = program.getFirst();
             for (RuleBlock hat : lifetime.children())
-                if ("while-active".equals(hat.type()) && hat.number("every") > cap(hat,lifetime.number("seconds")))
+                if ("while-active".equals(hat.type()) && repeatTicks(hat) > cap(hat,lifetime.number("seconds")) * 20)
                     throw new IllegalArgumentException("The repeat interval must fit inside the script duration.");
         }
         if (checkContext) checkTypes(program,Map.of("player","player"),new LinkedHashMap<>(),null);
@@ -965,6 +974,11 @@ final class ConsumableScriptBlocks {
                     if (!"any".equals(value) && !"all".equals(value))
                         throw new IllegalArgumentException("Choose AND or OR for the block check.");
                     args.put(field.id(), value);
+                } else if ("while-active".equals(kind) && "every".equals(field.id()) && row.containsKey("unit")) {
+                    var unit = row.get("unit");
+                    RuleInterval.ticks(value,unit);
+                    args.put("every",((Number)value).intValue());
+                    args.put("unit",unit);
                 } else if (field.isNumber()) args.put(field.id(), whole(value, field.label(), field.min(), field.max()));
                 else if (value instanceof String str && !str.isBlank() && str.length() <= field.max())
                     args.put(field.id(), str);

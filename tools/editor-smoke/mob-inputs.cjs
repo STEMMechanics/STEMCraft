@@ -20,9 +20,21 @@ const path = require('node:path');
           'event-values':{player:'player'},fields:[]},
         {id:'armour-worn',label:'Every second while a player wears this armour',category:'event',
           children:'DAMAGE',contexts:['ATTACHED_ROOT'],'event-values':{player:'player'},
-          'event-heading':['Every','{interval}','{unit}','while','{player}','wears this armour'],
+          'event-heading':['Every','[[interval]]','[[unit]]','while','{player}','wears this armour'],
           fields:[{id:'interval',kind:'number',initial:1,min:1,max:1200},
             {id:'unit',kind:'choice',initial:'seconds',choices:['seconds','ticks']}]},
+        ...[
+          ['mob-tick','interval',1,'seconds','while this mob is loaded'],
+          ['while-active','every',1,'seconds','while scripts are active for'],
+          ['item-while-held','interval',5,'ticks','while holding'],
+          ['item-while-carried','interval',5,'ticks','while carrying']
+        ].map(([id,amount,initial,unit,suffix])=>({
+          id,label:'Every',category:'event',children:'DAMAGE',contexts:['ATTACHED_ROOT'],
+          'event-heading':['Every','[['+amount+']]','[[unit]]',suffix,'{player}'],
+          'event-values':{player:'player'},
+          fields:[{id:amount,kind:'number',initial,min:1,max:1200},
+            {id:'unit',kind:'choice',choices:[unit,unit==='ticks'?'seconds':'ticks']}]
+        })),
         ...[['spawn-mob','mob','chicken'],['spawn-custom-mob','custom-id','lab/friendly-zombie']].map(([id,key,initial])=>
           ({id,label:id==='spawn-mob'?'spawn':'spawn custom mob',category:'mobs',contexts:['DAMAGE'],children:'',fields:[
             {id:key,kind:'action-message',initial},{id:'position',kind:'position'}]})),
@@ -217,6 +229,16 @@ const path = require('node:path');
       if (reopenedTimer.getFieldValue('interval')!==7 || reopenedTimer.getFieldValue('unit')!=='ticks')
         throw Error('The edited interval did not reopen');
       timerReopened.dispose();
+      for (const type of ['mob-tick','while-active','item-while-held','item-while-carried']) {
+        const [ctx,field]=open([{type:'attached-events',children:[{type,children:[{type:'say',message:'Timer'}]}]}]);
+        const event=ctx.getTopBlocks(false)[0], amount=type==='while-active'?'every':'interval';
+        event.setFieldValue('ticks','unit');
+        event.setFieldValue(9,amount);
+        if (field.ruleSync()) throw Error('This timer could not be saved: '+type);
+        const saved=JSON.parse(field.value)[0].children[0];
+        if (saved.unit!=='ticks' || saved[amount]!==9) throw Error('Timer lost the chosen interval: '+type);
+        ctx.dispose();
+      }
       return {error,children:roundTrip.children};
     });
     assert.equal(verified.error,'');

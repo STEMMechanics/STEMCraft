@@ -157,6 +157,9 @@ final class ConsumableScriptInterpreter<P> {
             bindEvent(owner,"on-item-drops",seconds,children);
         }
         void timer(P owner, int seconds, int every, List<RuleBlock> children);
+        default void timerTicks(P owner,int seconds,int ticks,List<RuleBlock> children) {
+            timer(owner,seconds,(ticks + 19) / 20,children);
+        }
         void mining(P owner, int seconds, List<RuleBlock> children);
         default void mining(P owner, int seconds, String tool, List<RuleBlock> children) {
             mining(owner, seconds, children);
@@ -811,7 +814,7 @@ final class ConsumableScriptInterpreter<P> {
                         switch (hat.type()) {
                             case "when-started" -> run(hat.children(), owner, target, brokenBlock, heldTool, multiplier, values.variables());
                             case "when-ended" -> host.bindEnd(owner,duration,hat.children());
-                            case "while-active" -> host.timer(owner, ConsumableScriptBlocks.cap(hat,duration), hat.number("every"), hat.children());
+                            case "while-active" -> host.timerTicks(owner, ConsumableScriptBlocks.cap(hat,duration), ConsumableScriptBlocks.repeatTicks(hat), hat.children());
                             case "when-block-break" -> host.mining(owner, ConsumableScriptBlocks.cap(hat,duration), String.valueOf(hat.args().getOrDefault("block", "#any")),
                                 String.valueOf(hat.args().getOrDefault("tool", "#any")), hat.children());
                             case "on-explosion", "on-walk", "on-damage" -> host.bindEvent(owner,hat.type(),duration,hat.children());

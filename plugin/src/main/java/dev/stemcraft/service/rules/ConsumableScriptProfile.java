@@ -91,12 +91,16 @@ final class ConsumableScriptProfile implements ConsumableScripts {
                 active.add(new EventRule(Bukkit.getCurrentTick() + seconds * 20,event,block,tool,children,scope));
             }
             public void timer(Player owner, int seconds, int every, List<RuleBlock> children) {
+                timerTicks(owner,seconds,every * 20,children);
+            }
+            @Override
+            public void timerTicks(Player owner,int seconds,int ticks,List<RuleBlock> children) {
                 var scope = activeScope(owner);
                 if (scope == null) return;
                 int now = Bukkit.getCurrentTick();
                 var active = timers.computeIfAbsent(scope.owner(), ignored -> new ArrayList<>());
                 if (active.size() >= MAX_ACTIVE_RULES) active.removeFirst();
-                active.add(new Timer(now + seconds * 20, now + every * 20, every * 20, children,scope));
+                active.add(new Timer(now + seconds * 20, now + ticks, ticks, children,scope));
             }
             public void mining(Player owner, int seconds, List<RuleBlock> children) {
                 mining(owner, seconds, "#any", children);

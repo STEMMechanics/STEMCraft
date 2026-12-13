@@ -19,7 +19,7 @@ class ArmourTimerTest {
             Map.of("type","armour-worn","interval",7,"unit","ticks","children",body),
             Map.of("type","armour-worn","interval",2,"unit","seconds","children",body))));
         var program = AttachedScripts.compile(root,AttachedScripts.Profile.ARMOUR);
-        assertEquals(List.of(20,7,40),program.armourTimers().stream().map(AttachedScripts.ArmourTimer::period).toList());
+        assertEquals(List.of(20,7,40),program.armourTimers().stream().map(AttachedScripts.TimedHat::period).toList());
         assertFalse(program.armourDue(0));
         assertFalse(program.armourDue(1));
         assertTrue(program.armourDue(7));
@@ -44,6 +44,36 @@ class ArmourTimerTest {
         program.tickArmour(player,20);
         verify(player).sendMessage(Component.text("Ticks"));
         verify(player).sendMessage(Component.text("Legacy"));
+    }
+
+    @Test
+    void mobCadenceCrossesSkippedTicksWithoutReplayingThem() {
+        var root = List.of(Map.of("type","attached-events","children",List.of(
+            Map.of("type","mob-tick","interval",7,"unit","ticks",
+                "children",List.of(Map.of("type","say","message","Timer"))))));
+        var program = AttachedScripts.compile(root,AttachedScripts.Profile.MOB);
+        assertFalse(program.mobDue(0,6));
+        assertTrue(program.mobDue(6,10));
+        assertFalse(program.mobDue(10,13));
+        assertTrue(program.mobDue(13,14));
+    }
+
+    @Test
+    void consumableTimerKeepsLegacySecondsAndUsesExactTicksWhenSelected() {
+        for (var args : List.of(Map.of("every",1),Map.of("every",7,"unit","ticks"))) {
+            var timer = new java.util.LinkedHashMap<String,Object>(args);
+            timer.put("type","while-active");
+            timer.put("children",List.of(Map.of("type","say","message","Timer")));
+            var rules = ConsumableScriptBlocks.validate(List.of(Map.of("type","active-for","seconds",1,
+                "children",List.of(timer))));
+            assertEquals(args.containsKey("unit") ? 7 : 20,ConsumableScriptBlocks.repeatTicks(
+                rules.getFirst().children().getFirst()));
+            if (args.containsKey("unit")) {
+                timer.put("every",21);
+                assertThrows(IllegalArgumentException.class,()->ConsumableScriptBlocks.validate(
+                    List.of(Map.of("type","active-for","seconds",1,"children",List.of(timer)))));
+            }
+        }
     }
 
     @Test

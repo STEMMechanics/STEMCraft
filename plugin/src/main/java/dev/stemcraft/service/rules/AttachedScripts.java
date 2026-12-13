@@ -88,14 +88,16 @@ public final class AttachedScripts {
             .map(Material::name).toArray(String[]::new);
     }
 
-    public record ArmourTimer(int period, List<RuleBlock> blocks) {
+    public record TimedHat(int period, List<RuleBlock> blocks) {
         private boolean due(long elapsed) { return elapsed > 0 && elapsed % period == 0; }
+        private boolean crossed(long previous,long elapsed) { return elapsed / period > previous / period; }
     }
 
-    public record Program(Map<Hat, List<RuleBlock>> hats, List<ArmourTimer> armourTimers) {
+    public record Program(Map<Hat, List<RuleBlock>> hats, List<TimedHat> armourTimers, List<TimedHat> mobTimers) {
         public Program {
             hats = Map.copyOf(hats);
             armourTimers = List.copyOf(armourTimers);
+            mobTimers = List.copyOf(mobTimers);
         }
 
         public boolean armourDue(long elapsed) {
@@ -108,6 +110,17 @@ public final class AttachedScripts {
                     runBlocks(Hat.ARMOUR_WORN,timer.blocks(),player,null,player,null,null,null,null,new RuleVariables());
             });
         }
+        public boolean mobDue(long previous,long elapsed) {
+            return mobTimers.stream().anyMatch(timer -> timer.crossed(previous,elapsed));
+        }
+
+        public void tickMob(LivingEntity mob,long previous,long elapsed,RuleVariables variables) {
+            mobTimers.forEach(timer -> {
+                if (timer.crossed(previous,elapsed))
+                    runBlocks(Hat.MOB_TICK,timer.blocks(),mob,null,null,null,null,null,null,variables);
+            });
+        }
+
         public boolean has(Hat hat) { return !hats.getOrDefault(hat, List.of()).isEmpty(); }
         public void run(Hat hat, LivingEntity owner, Entity other, Player observer, EntityDamageEvent incoming) {
             run(hat,owner,other,observer,incoming,null);
@@ -288,12 +301,12 @@ public final class AttachedScripts {
     }
 
     public static Program compile(Object raw, Profile profile) {
-        if (raw == null || raw instanceof List<?> empty && empty.isEmpty()) return new Program(Map.of(),List.of());
+        if (raw == null || raw instanceof List<?> empty && empty.isEmpty()) return new Program(Map.of(),List.of(),List.of());
         if (!(raw instanceof List<?> roots) || roots.size() != 1 || !(roots.getFirst() instanceof Map<?, ?> root)
             || !ROOT.equals(root.get("type")) || !(root.get("children") instanceof List<?> hats))
             throw new IllegalArgumentException("Open this script in ScriptBlocks before saving.");
         Map<Hat, List<RuleBlock>> result = new LinkedHashMap<>();
-        List<ArmourTimer> timers = new ArrayList<>();
+        List<TimedHat> timers = new ArrayList<>(), mobTimers = new ArrayList<>();
         int[] count = {1};
         for (Object row : hats) {
             if (++count[0] > 24 || !(row instanceof Map<?, ?> node))
@@ -307,23 +320,20 @@ public final class AttachedScripts {
             if (available.containsKey("items")) available.put("items","item");
             ConsumableScriptBlocks.checkAttachmentValues(validated,available);
             result.computeIfAbsent(hat, ignored -> new ArrayList<>()).addAll(validated);
-            if (hat == Hat.ARMOUR_WORN) {
+            if (hat == Hat.ARMOUR_WORN || hat == Hat.MOB_TICK) {
                 int period = armourInterval(node);
-                if (!validated.isEmpty()) timers.add(new ArmourTimer(period,List.copyOf(validated)));
+                if (!validated.isEmpty()) (hat == Hat.ARMOUR_WORN ? timers : mobTimers)
+                    .add(new TimedHat(period,List.copyOf(validated)));
             }
         }
         result.replaceAll((hat, blocks) -> List.copyOf(blocks));
-        return new Program(result,timers);
+        return new Program(result,timers,mobTimers);
     }
 
     static int armourInterval(Map<?,?> node) {
         Object amount = node.containsKey("interval") ? node.get("interval") : 1;
         Object unit = node.containsKey("unit") ? node.get("unit") : "seconds";
-        int multiplier = "seconds".equals(unit) ? 20 : "ticks".equals(unit) ? 1 : 0;
-        double value = amount instanceof Number n ? n.doubleValue() : Double.NaN;
-        if (multiplier == 0 || !(value >= 1 && value <= 1200.0 / multiplier) || value < Math.ceil(value))
-            throw new IllegalArgumentException("Use 1–60 whole seconds or 1–1200 whole ticks for this armour timer.");
-        return (int) value * multiplier;
+        return RuleInterval.ticks(amount,unit);
     }
 
     private static boolean canCancel(Hat hat) {
@@ -374,14 +384,14 @@ public final class AttachedScripts {
                 case SHIELD_HIT -> List.of("When", "{player}", "is hit while holding this shield");
                 case SHIELD_BLOCK -> List.of("When", "{player}", "blocks a hit with this shield");
                 case ARMOUR_WALK -> List.of("When", "{player}", "walks in this armour");
-                case ARMOUR_WORN -> List.of("Every", "{interval}", "{unit}", "while", "{player}", "wears this armour");
+                case ARMOUR_WORN -> List.of("Every", "[[interval]]", "[[unit]]", "while", "{player}", "wears this armour");
+                case MOB_TICK -> List.of("Every", "[[interval]]", "[[unit]]", "while this mob is loaded");
                 case ARMOUR_HURT -> List.of("When", "{player}", "is hurt in this armour");
                 case ARMOUR_FIRE -> List.of("When", "{player}", "is burned in this armour");
                 default -> List.of();
             };
-            List<Map<String,Object>> fields = hat == Hat.ARMOUR_WORN ? List.of(
-                Map.of("id","interval","kind","number","initial",1,"min",1,"max",1200),
-                Map.of("id","unit","kind","choice","initial","seconds","choices",List.of("seconds","ticks"))) : List.of();
+            List<Map<String,Object>> fields = hat == Hat.ARMOUR_WORN || hat == Hat.MOB_TICK
+                ? RuleInterval.fields("interval",1,"seconds") : List.of();
             catalogue.add(ConsumableScriptBlocks.eventHeading(Map.of("id", hat.id, "label", hat.label, "category", "event",
                 "contexts", List.of(ATTACH), "children", hat == Hat.ARMOUR_WALK ? "WALK" : hat.damage ? "DAMAGE" : "TIMER", "event-values", eventValues(hat),
                 "fields", fields), heading));

@@ -94,7 +94,8 @@ public final class ItemUseScriptEditor {
             return WebViewField.readOnlyText("item-use-script-status", "ScriptBlocks",
                 "This existing script can’t be edited visually. Its original rules will be preserved.");
         }
-        List<Map<String, Object>> catalogue = new ArrayList<>(extensions.eventCatalogue(context, CONTEXT, ITEM_HATS));
+        List<Map<String, Object>> catalogue = new ArrayList<>(extensions.eventCatalogue(context, CONTEXT, ITEM_HATS).stream()
+            .map(ItemUseScriptEditor::repeatHeading).toList());
         catalogue.addAll(RuleMobActions.catalogue(ANY));
         catalogue.addAll(RuleSignals.catalogue(ANY));
         catalogue.addAll(RuleWorldActions.catalogue(ANY));
@@ -150,6 +151,16 @@ public final class ItemUseScriptEditor {
                     || RuleMobCounts.REPORTERS.contains(row.get("id"))).toList(), "instructions", "Add an event, then snap the actions underneath."));
     }
 
+    private static Map<String,Object> repeatHeading(Map<String,Object> hat) {
+        if (!(hat.get("id") instanceof String id) || !repeats(id)) return hat;
+        var descriptor = new LinkedHashMap<>(hat);
+        descriptor.remove("event-suffix");
+        descriptor.put("fields",RuleInterval.fields("interval",5,"ticks"));
+        return ConsumableScriptBlocks.eventHeading(descriptor,List.of(
+            "Every","[[interval]]","[[unit]]","while","{player}",
+            REPEAT.equals(id) ? "holds this item" : "carries this item"));
+    }
+
     private static boolean repeats(String type) { return REPEAT.equals(type) || CARRIED.equals(type); }
 
     public static void save(Map<String, Object> item, Object raw, String itemId) {
@@ -196,9 +207,9 @@ public final class ItemUseScriptEditor {
             if (body.isEmpty()) continue;
             Map<String,Object> entry = new LinkedHashMap<>();
             entry.put("event",type);
-            // Tick at the existing five-tick scan. Visible control blocks decide
-            // what repeats; the old explicit cadence is preserved by migration.
-            if (repeats(type)) entry.put("interval-ticks", 5);
+            if (repeats(type)) entry.put("interval-ticks", RuleInterval.ticks(
+                event.containsKey("interval") ? event.get("interval") : 5,
+                event.containsKey("unit") ? event.get("unit") : "ticks"));
             entry.put("do",body);
             events.add(entry);
         }
@@ -207,6 +218,7 @@ public final class ItemUseScriptEditor {
 
     private static List<Map<String,Object>> visualEvents(List<?> events, boolean legacyCarried) {
         var hats = new LinkedHashMap<String,List<Map<String,Object>>>();
+        var cadences = new LinkedHashMap<String,Integer>();
         for (Object raw : events) {
             var event = map(raw);
             String type = string(event.get("event"));
@@ -217,12 +229,22 @@ public final class ItemUseScriptEditor {
             var combined = hats.computeIfAbsent(canonical, ignored -> new ArrayList<>());
             if (START.equals(type)) combined.addFirst(Map.of("type",ONCE,"children",body));
             else if (repeats(type)) {
-                int ticks = event.containsKey("interval-ticks") ? whole(event.get("interval-ticks"),5,1200) : 20;
-                if (ticks == 5) combined.addAll(body);
-                else combined.add(Map.of("type",THROTTLE,"seconds",ticks / 20.0,"children",body));
+                int ticks = event.containsKey("interval-ticks") ? whole(event.get("interval-ticks"),1,1200) : 20;
+                if (cadences.putIfAbsent(canonical,ticks) != null)
+                    throw invalid("This legacy script has two repeating events sharing one scope.");
+                combined.addAll(body);
             } else combined.addAll(body);
         }
-        return hats.entrySet().stream().map(e -> Map.<String,Object>of("type",e.getKey(),"children",e.getValue())).toList();
+        return hats.entrySet().stream().<Map<String,Object>>map(e -> {
+            var row = new LinkedHashMap<String,Object>(Map.of("type",e.getKey(),"children",e.getValue()));
+            if (repeats(e.getKey())) {
+                int ticks = cadences.getOrDefault(e.getKey(),5);
+                boolean seconds = ticks % 20 == 0;
+                row.put("interval",seconds ? ticks / 20 : ticks);
+                row.put("unit",seconds ? "seconds" : "ticks");
+            }
+            return row;
+        }).toList();
     }
 
     private static List<Map<String,Object>> visualBlocks(Object raw, int depth) {
