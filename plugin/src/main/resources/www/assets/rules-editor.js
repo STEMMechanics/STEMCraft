@@ -1794,12 +1794,24 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     ? {shadow:{type:name(ordinary ? 'status-effect-choice' : 'shared-effect-choice'),fields:{EFFECT:key}}}
                     : typeof value === 'string' ? shadowLiteral(value,'text') : fromText(value);
             };
+            const mobChoice = (id, value) => {
+                if (typeof value !== 'string') return null;
+                const normalized = value.trim().toLowerCase();
+                const key = id === 'spawn-mob' ? normalized.replace(/^minecraft:/,'').replaceAll(' ','_') : normalized;
+                return mobInputs[id].choices.includes(key) ? key : null;
+            };
+            const mobDefault = id => {
+                const {choices} = mobInputs[id];
+                return id === 'spawn-mob' && choices.includes('chicken') ? 'chicken' : choices[0] ?? '';
+            };
+            const mobShadow = (id, value = mobDefault(id)) =>
+                ({type:name(mobInputs[id].picker),fields:{MOB:value}});
             const fromMobType = (value,id) => {
-                const {picker,choices} = mobInputs[id];
-                if (typeof value !== 'string') return {...(choices.length ? {
-                    shadow:{type:name(picker),fields:{MOB:choices.includes('chicken') ? 'chicken' : choices[0]}}
-                } : {}),...fromText(value)};
-                return choices.includes(value) ? {shadow:{type:name(picker),fields:{MOB:value}}} : shadowLiteral(value,'text');
+                const key = mobChoice(id,value);
+                if (key != null || (value === '' && !mobInputs[id].choices.length)) return {shadow:mobShadow(id,key ?? mobDefault(id))};
+                // Keep typed or computed values without losing the dropdown underneath.
+                const text = fromText(value);
+                return {shadow:mobShadow(id),block:text.block ?? text.shadow};
             };
             const numericSocket = (value,initial) => ({...numberShadow(initial),...fromNumber(value)});
             const toolBlock = (id,fields,inputs) => {
@@ -1810,8 +1822,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     .filter(field => field.kind === 'action-message' && typeof field.initial === 'string')
                     .map(field => ['ACTION_'+field.id,effectAction(id) && field.id === 'effect'
                         ? fromEffectText(field.initial,id === 'effect')
-                        : mobInputs[id]?.field === field.id ? fromMobType(mobInputs[id].choices.includes(field.initial)
-                            ? field.initial : mobInputs[id].choices[0] || field.initial,id)
+                        : mobInputs[id]?.field === field.id ? {shadow:mobShadow(id,mobChoice(id,field.initial) ?? mobDefault(id))}
                         : shadowLiteral(field.initial,'text')]));
                 const sockets = {...textDefaults,...effectDefaults,...inputs};
                 return {kind:'block',type:name(id),...(fields ? {fields} : {}),
@@ -2371,11 +2382,27 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     out.inputs[oldNumber] ??= numberShadow(number);
                     out.fields = otherFields;
                 }
-                if (restore && id === 'spawn-custom-mob' && typeof out.fields?.['custom-id'] === 'string') {
-                    const {'custom-id':mob,...otherFields} = out.fields;
+                if (restore && mobInputs[id]) {
+                    const {field,picker} = mobInputs[id];
+                    const socket = 'ACTION_'+field;
+                    const saved = data.inputs?.[socket]?.shadow;
+                    const legacyValue = out.fields?.[field];
                     out.inputs ??= {};
-                    out.inputs['ACTION_custom-id'] ??= fromMobType(mob,id);
-                    out.fields = otherFields;
+                    if (!out.inputs[socket] && typeof legacyValue === 'string')
+                        out.inputs[socket] = fromMobType(legacyValue,id);
+                    else if (saved && ['text','literal',picker].includes(saved.type)) {
+                        const value = saved.type === picker ? saved.fields?.MOB : saved.fields?.TEXT;
+                        if (typeof value === 'string') {
+                            const restored = fromMobType(value,id);
+                            const connected = out.inputs[socket]?.block;
+                            out.inputs[socket] = connected ? {...restored,block:connected} : restored;
+                        }
+                    }
+                    out.inputs[socket] ??= {shadow:mobShadow(id)};
+                    if (Object.hasOwn(out.fields ?? {},field)) {
+                        const {[field]:unused,...rest} = out.fields;
+                        out.fields = rest;
+                    }
                 }
                 if (restore && effectAction(id) && out.fields) {
                     const fields={...out.fields};

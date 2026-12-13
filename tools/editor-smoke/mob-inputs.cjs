@@ -35,10 +35,10 @@ const path = require('node:path');
       ]}]}];
       const attributes = {'$root-type':'attached-events','$root-context':'ATTACHED_ROOT','$catalogue':JSON.stringify(spec),
         '$vanilla-mob-choices':'["chicken","axolotl"]','$custom-mob-choices':'["lab/friendly-zombie","events/snowman"]'};
-      function open(data) {
+      function open(data,draft = null) {
         document.querySelector('main').innerHTML=editor.render({attributes},data,' name="rules"','');
         const root=document.querySelector('[data-rule-list]');
-        editor.bind(root);
+        editor.bind(root,draft);
         return [Blockly.getMainWorkspace(),root.querySelector('[name=rules]')];
       }
       const [ws,input] = open(program);
@@ -52,10 +52,9 @@ const path = require('node:path');
         throw Error('Dropdowns did not load');
       if (!one.getInputTargetBlock('POSITION').getInputTargetBlock('STEPS').isShadow())
         throw Error('Typed default step missing');
-      const types=Object.keys(Blockly.Blocks);
-      const type = label => types.find(name=>/^sc_rule_\d+_$/.test(name.slice(0,-label.length)) && name.endsWith(label));
       const replacement = (block,socket,label,field,value) => {
-        const chip=ws.newBlock(type(label));
+        const prefix=block.type.match(/^sc_rule_\d+_/)[0];
+        const chip=block.workspace.newBlock(prefix+label.replaceAll('-','_'));
         chip.initSvg();
         chip.setFieldValue(value,field);
         const connection=block.getInput(socket).connection;
@@ -80,6 +79,39 @@ const path = require('node:path');
       const error=input2.ruleSync();
       const [roundTrip]=JSON.parse(input2.value)[0].children;
       reopened.dispose();
+
+      // Older local drafts used a dropdown for vanilla or a plain field for custom mobs.
+      const legacyDraft={blocks:[
+        {x:24,y:32,block:{type:'spawn-mob',fields:{mob:'Minecraft:Axolotl'}}},
+        {x:24,y:88,block:{type:'spawn-custom-mob',inputs:{'ACTION_custom-id':{
+          shadow:{type:'text',fields:{TEXT:'events/snowman'}}
+        }}}}
+      ]};
+      const [recovered] = open(program,legacyDraft);
+      const [legacyVanilla,legacyCustom]=recovered.getTopBlocks(true);
+      for (const [block,socket,expected] of [
+        [legacyVanilla,'ACTION_mob','axolotl'],[legacyCustom,'ACTION_custom-id','events/snowman']
+      ]) {
+        const picker = block.getInputTargetBlock(socket);
+        const field = picker.getField('MOB');
+        if (!field || field.getValue()!==expected) throw Error('Draft lost its mob dropdown: '+socket);
+        field.showEditor_();
+        const selected = [...document.querySelectorAll('.blocklyMenuItem')].some(item=>item.textContent.includes(expected));
+        if (!selected) throw Error('The mob menu did not open: '+socket);
+        Blockly.DropDownDiv.hideWithoutAnimation();
+      }
+      recovered.dispose();
+
+      attributes['$custom-mob-choices']='[]';
+      const [empty] = open(program,{blocks:[{x:24,y:32,block:{type:'spawn-custom-mob'}}]});
+      const unset = empty.getTopBlocks(true)[0];
+      const picker = unset.getInputTargetBlock('ACTION_custom-id');
+      if (picker.getField('MOB')?.getOptions()[0]?.[0] !== 'No custom mobs loaded')
+        throw Error('An empty custom mob catalogue hid the dropdown');
+      replacement(unset,'ACTION_custom-id','text','TEXT','events/snowman');
+      if (!unset.getInput('ACTION_custom-id').connection.getShadowState())
+        throw Error('Replacing the picker removed its fallback dropdown');
+      empty.dispose();
       return {error,children:roundTrip.children};
     });
     assert.equal(verified.error,'');
