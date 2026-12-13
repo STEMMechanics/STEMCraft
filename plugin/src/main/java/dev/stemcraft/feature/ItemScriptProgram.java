@@ -656,7 +656,7 @@ final class ItemScriptProgram {
             return (ctx,frame) -> RuleMobActions.run(action,args,key -> entity(key,ctx,frame),
                 args.get("position") instanceof Map<?,?> pos ? location(pos,ctx,frame) : null,
                 key -> ctx.player() == null ? null : key.startsWith("held-off") ? ctx.player().getInventory().getItemInOffHand() : ctx.player().getInventory().getItemInMainHand(),
-                ctx.player(),raw -> textValue(raw,ctx,frame));
+                ctx.player(),raw -> textValue(raw,ctx,frame),raw -> numberValue(raw,ctx,frame));
         }
         for (String action : RuleWorldActions.ACTIONS) if (block.containsKey(action)) {
             keys(block,at,Set.of(action));

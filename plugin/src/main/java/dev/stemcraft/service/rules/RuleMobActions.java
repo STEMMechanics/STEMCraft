@@ -90,10 +90,15 @@ public final class RuleMobActions {
             }
             case "tag-mob" -> Map.of("subject",who,"tag",groupTag(args.get("tag")));
             case "scale-mob" -> {
-                if (!(args.get("scale") instanceof Number n) || !Double.isFinite(n.doubleValue())
-                    || n.doubleValue() < .5 || n.doubleValue() > 2)
+                Object raw = args.get("scale");
+                if (raw instanceof Number n && !validScale(n.doubleValue()))
                     throw new IllegalArgumentException("Choose a mob scale from 0.5 to 2.");
-                yield Map.of("subject",who,"scale",n.doubleValue());
+                Object size = item ? RuleExpressions.basicNumber(raw) : RuleExpressions.numberOperand(raw,(op,reporter,input) -> {
+                    if (Set.of("damage","applied-damage","entry-count","player-health","player-max-health","world-time").contains(reporter))
+                        return reporter;
+                    throw new IllegalArgumentException("Connect a number or a maths block for mob size.");
+                });
+                yield Map.of("subject",who,"scale",size);
             }
             case "size-slime" -> {
                 if (!(args.get("size") instanceof Number n) || n.doubleValue() != n.intValue() || n.intValue() < 1 || n.intValue() > 4)
@@ -125,7 +130,7 @@ public final class RuleMobActions {
             spec("calm-mob","calm",contexts,field("subject","","mob-reference")),
             spec("wake-mob","wake up",contexts,field("subject","","mob-reference")),
             spec("scale-mob","set size of",contexts,field("subject","","mob-reference"),
-                Map.of("id","scale","label","to","kind","number","initial",2,"min",.5,"max",2,"precision",.25)),
+                Map.of("id","scale","label","to","kind","number-value","initial",2)),
             spec("tag-mob","tag",contexts,field("subject","","mob-reference"),
                 Map.of("id","tag","label","as","kind","text","initial","lantern-group")));
     }
@@ -205,6 +210,12 @@ public final class RuleMobActions {
     public static void run(String action,Map<String,Object> args,Function<String,Entity> entities,
                            RulePositions.Point point,Function<String,ItemStack> stacks,Entity actor,
                            Function<Object,String> text) {
+        run(action,args,entities,point,stacks,actor,text,input -> input instanceof Number n ? n.doubleValue() : Double.NaN);
+    }
+
+    public static void run(String action,Map<String,Object> args,Function<String,Entity> entities,
+                           RulePositions.Point point,Function<String,ItemStack> stacks,Entity actor,
+                           Function<Object,String> text,java.util.function.ToDoubleFunction<Object> number) {
         Entity subject = entities.apply((String)args.get("subject"));
         if (!exists(subject)) throw new IllegalArgumentException("That entity is no longer available. Check that it exists first.");
         switch (action) {
@@ -237,12 +248,12 @@ public final class RuleMobActions {
                 if ("dismount-entity".equals(action)) mount.removePassenger(subject);
                 else if (!mount.addPassenger(subject)) throw new IllegalArgumentException("That rider could not mount the mob.");
             }
-            default -> changeOwnedMob(action,args,subject,point,actor,text);
+            default -> changeOwnedMob(action,args,subject,point,actor,text,number);
         }
     }
 
     private static void changeOwnedMob(String action,Map<String,Object> args,Entity subject,RulePositions.Point point,Entity actor,
-                                       Function<Object,String> text) {
+                                       Function<Object,String> text,java.util.function.ToDoubleFunction<Object> number) {
         if (!(subject instanceof org.bukkit.entity.Mob mob) || !RuleMobSpawns.owns(mob,actor)) return;
         if (actor != null && (!actor.getWorld().equals(mob.getWorld()) || actor.getLocation().distanceSquared(mob.getLocation()) > 256))
             return;
@@ -279,7 +290,10 @@ public final class RuleMobActions {
                 if ("calm-mob".equals(action) && mob.getTarget() != null) mob.setTarget(null);
                 mob.setAware("wake-mob".equals(action));
             }
-            case "scale-mob" -> scale(mob,((Number)args.get("scale")).doubleValue());
+            case "scale-mob" -> {
+                double requested = number.applyAsDouble(args.get("scale"));
+                if (validScale(requested)) scale(mob,requested);
+            }
             case "tag-mob" -> mob.getPersistentDataContainer().set(TAG,org.bukkit.persistence.PersistentDataType.STRING,(String)args.get("tag"));
             case "remove-script-mob" -> {
                 if (mob.getPassengers().isEmpty() && !mob.isInsideVehicle()) mob.remove();
@@ -288,6 +302,10 @@ public final class RuleMobActions {
         }
     }
 
+
+    static boolean validScale(double size) {
+        return Double.isFinite(size) && size >= .5 && size <= 2;
+    }
 
     private static void scale(org.bukkit.entity.Mob mob,double scale) {
         var attribute = mob.getAttribute(org.bukkit.attribute.Attribute.SCALE);

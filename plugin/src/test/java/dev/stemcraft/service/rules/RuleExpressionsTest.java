@@ -85,4 +85,19 @@ class RuleExpressionsTest {
         assertEquals("world", RuleExpressions.worldValue("world",ignored -> fail()));
         assertNull(RuleExpressions.worldValue(operand,ignored -> "not a world id"));
     }
+    @Test
+    void mobScaleAcceptsNumberBlocksAndKeepsRangeLimits() {
+        var half = Map.of("reporter","arithmetic","operator","divide","left",1,"right",2);
+        for (boolean item : new boolean[]{false,true}) {
+            var arguments = RuleMobActions.validate("scale-mob",Map.of("subject","mob","scale",half),item);
+            assertEquals(.5,RuleExpressions.numberValue(arguments.get("scale"),ignored -> Double.NaN));
+            assertEquals(2.0,RuleMobActions.validate("scale-mob",Map.of("subject","mob","scale",2),item).get("scale"));
+            assertThrows(IllegalArgumentException.class,
+                () -> RuleMobActions.validate("scale-mob",Map.of("subject","mob","scale",2.1),item));
+        }
+        assertTrue(RuleMobActions.validScale(2));
+        assertFalse(RuleMobActions.validScale(2.01));
+        assertFalse(RuleMobActions.validScale(.49));
+        assertFalse(RuleMobActions.validScale(Double.NaN));
+    }
 }

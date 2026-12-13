@@ -936,7 +936,9 @@ final class ConsumableScriptInterpreter<P> {
                     RuleMobActions.run(block.type(),block.args(),key -> entity(key,owner,target,values,entry),point,
                         key -> itemStack(key,owner,target,values),entity("owner",owner,target,values,entry),
                         raw -> RuleExpressions.textValue(raw,objectValues(owner,target,brokenBlock,heldTool,values,entry,lists),
-                            n -> number(n,owner,target,lists,values,entry)));
+                            n -> number(n,owner,target,lists,values,entry)),
+                        raw -> RuleExpressions.numberValue(raw,n -> number(n,owner,target,lists,values,entry),
+                            objectValues(owner,target,brokenBlock,heldTool,values,entry,lists)));
                 }
                 case RuleInventory.DROP -> {
                     double amount = RuleExpressions.numberValue(block.args().get("amount"),

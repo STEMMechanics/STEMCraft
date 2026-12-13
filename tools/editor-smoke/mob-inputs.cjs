@@ -9,7 +9,7 @@ const path = require('node:path');
     await page.setContent('<main style="width:1000px"></main>');
     for (const file of ['vendor/blockly/blockly_compressed.js','vendor/blockly/en.js','rules-editor.js'])
       await page.addScriptTag({path:path.resolve(__dirname,'../../plugin/src/main/resources/www/assets',file)});
-    const verified = await page.evaluate(() => {
+    const verified = await page.evaluate(async () => {
       let id = 0;
       const esc = text => String(text).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
       const editor = STEMCraftRulesEditor({esc,iconSvg:()=>'',updateMessage:'',nextId:()=>++id});
@@ -19,6 +19,8 @@ const path = require('node:path');
         ...[['spawn-mob','mob','chicken'],['spawn-custom-mob','custom-id','lab/friendly-zombie']].map(([id,key,initial])=>
           ({id,label:id==='spawn-mob'?'spawn':'spawn custom mob',category:'mobs',contexts:['DAMAGE'],children:'',fields:[
             {id:key,kind:'action-message',initial},{id:'position',kind:'position'}]})),
+        {id:'scale-mob',label:'set size of',category:'mobs',contexts:['DAMAGE'],children:'',fields:[
+          {id:'subject',kind:'mob-reference'},{id:'scale',kind:'number-value',initial:2}]},
         {id:'tag-mob',label:'tag',category:'mobs',contexts:['DAMAGE'],children:'',fields:[
           {id:'subject',kind:'mob-reference'},{id:'tag',label:'as',kind:'text',initial:'wave-one'}]},
         {id:'tell',label:'tell',category:'target',contexts:['DAMAGE'],children:'',fields:[
@@ -33,7 +35,8 @@ const path = require('node:path');
         {type:'tell',recipients:{kind:'players-in-world',world:'creative'},'message-type':'warning',message:'Hello'},
         {type:'tell',recipients:{kind:'players-in-range',radius:5,'exclude-owner':false,position:pos},message:'Hello'},
         {type:'tell',recipients:{kind:'players-in-range',radius:4,'exclude-owner':true,position:pos},message:'Hello'},
-        {type:'say',message:'Legacy private message'}
+        {type:'say',message:'Legacy private message'},
+        {type:'scale-mob',subject:'spawn:spawn-a',scale:2}
       ]}]}];
       const attributes = {'$root-type':'attached-events','$root-context':'ATTACHED_ROOT','$catalogue':JSON.stringify(spec),
         '$vanilla-mob-choices':'["chicken","axolotl"]','$custom-mob-choices':'["lab/friendly-zombie","events/snowman"]'};
@@ -82,6 +85,13 @@ const path = require('node:path');
       replacement(join,'other','text','TEXT','tive');
       replacement(rangeSay.getInputTargetBlock('RECIPIENTS'),'RADIUS','number','NUMBER','9');
       replacement(rangeSay.getNextBlock().getInputTargetBlock('RECIPIENTS'),'RADIUS','number','NUMBER','10');
+      const size=rangeSay.getNextBlock().getNextBlock().getNextBlock();
+      if (size.getInputTargetBlock('NUMBER')?.getFieldValue('NUMBER')!==2) throw Error('The typed size did not reopen');
+      const divide=ws.newBlock(size.type.match(/^sc_rule_\d+_/)[0]+'arithmetic_divide');
+      divide.initSvg();
+      size.getInput('NUMBER').connection.connect(divide.outputConnection);
+      replacement(divide,'LEFT','number','NUMBER','3');
+      replacement(divide,'RIGHT','number','NUMBER','2');
       const err=input.ruleSync();
       if (err) throw Error(err);
       const saved=JSON.parse(input.value);
@@ -92,8 +102,16 @@ const path = require('node:path');
       const blocks=toolbox.getFlyout().getWorkspace().getAllBlocks(false);
       if (blocks.length < 10 || blocks.some(block=>!block.getTooltip()?.trim()))
         throw Error('A block in the drawer is missing hover help');
-      if (!blocks.find(block=>block.type.endsWith('_tag_mob'))?.getTooltip().includes('hidden tag'))
-        throw Error('Tag as does not explain what it changes');
+      const tag=blocks.find(block=>block.type.endsWith('_tag_mob'));
+      if (!tag?.getTooltip().includes('hidden tag')) throw Error('Tag as does not explain what it changes');
+      const path=tag.getSvgRoot().querySelector('.blocklyPath');
+      for(const type of ['pointerover','pointermove'])
+        path.dispatchEvent(new PointerEvent(type,{bubbles:true,clientX:120,clientY:120}));
+      await new Promise(resolve=>setTimeout(resolve,1000));
+      const tooltip=document.querySelector('.blocklyTooltipDiv');
+      if (getComputedStyle(tooltip).display==='none' || !tooltip.textContent.includes('hidden tag'))
+        throw Error('Tag as did not show its help on hover in the drawer');
+      path.dispatchEvent(new PointerEvent('pointerout',{bubbles:true}));
       const error=input2.ruleSync();
       const [roundTrip]=JSON.parse(input2.value)[0].children;
       reopened.dispose();
@@ -148,6 +166,7 @@ const path = require('node:path');
     assert.equal(verified.children[5].recipients.radius,10);
     assert.equal(verified.children[5].recipients['exclude-owner'],true);
     assert.deepEqual(verified.children[6].recipients,{kind:'player'});
+    assert.deepEqual(verified.children[7].scale,{reporter:'arithmetic',operator:'divide',left:3,right:2});
     console.log('Both spawn dropdowns accept Text and keep their chips at the end; distance and range sockets round-trip.');
   } finally { await browser.close(); }
 })().catch(error=>{console.error(error);process.exitCode=1;});

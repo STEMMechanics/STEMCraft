@@ -138,7 +138,18 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
         'colour-sheep':'Changes the wool colour of a sheep spawned by a script. Connect a name like white or light blue.',
         'navigate-mob':'Asks the mob to walk toward a location. It may stop if it cannot find a path.',
         'tag-mob':'Gives a mob one hidden tag, such as wave-one. Use tag of to read it later. This replaces its previous tag and does not change its name in Minecraft.',
-        'scale-mob':'Changes a mob’s size using Minecraft’s Scale attribute. Slime size and splitting are separate.',
+        'scale-mob':'Set a mob’s size from 0.5 (half size) to 2 (double size). Type a number or connect a Number block. Works on mobs spawned by your script. A mob won’t grow into solid blocks.',
+        'size-slime':'Choose a slime or magma cube size from 1 to 4. This changes its Minecraft size, not just its appearance.',
+        'glow-mob':'Add the Minecraft glowing outline so players can see this mob through blocks.',
+        'stop-glowing-mob':'Remove the glowing outline from this mob.',
+        'baby-mob':'Make the connected mob a baby if that mob has a baby form. The same mob chip still points to it.',
+        'adult-mob':'Make the connected mob an adult if that mob can grow up.',
+        'mount-entity':'Put the first mob or player on the second entity as a rider.',
+        'dismount-entity':'Take the rider off the connected mount.',
+        'burn-in-sunlight':'Allow this zombie to burn in direct sunlight again.',
+        'no-sunlight-burning':'Stop this zombie from burning in sunlight.',
+        'calm-mob':'Clear this mob’s target and pause its AI so it no longer chases or wanders.',
+        'wake-mob':'Turn this mob’s AI back on after calming it.',
         'mob-exists':'True if this mob is still in the world and alive. False if it died, despawned or failed to spawn.',
         'mobs-in-range':'Makes a list of mobs within the given number of blocks from a location.',
         'npc-name':'Gets the name shown for this NPC.',
@@ -1211,7 +1222,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         number.appendField('for');
                         this.appendDummyInput().appendField('seconds');
                     }
-                    if (['set-stack-amount','set-player-air','set-player-food'].includes(spec.id)) number.appendField('to');
+                    if (['set-stack-amount','set-player-air','set-player-food','scale-mob'].includes(spec.id)) number.appendField('to');
                     if (spec.id === 'pull-player') number.appendField('strength');
                     if (spec.id === 'set-player-on-fire') {
                         number.appendField('on fire for');
@@ -1913,6 +1924,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         : spec.id === 'repeat-times' ? toolBlock(spec.id,null,{NUMBER:numberShadow(6)})
                         : spec.id === 'pull-player' ? toolBlock(spec.id,null,{NUMBER:numberShadow(1)})
                         : spec.id === 'set-stack-amount' ? toolBlock(spec.id,null,{NUMBER:numberShadow(0)})
+                        : spec.id === 'scale-mob' ? toolBlock(spec.id,null,{NUMBER:numberShadow(2)})
                         : spec.id === 'set-player-on-fire' ? toolBlock(spec.id,null,{NUMBER:numberShadow(5)})
                         : ['set-player-air','set-player-food'].includes(spec.id)
                             ? toolBlock(spec.id,null,{NUMBER:numberShadow(spec.id==='set-player-air' ? 300 : 20)})
@@ -2439,6 +2451,12 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         out.inputs[axis] ??= coordinateShadow(axis,fields[axis]);
                         delete fields[axis];
                     }
+                    out.fields=fields;
+                }
+                if (restore && id === 'scale-mob' && Number.isFinite(out.fields?.scale)) {
+                    const {scale,...fields} = out.fields;
+                    out.inputs ??= {};
+                    out.inputs.NUMBER ??= numberShadow(scale);
                     out.fields=fields;
                 }
                 const oldNumber = ({'in-front':'STEPS','mobs-in-range':'RADIUS','players-in-range':'RADIUS','other-players-in-range':'RADIUS'})[id];
