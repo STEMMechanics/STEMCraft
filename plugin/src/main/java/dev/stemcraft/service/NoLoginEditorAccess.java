@@ -26,7 +26,7 @@ final class NoLoginEditorAccess {
         String suppliedOrigin = request.firstHeader("Origin");
         if ((!get || suppliedOrigin != null) && !origin.equals(suppliedOrigin)) return false;
         String path = request.path();
-        if (get && (PAGE.equals(path) || (PAGE + "/").equals(path))) return true;
+        if (get && (PAGE.equals(path) || (PAGE + "/").equals(path) || EditorWebServiceImpl.BLOCK_REFERENCE_PATH.equals(path))) return true;
         if (!path.startsWith(PAGE + "/api/") || (PAGE + "/api/events").equals(path)) return false;
 
         // Private HTTP origins may not provide Fetch Metadata. The custom header

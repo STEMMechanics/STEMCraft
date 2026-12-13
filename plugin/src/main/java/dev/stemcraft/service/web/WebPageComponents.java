@@ -31,7 +31,7 @@ public final class WebPageComponents {
     private WebPageComponents() { }
 
     public static final List<String> VERSIONED_EDITOR_ASSETS = List.of("editor.js", "editor.css", "site.css", "rules-editor.js",
-        "rules-editor.css", "logo-wide.png", "logo-square.png", "console.js", "console.css", "vendor/blockly/blockly_compressed.js", "vendor/blockly/en.js");
+        "rules-editor.css", "block-reference.js", "block-reference.css", "logo-wide.png", "logo-square.png", "console.js", "console.css", "vendor/blockly/blockly_compressed.js", "vendor/blockly/en.js");
     private static final String EDITOR_VERSION = hashEditorAssets();
 
     public static String editorVersion() {
@@ -217,6 +217,27 @@ public final class WebPageComponents {
                 .child(node("script").attr("src", editorAsset("rules-editor.js")).attr("defer", "defer"))
                 .child(node("script").attr("src", editorAsset("editor.js")).attr("defer", "defer")));
         return "<!doctype html>\n" + document.render();
+    }
+
+    public static @NotNull String blockReferencePage(@NotNull String profilesJson) {
+        return "<!doctype html>\n" + node("html").attr("lang", "en")
+            .child(head("ScriptBlocks Reference", false, false)
+                .child(node("link").attr("rel", "stylesheet").attr("href", editorAsset("site.css")))
+                .child(node("link").attr("rel", "stylesheet").attr("href", editorAsset("block-reference.css"))))
+            .child(node("body").attr("class", "block-reference")
+                .child(node("main").attr("id", "block-reference").attr("data-profiles", profilesJson)
+                    .child(node("p").attr("class", "reference-eyebrow").text("STEMCraft · ScriptBlocks"))
+                    .child(node("h1").text("Block reference"))
+                    .child(node("p").text("Find what a block does, what fits in its slots, what it gives back and which editors can use it."))
+                    .child(node("p").attr("class", "reference-tip").text("Looking for Wait? Use Control in a regular custom item, such as an emerald, under When player uses this item. It isn’t a potion, armour, sword or shield block."))
+                    .child(node("div").attr("id", "reference-filters"))
+                    .child(node("p").attr("id", "reference-status").attr("role", "status").text("Loading blocks…"))
+                    .child(node("div").attr("id", "reference-results")))
+                .child(node("script").attr("src", editorAsset("vendor/blockly/blockly_compressed.js")).attr("defer", "defer"))
+                .child(node("script").attr("src", editorAsset("vendor/blockly/en.js")).attr("defer", "defer"))
+                .child(node("script").attr("src", editorAsset("rules-editor.js")).attr("defer", "defer"))
+                .child(node("script").attr("src", editorAsset("block-reference.js")).attr("defer", "defer")))
+            .render();
     }
 
     private static @NotNull Node sidebarVersion(@NotNull String pluginVersion) {

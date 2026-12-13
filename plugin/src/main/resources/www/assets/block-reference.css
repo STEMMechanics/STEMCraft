@@ -1,0 +1,24 @@
+.block-reference { margin:0; }
+.block-reference main { width:min(100% - 2rem, 80rem); margin:clamp(1rem, 4vw, 3rem) auto; }
+.block-reference h1 { margin:.35rem 0 .75rem; }
+.reference-eyebrow { color:var(--accent-strong); font-size:.85rem; font-weight:700; margin:0; }
+.reference-tip { padding:.8rem 1rem; border-inline-start:3px solid var(--accent-strong); background:var(--accent-soft); }
+#reference-filters { display:grid; grid-template-columns:minmax(12rem, 2fr) repeat(2,minmax(9rem, 1fr)); gap:.8rem; }
+#reference-filters label { display:grid; gap:.35rem; font-size:.875rem; font-weight:650; }
+#reference-filters :is(input,select) { min-width:0; width:100%; }
+#reference-status { color:var(--muted); }
+.reference-table { overflow:auto; border:1px solid var(--line); border-radius:.6rem; background:var(--surface); }
+.reference-table table { width:100%; min-width:55rem; border-collapse:collapse; text-align:start; line-height:1.42; }
+.reference-table :is(th,td) { padding:.65rem .8rem; border-bottom:1px solid var(--line); vertical-align:top; text-align:start; }
+.reference-table thead { background:var(--surface-soft); }
+.reference-table tbody th { width:20%; overflow-wrap:anywhere; }
+.reference-table td:nth-child(2) { width:32%; }
+.reference-table td:last-child { width:18%; }
+.reference-table small { display:block; margin-top:.25rem; color:var(--muted); font-weight:400; }
+.reference-table tr:last-child > * { border-bottom:0; }
+.reference-workbench { position:fixed; inset:0 auto auto -3000px; width:900px; height:550px; pointer-events:none; visibility:hidden; }
+.reference-workbench .blockly-stem-mount { width:850px; height:480px; }
+@media (max-width:42rem) {
+    #reference-filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    #reference-filters label:first-child { grid-column:1/-1; }
+}

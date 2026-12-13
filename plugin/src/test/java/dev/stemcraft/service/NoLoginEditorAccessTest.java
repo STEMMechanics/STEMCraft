@@ -52,6 +52,15 @@ class NoLoginEditorAccessTest {
     }
 
     @Test
+    void blockReferenceCanOpenInANewTabWithoutOpeningAnotherNoLoginRoute() {
+        var listener = listener("192.168.50.10");
+        assertTrue(allowed("GET", "/editor/block-reference", PEER, Map.of(), listener, ""));
+        assertFalse(allowed("POST", "/editor/block-reference", PEER, Map.of("Origin", ORIGIN), listener, ""));
+        assertFalse(allowed("GET", "/editor/block-reference/extra", PEER, Map.of(), listener, ""));
+        assertFalse(allowed("GET", "/editor/block-reference", PEER, Map.of("Host", "wrong.example"), listener, ""));
+    }
+
+    @Test
     void acceptsIpv6AndPublicBindWithoutRequiringClientSubnets() {
         assertTrue(allowed("GET", "/editor", "/[2001:db8::42]:52000", Map.of("Host", "[fd12:3456::10]:8950"),
             listener("fd12:3456::10"), ""));

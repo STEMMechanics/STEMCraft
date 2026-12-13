@@ -539,6 +539,7 @@
         tree: 'M12 3 5 10h4l-5 6h6v5h4v-5h6l-5-6h4l-7-7Z',
         undo: 'M9 14 4 9l5-5M4 9h10a5 5 0 0 1 0 10h-3',
         'add-note': 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v8l-8 8H9Zm4 0v-6a2 2 0 0 1 2-2h6M7 8h6m-3-3v6',
+        help: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm-2.4 6.5a2.5 2.5 0 1 1 4 2c-1 .65-1.6 1.1-1.6 2.2m0 3.3h.01',
         'expand-corners': 'M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4',
         'shrink-corners': 'M4 8h4V4m12 4h-4V4M8 20v-4H4m12 4v-4h4',
         'arrow-left': 'M19 12H5m7-7-7 7 7 7',

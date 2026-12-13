@@ -31,6 +31,8 @@ import dev.stemcraft.api.service.editor.WebViewDataEditor;
 import dev.stemcraft.api.service.editor.WebViewDocumentPicker;
 import dev.stemcraft.api.service.editor.WebViewEmpty;
 import dev.stemcraft.api.service.editor.WebViewField;
+import dev.stemcraft.api.service.rules.ScriptContext;
+import dev.stemcraft.service.rules.ScriptBlockReference;
 import dev.stemcraft.api.service.editor.WebViewFields;
 import dev.stemcraft.api.service.editor.WebViewForm;
 import dev.stemcraft.api.service.editor.WebViewItem;
@@ -86,6 +88,7 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
     private static final String EDITOR_PATH = "/editor";
     private static final String SESSION_COOKIE_NAME = "stemcraft_editor_session";
     private static final long SESSION_COOKIE_MAX_AGE_SECONDS = TimeUnit.DAYS.toSeconds(30);
+    static final String BLOCK_REFERENCE_PATH = EDITOR_PATH + "/block-reference";
     private static final String LOCAL_LOGIN_PATH = EDITOR_PATH + "/local-login";
     private static final long LOCAL_SESSION_SECONDS = TimeUnit.HOURS.toSeconds(1);
     private static final Set<String> LOCAL_MODULES = Set.of("quests", "items", "loot", "packs", "components", "worlds", "server", "scope-scripts", MinigameSettingsEditor.ID, ServerSettingsEditor.ID, PlayerScriptEditor.ID);
@@ -390,6 +393,7 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
         String path = request.path();
         if (path.equals(LocalEditorConsole.PATH) || path.startsWith(LocalEditorConsole.PATH + "/"))
             return handleConsole(request);
+        if (BLOCK_REFERENCE_PATH.equals(path)) return blockReference(request);
         if (LOCAL_LOGIN_PATH.equals(path)) return handleLocalLogin(request);
         if (path.equals(EDITOR_PATH) || path.equals(EDITOR_PATH + "/")) {
             Session session = requestSession(request);
@@ -496,6 +500,35 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
         }
     }
 
+    private Object blockReference(WebServiceRequest request) {
+        if (!"GET".equalsIgnoreCase(request.method()))
+            return response(new EditorWebResponse(405, "text/plain; charset=utf-8", "Method not allowed"), Map.of("Allow", "GET"));
+        if (requestSession(request) == null)
+            return response(new EditorWebResponse(403, "text/plain; charset=utf-8", "Open the editor and sign in to view the block reference."));
+        try {
+            return onServerThread(() -> {
+                var scripts = api.rules().scriptBlocks();
+                var fields = ScriptBlockReference.itemAndMobProfiles(scripts);
+                fields.put("World", ScopeScriptBlocks.workspace(api, ScopeScriptBlocks.WORLD,
+                    new ScriptContext("minecraft:world", "reference", Set.of("world")), List.of()));
+                fields.put("Server", ScopeScriptBlocks.workspace(api, ScopeScriptBlocks.SERVER,
+                    new ScriptContext("minecraft:server", "reference", Set.of()), List.of()));
+                fields.put("Player", ScopeScriptBlocks.workspace(api, ScopeScriptBlocks.PLAYER,
+                    new ScriptContext("minecraft:player", "reference",
+                        Set.of("player", "block", "mob", "location", "from", "to")), List.of()));
+                var citizens = ScriptBlockReference.citizens(scripts);
+                if (citizens != null) fields.put("Citizens NPC", citizens);
+                Map<String, Map<String, String>> profiles = new LinkedHashMap<>();
+                fields.forEach((name, field) -> profiles.put(name, field.attributes()));
+                return response(new EditorWebResponse(200, "text/html; charset=utf-8",
+                    WebPageComponents.blockReferencePage(GSON.toJson(profiles))), Map.of("X-Frame-Options", "DENY"));
+            });
+        } catch (Exception exception) {
+            plugin.getLogger().log(Level.WARNING, "Could not open the ScriptBlocks reference.", exception);
+            return response(new EditorWebResponse(500, "text/plain; charset=utf-8", "The ScriptBlocks reference could not open."));
+        }
+    }
+
     private boolean consoleAvailable(WebServiceRequest request) {
         WebServiceImpl web = plugin.web();
         return consoleEnabled && web != null && directLocalTransport(request, web.localEditorOrigin());
@@ -596,7 +629,7 @@ public final class EditorWebServiceImpl extends BaseService implements EditorWeb
 
     private static boolean isPreviewPath(String path) {
         if (EDITOR_PATH.equals(path) || (EDITOR_PATH + "/").equals(path)
-            || (EDITOR_PATH + "/api/modules").equals(path)) return true;
+            || BLOCK_REFERENCE_PATH.equals(path) || (EDITOR_PATH + "/api/modules").equals(path)) return true;
         return OPEN_PREVIEW.modules().stream().anyMatch(id -> (EDITOR_PATH + "/api/" + id + "/view").equals(path));
     }
 

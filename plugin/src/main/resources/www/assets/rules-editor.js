@@ -104,6 +104,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             '<section class="blockly-studio"><div class="blockly-stem-toolbar"><span class="blockly-stem-controls">' +
             (disabled ? '' : toolbarButton('undo','Undo','undo','disabled') +
             (supportsNotes(options) ? toolbarButton('add-note','Add note','add-note') : '')) +
+            '<a class="button small icon-button" href="/editor/block-reference" target="_blank" rel="noopener" ' +
+            'aria-label="Block reference (opens in a new tab)" title="Block reference">'+iconSvg('help')+'</a>' +
             toolbarButton('expand','Fullscreen','expand-corners','aria-pressed="false"')+'</span></div>' +
             '<div class="blockly-stem-canvas"><div class="blockly-stem-mount" aria-label="Rules workspace"></div>' +
             (disabled ? '' : '<div class="stem-palette-search" data-rule-search hidden><input type="search" ' +
@@ -310,7 +312,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
         });
     }
 
-    function bind(root, localDraft = null) {
+    function bind(root, localDraft = null, collectReference = null) {
         const B = window.Blockly;
         const input = root.querySelector('input[type=hidden]');
         const studio = root.querySelector('.blockly-studio');
@@ -2084,6 +2086,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         : spec.id === 'leave-flame' ? toolBlock(spec.id,null,{NUMBER:numberShadow(2)})
                         : ['drop-item-at','add-round-points'].includes(spec.id) ? toolBlock(spec.id,null,{NUMBER:numberShadow(1)})
                         : spec.id === 'repeat-times' ? toolBlock(spec.id,null,{NUMBER:numberShadow(6)})
+                        : spec.id === 'wait' ? toolBlock(spec.id,null,{NUMBER:numberShadow(1)})
                         : spec.id === 'pull-player' ? toolBlock(spec.id,null,{NUMBER:numberShadow(1)})
                         : spec.id === 'set-stack-amount' ? toolBlock(spec.id,null,{NUMBER:numberShadow(0)})
                         : spec.id === 'scale-mob' ? toolBlock(spec.id,null,{NUMBER:numberShadow(2)})
@@ -2187,6 +2190,87 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 move:{scrollbars:true,drag:true,wheel:true},
                 zoom:{controls:true,wheel:false,startScale:0.72,minScale:0.45,maxScale:1.6,scaleSpeed:1.15}
             });
+            if (collectReference) {
+                const entries = new Map();
+                const add = (category, definition) => {
+                    if (!definition?.type || entries.has(definition.type)) return;
+                    entries.set(definition.type, {category, definition});
+                    for (const socket of Object.values(definition.inputs || {})) {
+                        for (const part of [socket.shadow, socket.block]) {
+                            const id = exactBlockIds.get(part?.type);
+                            // Coordinate inputs use individual styled copies of Number.
+                            if (part && !id?.startsWith('coordinate-number-'))
+                                add(id?.includes('choice') || id?.includes('picker') ? category : 'Values', part);
+                        }
+                    }
+                };
+                for (const group of toolOptions)
+                    for (const definition of group.contents)
+                        if (definition.kind === 'block') add(group.name, definition);
+                if (variablesEnabled) for (const definition of variablePalette())
+                    if (definition.kind === 'block') add('Variables', definition);
+                if (proceduresEnabled) for (const id of [defineProcedure,callProcedure,callResult,procedureParameter,procedureReturn])
+                    add('My Blocks',{type:name(id)});
+                for (const [key] of eventLists) add('Event values',{type:name(eventBlockId(key))});
+                if (registered.some(spec => isSpawn(spec.id))) add('Event values',{type:name(eventBlockId('spawned-mob'))});
+                const typeLabel = type => ({
+                    Boolean:'True / false', StemcraftText:'Text', StemcraftNumber:'Number',
+                    StemcraftList:'List', StemcraftPosition:'Location', StemcraftRespawnLocation:'Bed respawn location',
+                    StemcraftPlayer:'Player', StemcraftItemEventPlayer:'Player', StemcraftEntity:'Entity',
+                    StemcraftNpc:'NPC', StemcraftBlock:'Block', StemcraftItem:'Item stack',
+                    StemcraftMutableStack:'Editable drop stack', StemcraftWorld:'World',
+                    StemcraftCategory:'Block category', StemcraftLiteral:'Material or ID',
+                    StemcraftReporter:'Value', StemcraftStatement:'Blocks'
+                })[type] || type;
+                const types = connection => [...new Set((connection.getCheck() || []).map(typeLabel))].join(' or ') || 'Any value';
+                const rows = [];
+                B.Events.disable();
+                try {
+                    for (const {category,definition} of entries.values()) {
+                        const id = exactBlockIds.get(definition.type);
+                        if (!id || !B.Blocks[definition.type]) continue;
+                        const {kind: ignored,...state} = definition;
+                        const block = B.serialization.blocks.append(state,workspace,{recordUndo:false});
+                        try {
+                            const spec = byId.get(id);
+                            const event = spec && hat(spec);
+                            const heading = spec?.['event-heading']?.map(part =>
+                                part.replace(/^\{([^}]+)\}$/g,(_,key)=>spec['event-values']?.[key] || key)
+                                    .replace(/^\[\[([^\]]+)\]\]$/g,(_,key)=>'['+(spec.fields.find(field=>field.id===key)?.initial ?? key)+']')).join(' ');
+                            const title = ({'get-variable':'Read a variable', 'procedure-result':'Call My Block for a result',
+                                'procedure-parameter':'My Block input', 'call-procedure':'Call My Block'})[id];
+                            const label = title || heading || block.toString(undefined,'[ ]') || spec?.label || id;
+                            const slots = block.inputList.flatMap(socket => {
+                                if (!socket.connection || socket.type !== B.inputs.inputTypes.VALUE) return [];
+                                const caption = socket.fieldRow.map(field=>field.getText()).filter(Boolean).join(' ');
+                                return [(caption ? caption+': ' : '')+types(socket.connection)];
+                            });
+                            for (const field of spec?.fields || []) {
+                                if (field.kind === 'choice')
+                                    slots.push((field.label || field.id.replaceAll('-',' ')) + ': ' + field.choices.join(' / '));
+                                if (field.kind === 'number')
+                                    slots.push((field.label || field.id.replaceAll('-',' ')) + ': type a number');
+                            }
+                            const profileHats = registered.filter(hat);
+                            const matching = !event && spec && profileHats.filter(source => spec.contexts.includes(source.children));
+                            const limits = spec?.['context-warning'] || (matching?.length && matching.length < profileHats.length
+                                ? 'Use under: ' + matching.map(source=>source.label).join('; ') + '.' : '');
+                            const chips = event ? Object.entries(spec['event-values'] || {}).map(([key,label]) =>
+                                label + ' (' + typeLabel(eventType(key) || 'Value') + ')').join(', ') : '';
+                            const result = chips ? 'Chips: ' + chips : isSpawn(id) ? 'mob chip (Entity)' :
+                                [callResult,procedureParameter].includes(id) || id==='get-variable' ? 'Depends on the value type' :
+                                block.outputConnection ? types(block.outputConnection) : 'No value';
+                            rows.push({id,category,label,help:block.getTooltip(),inputs:slots.join('; '),result,limits});
+                        } finally { block.dispose(false); }
+                    }
+                } finally {
+                    B.Events.enable();
+                    dispose();
+                    mounts.delete(root);
+                }
+                collectReference(rows);
+                return;
+            }
             filterWorkspaceNoteMenu(B,workspace,notesEnabled && !readOnly);
             simplifyBlockMenu(B,workspace);
             if (addNote && !notesEnabled) addNote.hidden = true;
@@ -3469,5 +3553,19 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
         }
     }
 
-    return {render,bind};
+    function referenceRows(attributes) {
+        const root = document.createElement('div');
+        root.className = 'reference-workbench';
+        root.setAttribute('aria-hidden','true');
+        root.innerHTML = render({attributes},[],'',' disabled');
+        document.body.append(root);
+        let rows;
+        try {
+            bind(root.firstElementChild,null,result => { rows = result; });
+            if (!rows) throw new Error(root.querySelector('[data-rule-status]').textContent);
+            return rows;
+        } finally { root.remove(); }
+    }
+
+    return {render,bind,referenceRows};
 };
