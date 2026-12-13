@@ -22,6 +22,26 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
         };
         noteRegistries.add(registry);
     };
+    const menuWorkspaces = new WeakSet();
+    const menuRegistries = new WeakSet();
+    const simplifyBlockMenu = (B,workspace) => {
+        menuWorkspaces.add(workspace);
+        const registry = B.ContextMenuRegistry?.registry;
+        if (!registry || menuRegistries.has(registry)) return;
+        for (const id of ['blockInline','blockCollapseExpand']) {
+            const action = registry.getItem(id);
+            if (!action) continue;
+            const original = action.preconditionFn;
+            action.preconditionFn = scope => {
+                const block = scope.block;
+                if (menuWorkspaces.has(block?.workspace) &&
+                    (id === 'blockInline' || !block.isCollapsed() &&
+                        !['DO','ELSE'].some(socket => block.getInputTargetBlock(socket)))) return 'hidden';
+                return original(scope);
+            };
+        }
+        menuRegistries.add(registry);
+    };
     const saveWorkspaceNotes = (B, workspace) => workspace.getTopComments().map(note => {
         const {x,y,width,height,text = '',collapsed = false} = B.serialization.workspaceComments.save(note,
             {addCoordinates:true,saveIds:false});
@@ -980,7 +1000,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     event.preventDefault(); event.stopImmediatePropagation();
                     const ghost = document.createElement('div');
                     ghost.className = 'stem-event-chip-ghost';
-                    ghost.textContent = label;
+                    ghost.textContent = typeof label === 'function' ? label() : label;
                     ghost.style.setProperty('--stem-chip-fill',palette.chip[0]);
                     ghost.style.setProperty('--stem-chip-border',palette.chip[2]);
                     document.body.append(ghost);
@@ -1040,8 +1060,113 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     document.addEventListener('pointercancel',done,true);
                 },true);
             };
+            const resultFields = block => block.inputList.flatMap(row=>row.fieldRow)
+                .filter(field=>field instanceof EventChip && field.key);
+            const mobResultName = block => {
+                const picker = mobInputs[idOf(block.type)];
+                const choice = block.getInputTargetBlock('ACTION_'+picker.field);
+                const value = choice?.getFieldValue('MOB') || choice?.getFieldValue('TEXT');
+                return typeof value === 'string' && /^[a-z0-9_:/.-]{1,128}$/i.test(value.trim())
+                    ? value.trim().split(/[:/]/).at(-1)?.replaceAll('_',' ') || 'spawned mob'
+                    : 'spawned mob';
+            };
+            const attachResultMenu = (element,source,key) => {
+                if (readOnly || !layoutEnabled) return;
+                const openMenu = event => {
+                    const chip = source();
+                    if (!chip || !key) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const rect = element.getBoundingClientRect();
+                    const menuEvent = event instanceof PointerEvent && (event.clientX || event.clientY) ? event
+                        : new PointerEvent('contextmenu',{clientX:rect.left,clientY:rect.bottom});
+                    B.ContextMenu.show(menuEvent,[{text:'Rename result…',enabled:true,
+                        callback:()=>renameResult(chip,key)}],false,workspace);
+                };
+                element.addEventListener('contextmenu',openMenu);
+                element.addEventListener('keydown',event => {
+                    if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') openMenu(event);
+                });
+            };
+            const resultDefault = (block,field) => field.key === 'spawned-mob' ? mobResultName(block) : field.label;
+            const resultLabel = (block,field) => block.stemResultLabels?.[field.key] || resultDefault(block,field);
+            const renameResult = (block,key) => {
+                if (root.querySelector('.stem-variable-dialog')) return;
+                const chip = resultFields(block).find(field=>field.key===key);
+                if (!chip) return;
+                const dialog = document.createElement('dialog');
+                dialog.className = 'editor-dialog stem-variable-dialog';
+                dialog.setAttribute('aria-labelledby',prefix+'result-title');
+                dialog.innerHTML = `<form method="dialog">
+                    <header class="dialog-head stem-variable-heading">
+                        <h2 id="${prefix}result-title">Rename result</h2>
+                    </header>
+                    <div class="stem-variable-body">
+                        <label for="${prefix}result-label">Result name</label>
+                        <input id="${prefix}result-label" maxlength="48" autocomplete="off">
+                        <small>Leave blank to use the default name. This doesn’t rename anything in Minecraft.</small>
+                    </div>
+                    <footer class="dialog-actions stem-variable-actions">
+                        <button type="button" data-cancel class="button">Cancel</button>
+                        <button type="submit" value="rename" class="button primary">Rename</button>
+                    </footer>
+                </form>`;
+                const field = dialog.querySelector('input');
+                const defaultName = resultDefault(block,chip);
+                field.placeholder = defaultName;
+                dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
+                field.value = block.stemResultLabels?.[key] || '';
+                const previousFocus = document.activeElement;
+                dialog.addEventListener('close',() => {
+                    if (dialog.returnValue === 'rename' && block.workspace) {
+                        const label = field.value.trim();
+                        block.stemResultLabels ??= {};
+                        if (validResultLabel(label)) block.stemResultLabels[key] = label;
+                        else delete block.stemResultLabels[key];
+                        sync();
+                        input.dispatchEvent(new Event('stemcraft:script-edit',{bubbles:true}));
+                    }
+                    dialog.remove();
+                    if (previousFocus?.isConnected) previousFocus.focus({preventScroll:true});
+                },{once:true});
+                root.append(dialog);
+                dialog.showModal();
+                field.focus();
+                field.select();
+            };
+            const validResultLabel = label => typeof label === 'string' && label.trim().length > 0 &&
+                label.length <= 48 && !/[\x00-\x1f\x7f]/.test(label);
+            const draftResultLabels = (block,state) => {
+                const entries = resultFields(block).filter(chip=>validResultLabel(state?.[chip.key]))
+                    .map(chip=>[chip.key,state[chip.key]]);
+                if (entries.length) block.stemResultLabels = Object.fromEntries(entries);
+            };
+            const resultSource = (reporter,key,sources) => {
+                if (key === 'spawned-mob') return sources?.get(reporter.stemSpawnResult) || workspace.getAllBlocks(false)
+                    .find(block=>isSpawn(idOf(block.type)) && block.stemSpawnResult===reporter.stemSpawnResult);
+                for (let parent=reporter.getSurroundParent(); parent; parent=parent.getSurroundParent())
+                    if (resultFields(parent).some(chip=>chip.key===key)) return parent;
+                return null;
+            };
+            const refreshResultLabels = () => {
+                const blocks = workspace.getAllBlocks(false);
+                const sources = new Map(blocks.filter(block=>isSpawn(idOf(block.type))).map(block=>[block.stemSpawnResult,block]));
+                for (const block of blocks) {
+                    for (const field of resultFields(block)) field.updateResultName(resultLabel(block,field));
+                    if (!block.stemResultReporter) continue;
+                    const {key,label,field} = block.stemResultReporter;
+                    const origin = resultSource(block,key,sources);
+                    const source = origin && resultFields(origin).find(chip=>chip.key===key);
+                    const current = source ? resultLabel(origin,source) : label;
+                    if (field.getValue() !== current) field.setValue(current,false);
+                }
+            };
             class EventChip extends B.FieldLabel {
                 constructor(key,label,hooks) { super('⠿ '+label,'stem-event-chip-text'); this.key=key; this.label=label; this.hooks=hooks; }
+                updateResultName(value) {
+                    if (this.getValue() !== '⠿ '+value) this.setValue('⠿ '+value,false);
+                    this.getSvgRoot()?.setAttribute('aria-label','Copy '+value);
+                }
                 positionBorderRect_() {
                     super.positionBorderRect_();
                     const rect = this.getBorderRect();
@@ -1064,7 +1189,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     field.setAttribute('role','button');
                     field.setAttribute('tabindex','0');
                     field.setAttribute('aria-label',(this.hooks ? 'Copy input ' : 'Copy event ')+this.label);
-                    bindChipCopy(field, this.key, this.label,this.hooks || {result:()=>this.key==='spawned-mob' ? this.getSourceBlock()?.stemSpawnResult : null});
+                    attachResultMenu(field,()=>this.getSourceBlock(),this.key);
+                    bindChipCopy(field, this.key, ()=>this.key ? resultLabel(this.getSourceBlock(),this) : this.label,this.hooks || {result:()=>this.key==='spawned-mob' ? this.getSourceBlock()?.stemSpawnResult : null});
                 }
             }
             const effectAction = id => id === 'effect' || id === 'give-effect';
@@ -1286,13 +1412,24 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     for (const [key,label] of eventValues) result.appendField(new EventChip(key,label));
                     this.stemSpawnResult = self.crypto.randomUUID?.() || Array.from(self.crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16)).join('-');
                     // Blockly copies the extra state from the flyout, so omit flyout IDs.
-                    this.saveExtraState = () => this.isInFlyout ? null : {result:this.stemSpawnResult};
-                    this.loadExtraState = state => { if (state.result) this.stemSpawnResult=state.result; };
+                    this.saveExtraState = () => this.isInFlyout ? null : {result:this.stemSpawnResult,
+                        ...(Object.keys(this.stemResultLabels || {}).length ? {labels:this.stemResultLabels} : {})};
+                    this.loadExtraState = state => {
+                        if (state.result) this.stemSpawnResult=state.result;
+                        draftResultLabels(this,state.labels);
+                    };
                 }
                 if (eventHat) {
                     this.hat = 'cap';
-                    this.saveExtraState = function() { return this.stemLegacyCap == null ? null : {legacyCap:this.stemLegacyCap}; };
-                    this.loadExtraState = function(state) { this.stemLegacyCap = state.legacyCap; };
+                    this.saveExtraState = () => {
+                        const state = {...(this.stemLegacyCap == null ? {} : {legacyCap:this.stemLegacyCap}),
+                            ...(Object.keys(this.stemResultLabels || {}).length ? {labels:this.stemResultLabels} : {})};
+                        return Object.keys(state).length ? state : null;
+                    };
+                    this.loadExtraState = state => {
+                        this.stemLegacyCap = state.legacyCap;
+                        draftResultLabels(this,state.labels);
+                    };
                 } else {
                     this.setPreviousStatement(true,'StemcraftStatement');
                     this.setNextStatement(true,'StemcraftStatement');
@@ -1661,7 +1798,9 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
 
             const eventLists = new Map(registered.flatMap(getEventLists));
             for (const [key,label] of eventLists) make(eventBlockId(key),function() {
-                this.appendDummyInput().appendField(label);
+                const field = new B.FieldLabel(label);
+                this.appendDummyInput().appendField(field);
+                this.stemResultReporter = {key,label,field};
                 this.setOutput(true,eventOutputs(key));
                 this.setStyle(styleName('chip'));
                 if (key==='spawned-mob') {
@@ -1677,7 +1816,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     const svg = this.getSvgRoot();
                     if (svg && !this.isInFlyout && !svg.classList.contains('stem-event-output-chip')) {
                         svg.classList.add('stem-event-output-chip');
-                        bindChipCopy(svg,key,label,{
+                        attachResultMenu(svg,()=>resultSource(this,key),key);
+                        bindChipCopy(svg,key,()=>field.getValue(),{
                             active:()=>this.isShadow() && !!this.outputConnection?.targetConnection,
                             copyOnClick:false, originalSocket:()=>this.outputConnection?.targetConnection
                         });
@@ -2026,6 +2166,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 zoom:{controls:true,wheel:false,startScale:0.72,minScale:0.45,maxScale:1.6,scaleSpeed:1.15}
             });
             filterWorkspaceNoteMenu(B,workspace,notesEnabled && !readOnly);
+            simplifyBlockMenu(B,workspace);
             if (addNote && !notesEnabled) addNote.hidden = true;
             if (notesEnabled && addNote && !readOnly) {
                 host.addEventListener('input', event => {
@@ -3060,6 +3201,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     return out;
                 };
                 try {
+                    refreshResultLabels();
                     const tops = workspace.getTopBlocks(true);
                     if (undo) undo.disabled = !workspace.getUndoStack().length;
                     const draft = block => {
@@ -3119,14 +3261,23 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     const savedRoot = {...lifetime,children};
                     if (layoutEnabled) {
                         const keys = new Map();
-                        const stacks = Object.fromEntries(executableTops.map(block =>
-                            [eventStackKey(keys,idOf(block.type)),coordinates(block)]));
+                        const labels = Object.create(null);
+                        const stacks = Object.fromEntries(executableTops.map(block => {
+                            const key = eventStackKey(keys,idOf(block.type));
+                            for (const [chip,label] of Object.entries(block.stemResultLabels || {}))
+                                labels[key+':'+chip] = label;
+                            return [key,coordinates(block)];
+                        }));
+                        for (const block of workspace.getAllBlocks(false)) if (isSpawn(idOf(block.type)) &&
+                            validResultLabel(block.stemResultLabels?.['spawned-mob']))
+                            labels['spawn:'+block.stemSpawnResult] = block.stemResultLabels['spawned-mob'];
                         if (proceduresEnabled) for (const block of definitions())
                             stacks['procedure:'+block.stemProcedure] = coordinates(block);
                         const drafts = [...draftTops.map(block => ({...coordinates(block),
                             block:draftState(B.serialization.blocks.save(block,{addCoordinates:false,saveIds:false}))})),...unavailableDrafts];
                         const layout = {...(Object.keys(stacks).length ? {stacks} : {}),...(drafts.length ? {drafts} : {}),
-                            ...(variablesEnabled && variableNames.size ? {variables:sortedVariables()} : {})};
+                            ...(variablesEnabled && variableNames.size ? {variables:sortedVariables()} : {}),
+                            ...(Object.keys(labels).length ? {'result-labels':labels} : {})};
                         if (Object.keys(layout).length) savedRoot['editor-layout'] = layout;
                         else delete savedRoot['editor-layout'];
                     }
@@ -3206,7 +3357,10 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 }
                 if (!recovering) for (const node of lifetime.children || []) {
                     const data = fromList([node]);
-                    const top = B.serialization.blocks.append({...data,...topPosition(eventStackKey(keys,node.type))},workspace);
+                    const key = eventStackKey(keys,node.type);
+                    const top = B.serialization.blocks.append({...data,...topPosition(key)},workspace);
+                    draftResultLabels(top,Object.fromEntries(resultFields(top).map(field=>
+                        [field.key,savedLayout?.['result-labels']?.[key+':'+field.key]])));
                     y += top.getHeightWidth().height + 44;
                 }
                 if (!recovering && proceduresEnabled) for (const procedure of lifetime.procedures || []) {
@@ -3228,6 +3382,10 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         unavailableDrafts.push(row);
                         skippedDrafts++;
                     }
+                }
+                if (!recovering) for (const block of workspace.getAllBlocks(false)) if (isSpawn(idOf(block.type))) {
+                    const alias = savedLayout?.['result-labels']?.['spawn:'+block.stemSpawnResult];
+                    if (validResultLabel(alias)) block.stemResultLabels = {'spawned-mob':alias};
                 }
                 if (notesEnabled) for (const note of (recovering ? localDraft.notes : lifetime.notes) || [])
                     B.serialization.workspaceComments.append(readOnly ? {...note,movable:false,editable:false,deletable:false} : note,workspace);

@@ -81,6 +81,19 @@ class ScriptWorkspaceLayoutTest {
     }
 
     @Test
+    void resultLabelsRoundTripWithoutChangingRuntimeRules() {
+        var item = new LinkedHashMap<String,Object>();
+        var labels = Map.of("spawn:spawn-id", "village guard", "event:on-use:0:player", "visitor");
+        var layout = Map.of("result-labels", labels);
+        ItemUseScriptEditor.save(item,List.of(Map.of("type","item-events","children",List.of(),
+            ScriptWorkspaceLayout.KEY,layout)),"test");
+        assertFalse(item.containsKey("scriptblocks"));
+        assertEquals(layout,item.get(ItemUseScriptEditor.LAYOUT));
+        assertThrows(IllegalArgumentException.class,() -> ScriptWorkspaceLayout.normalize(
+            Map.of("result-labels",Map.of("spawn:spawn-id","a\nb"))));
+    }
+
+    @Test
     void rejectsInvalidCoordinatesAndUnrecognisedMetadataRatherThanRunningIt() {
         assertThrows(IllegalArgumentException.class,() -> ScriptWorkspaceLayout.normalize(
             Map.of("stacks",Map.of("event:1",Map.of("x",Double.NaN,"y",0)))));

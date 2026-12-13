@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Optional editor-only stack positions, disconnected Blockly drafts and variable names. Never compile these as rules. */
+/** Optional editor-only stack positions, disconnected Blockly drafts, variable names and result labels. Never compile these as rules. */
 public final class ScriptWorkspaceLayout {
     public static final String KEY = "editor-layout";
     private static final int MAX_STACKS = 160;
@@ -22,7 +22,7 @@ public final class ScriptWorkspaceLayout {
     }
 
     public static Map<String,Object> normalize(Object raw) {
-        if (!(raw instanceof Map<?,?> layout) || !Set.of("stacks","drafts","variables").containsAll(layout.keySet()))
+        if (!(raw instanceof Map<?,?> layout) || !Set.of("stacks","drafts","variables","result-labels").containsAll(layout.keySet()))
             throw invalid();
         var result = new LinkedHashMap<String,Object>();
         if (layout.containsKey("stacks")) {
@@ -53,6 +53,17 @@ public final class ScriptWorkspaceLayout {
                 variables.add(name);
             }
             if (!variables.isEmpty()) result.put("variables", List.copyOf(variables));
+        }
+        if (layout.containsKey("result-labels")) {
+            if (!(layout.get("result-labels") instanceof Map<?,?> labels) || labels.size() > 1024) throw invalid();
+            var names = new LinkedHashMap<String,Object>();
+            labels.forEach((key,value) -> {
+                if (!(key instanceof String id) || !id.matches("(spawn|event):[A-Za-z0-9_.:/-]{1,170}")
+                    || !(value instanceof String label) || label.isBlank() || label.length() > 48
+                    || label.chars().anyMatch(ch -> ch < 32 || ch == 127)) throw invalid();
+                names.put(id, label);
+            });
+            if (!names.isEmpty()) result.put("result-labels",names);
         }
         return result;
     }

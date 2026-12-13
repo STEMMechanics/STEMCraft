@@ -72,6 +72,33 @@ const path = require('node:path');
       const coordinates=two.getInputTargetBlock('POSITION');
       if (!['X','Y','Z'].every(axis=>coordinates.getInputTargetBlock(axis)?.isShadow())) throw Error('Coordinate defaults are not editable shadows');
       replacement(coordinates,'X','number','NUMBER','12');
+      const hatBlock=one.getSurroundParent();
+      const precondition=(id,block)=>Blockly.ContextMenuRegistry.registry.getItem(id).preconditionFn({block});
+      if (precondition('blockInline',coordinates)!=='hidden' ||
+          precondition('blockCollapseExpand',one)!=='hidden' ||
+          precondition('blockCollapseExpand',hatBlock)==='hidden')
+        throw Error('Unexpected layout options in the block menu');
+      const spawnChip=one.getInput('SPAWN_RESULT').fieldRow[0];
+      const playerChip=hatBlock.getInput('HEADER').fieldRow.find(field=>field.key==='player');
+      input.ruleSync();
+      if (!spawnChip.getText().includes('chicken') || !two.getInput('SPAWN_RESULT').fieldRow[0].getText().includes('snowman'))
+        throw Error('Spawn results did not take their names from the mob');
+      const rename = async (chip,label) => {
+        chip.getSvgRoot().dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:140,clientY:140}));
+        const action=[...document.querySelectorAll('[role=menuitem]')].find(item=>item.textContent.includes('Rename result'));
+        if (!action) throw Error('The chip did not open its rename menu');
+        for (const type of ['pointerdown','mousedown','pointerup','mouseup','click'])
+          action.dispatchEvent(new MouseEvent(type,{bubbles:true,button:0,clientX:145,clientY:145}));
+        if (!document.querySelector('dialog[open]')) action.click();
+        await new Promise(resolve=>setTimeout(resolve,65));
+        const dialog = document.querySelector('dialog[open]');
+        if (!dialog) throw Error('The rename dialog did not open');
+        dialog.querySelector('input').value=label;
+        dialog.querySelector('button[value=rename]').click();
+        await new Promise(resolve=>setTimeout(resolve,50));
+      };
+      await rename(spawnChip,'village guard');
+      await rename(playerChip,'visitor');
       const firstSay = two.getNextBlock(), worldSay = firstSay.getNextBlock(), rangeSay = worldSay.getNextBlock();
       if (firstSay.getInputTargetBlock('RECIPIENTS').getInput('')?.fieldRow?.[0]?.getText() !== 'all players'
         && !firstSay.getInputTargetBlock('RECIPIENTS').type.endsWith('_say_all')) throw Error('Default broadcast chip missing');
@@ -87,6 +114,9 @@ const path = require('node:path');
       replacement(rangeSay.getNextBlock().getInputTargetBlock('RECIPIENTS'),'RADIUS','number','NUMBER','10');
       const size=rangeSay.getNextBlock().getNextBlock().getNextBlock();
       if (size.getInputTargetBlock('NUMBER')?.getFieldValue('NUMBER')!==2) throw Error('The typed size did not reopen');
+      const resultReporter=size.getInputTargetBlock('MOB_subject');
+      if (resultReporter?.stemResultReporter.field.getValue() !== 'village guard')
+        throw Error('The connected chip did not update');
       const divide=ws.newBlock(size.type.match(/^sc_rule_\d+_/)[0]+'arithmetic_divide');
       divide.initSvg();
       size.getInput('NUMBER').connection.connect(divide.outputConnection);
@@ -97,6 +127,11 @@ const path = require('node:path');
       const saved=JSON.parse(input.value);
       ws.dispose();
       const [reopened,input2]=open(saved);
+      const reopenedHat=reopened.getTopBlocks(false)[0];
+      const reopenedSpawn=reopenedHat.getInputTargetBlock('DO');
+      if (!reopenedSpawn.getInput('SPAWN_RESULT').fieldRow[0].getText().includes('village guard') ||
+          !reopenedHat.getInput('HEADER').fieldRow.find(field=>field.key==='player').getText().includes('visitor'))
+        throw Error('Result names did not survive save and reopen');
       const toolbox=reopened.getToolbox();
       toolbox.showCategories();
       const blocks=toolbox.getFlyout().getWorkspace().getAllBlocks(false);
