@@ -45,6 +45,21 @@ const path = require('node:path');
       const reopened=document.querySelector('[data-rule-list]');
       editor.bind(reopened);
       const recovered=Blockly.getMainWorkspace().getTopBlocks(false).find(hat=>hat.stemDraftWarning);
+      if (recovered.getTooltip() !== reason) throw Error('The warning did not become hover help');
+      return {error, targets:healthy[0].children[0].children.map(row=>row.who), amount:healthy[0].children[0].children[0].hearts,
+        saveError, marker, reason, onlyHealthyRuns:saved[0].children.length===1,
+        draftHasHat:saved[0]['editor-layout'].drafts.some(row=>row.block.type==='mob-hurt')};
+    });
+    const badge=page.locator('.stem-draft-event > .blocklyWarningIcon');
+    await badge.hover();
+    const tip=page.locator('.blocklyTooltipDiv');
+    await tip.waitFor({state:'visible'});
+    assert.match((await tip.innerText()).replace(/\s+/g,' '),/This event won’t run/);
+    await page.mouse.move(5,5);
+    await tip.waitFor({state:'hidden'});
+    const repaired=await page.evaluate(()=>{
+      const reopened=document.querySelector('[data-rule-list]');
+      const recovered=Blockly.getMainWorkspace().getTopBlocks(false).find(hat=>hat.stemDraftWarning);
       const ready=Blockly.getMainWorkspace().getTopBlocks(false).find(hat=>hat!==recovered);
       const targetType=ready.getInputTargetBlock('DO').getInputTargetBlock('PLAYER').type;
       const recipient=Blockly.getMainWorkspace().newBlock(targetType);
@@ -52,10 +67,8 @@ const path = require('node:path');
       recovered.getInputTargetBlock('DO').getInput('PLAYER').connection.connect(recipient.outputConnection);
       const fixedInput=reopened.querySelector('[name=rules]');
       const fixedError=fixedInput.ruleSync(), fixed=JSON.parse(fixedInput.value)[0];
-      return {error, targets:healthy[0].children[0].children.map(row=>row.who), amount:healthy[0].children[0].children[0].hearts,
-        saveError, marker, reason, onlyHealthyRuns:saved[0].children.length===1,
-        draftHasHat:saved[0]['editor-layout'].drafts.some(row=>row.block.type==='mob-hurt'),
-        fixedError, fixedCount:fixed.children.length, fixedWarning:recovered.stemDraftWarning};
+      return {fixedError, fixedCount:fixed.children.length, fixedWarning:recovered.stemDraftWarning,
+        fixedTooltip:recovered.getTooltip()};
     });
     assert.equal(result.error,'');
     assert.deepEqual(result.targets,['mob','damager']);
@@ -65,9 +78,10 @@ const path = require('node:path');
     assert.match(result.reason,/This event won’t run/);
     assert.equal(result.onlyHealthyRuns,true);
     assert.equal(result.draftHasHat,true);
-    assert.equal(result.fixedError,'');
-    assert.equal(result.fixedCount,2);
-    assert.equal(result.fixedWarning,null);
-    console.log('Mob healing round-trips; an incomplete hat saves as a draft, reopens and runs again after repair.');
+    assert.equal(repaired.fixedError,'');
+    assert.equal(repaired.fixedCount,2);
+    assert.equal(repaired.fixedWarning,null);
+    assert.ok(!repaired.fixedTooltip?.includes('This event won’t run'));
+    console.log('Mob healing round-trips; an incomplete hat shows its warning on hover, saves as a draft, and runs again after repair.');
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

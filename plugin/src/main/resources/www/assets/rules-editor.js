@@ -2797,6 +2797,19 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (checks.includes('Boolean')) return typed('condition',toExpr(block));
                 throw new Error('Connect a value to say.');
             };
+            // Blockly already points a warning icon's hover tooltip at its block.
+            // Swap in the current diagnostics while retaining the original help text.
+            const helpTooltips = new WeakMap();
+            const refreshWarningTooltip = block => {
+                const message = [block.stemDraftWarning,block.stemContextWarning].filter(Boolean).join('\n');
+                if (message) {
+                    if (!helpTooltips.has(block)) helpTooltips.set(block,block.tooltip);
+                    block.setTooltip(message);
+                } else if (helpTooltips.has(block)) {
+                    block.setTooltip(helpTooltips.get(block));
+                    helpTooltips.delete(block);
+                }
+            };
             const sync = () => {
                 let count = 1;
                 const warnings = [];
@@ -2804,6 +2817,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     if (block.stemContextWarning !== message) {
                         block.stemContextWarning = message;
                         block.setWarningText(message,'stemcraft-context');
+                        refreshWarningTooltip(block);
                     }
                 };
                 const markValues = (block,context,entry,events) => {
@@ -2974,6 +2988,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         if (block.stemDraftWarning !== text) {
                             block.stemDraftWarning = text;
                             block.setWarningText(text,'stemcraft-draft-event');
+                            refreshWarningTooltip(block);
                             block.getSvgRoot()?.classList.toggle('stem-draft-event',Boolean(text));
                         }
                     };
