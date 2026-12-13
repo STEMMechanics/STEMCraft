@@ -1393,6 +1393,13 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     this.setStyle(styleName('literal'));
                 });
             }
+            for (const axis of ['X','Y','Z']) make('coordinate-number-'+axis.toLowerCase(),function() {
+                const limit = axis === 'Y' ? 2048 : 30000000;
+                this.appendDummyInput().appendField(new B.FieldNumber(axis === 'Y' ? 64 : 0,-limit,limit),'NUMBER');
+                this.setOutput(true,'StemcraftNumber');
+                this.setStyle(styleName('literal'));
+                this.setTooltip('Type the ' + axis + ' coordinate.');
+            });
             const roundOps = [['nearest','round'],['up','round up'],['down','round down']];
             for (const [op,label] of roundOps) make('round-'+op,function() {
                 this.appendValueInput('NUMBER').setCheck('StemcraftNumber').appendField(label);
@@ -1882,6 +1889,9 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             };
             const shadowLiteral = (text,kind='literal') => ({shadow:{type:name(kind),fields:{TEXT:text}}});
             const numberShadow = number => ({shadow:{type:name('number'),fields:{NUMBER:number}}});
+            const coordinateShadow = (axis,number) =>
+                ({shadow:{type:name('coordinate-number-'+axis.toLowerCase()),fields:{NUMBER:number}}});
+            const fromCoordinate = (axis,value) => typeof value === 'number' ? coordinateShadow(axis,value) : fromNumber(value);
             const categoryOf = spec => ({
                 'spawn-mob':'mobs','deal-damage':'mobs','plant-flower':'blocks',
                 'multiply-drops':'drops','scale-entry-count':'items'
@@ -1932,7 +1942,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                         toolBlock('split-text',null,{TEXT_SOURCE:shadowLiteral('wither|weakness|slowness','text'),SEPARATOR:shadowLiteral('|','text')}),
                         toolBlock('random-text-from-list'));
                     if (extensionOnly) return {kind:'category',name:label,category:kind,colour:categoryColour(kind),contents};
-                    if (kind === 'positions') contents.push(toolBlock('location-of'),toolBlock('coordinates',null,{X:numberShadow(0),Y:numberShadow(64),Z:numberShadow(0)}),...['x','y','z'].map(axis=>toolBlock('coordinate-'+axis)),
+                    if (kind === 'positions') contents.push(toolBlock('location-of'),toolBlock('coordinates',null,{X:coordinateShadow('X',0),Y:coordinateShadow('Y',64),Z:coordinateShadow('Z',0)}),...['x','y','z'].map(axis=>toolBlock('coordinate-'+axis)),
                         toolBlock('offset-position',null,{X:numberShadow(0),Y:numberShadow(0),Z:numberShadow(0)}),toolBlock('in-front',null,{STEPS:numberShadow(1)}),toolBlock('distance'),toolBlock('safe-standing-spot',null,{RADIUS:numberShadow(2)}),toolBlock('can-player-stand'));
                     if (kind === 'math') contents.push(toolBlock('number',{NUMBER:4}),
                         ...mathOps.map(([op])=>toolBlock('arithmetic-'+op,null,{LEFT:numberShadow(4),RIGHT:numberShadow(2)})),
@@ -2112,7 +2122,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 }
                 if (value.kind==='block-position') return {type:name('location-of'),inputs:{OBJECT:{block:fromBlockAt(value.position)}}};
                 if (value.kind==='respawn-point') return {type:name('respawn-point')};
-                if (value.kind==='coordinates') return {type:name('coordinates'),inputs:{X:fromNumber(value.x),Y:fromNumber(value.y),Z:fromNumber(value.z)}};
+                if (value.kind==='coordinates') return {type:name('coordinates'),inputs:{X:fromCoordinate('X',value.x),Y:fromCoordinate('Y',value.y),Z:fromCoordinate('Z',value.z)}};
                 if (value.kind==='safe-standing-spot') return {type:name('safe-standing-spot'),
                     inputs:{BASE:{block:fromPosition(value.base)},RADIUS:fromNumber(value.radius)}};
                 if (value.kind==='offset') return {type:name('offset-position'),
@@ -2426,7 +2436,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     const fields={...out.fields};
                     for (const axis of ['X','Y','Z']) if (Number.isFinite(fields[axis])) {
                         out.inputs ??= {};
-                        out.inputs[axis] ??= numberShadow(fields[axis]);
+                        out.inputs[axis] ??= coordinateShadow(axis,fields[axis]);
                         delete fields[axis];
                     }
                     out.fields=fields;
@@ -2638,7 +2648,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                 if (reference) return reference;
                 if (depth>7) throw new Error('Use at most seven nested maths blocks.');
                 const kind=idOf(b?.type || '');
-                if (kind==='number') return b.getFieldValue('NUMBER');
+                if (kind==='number' || /^coordinate-number-[xyz]$/.test(kind)) return b.getFieldValue('NUMBER');
                 if (kind==='get-variable') return {reporter:'variable',name:variableFrom(b)};
                 if (kind.startsWith('string-') && Object.hasOwn(textOps,kind.slice(7)))
                     return toStringOperation(kind.slice(7),b,depth);
