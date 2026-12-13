@@ -38,6 +38,8 @@ const path = require('node:path');
         ...[['spawn-mob','mob','chicken'],['spawn-custom-mob','custom-id','lab/friendly-zombie']].map(([id,key,initial])=>
           ({id,label:id==='spawn-mob'?'spawn':'spawn custom mob',category:'mobs',contexts:['DAMAGE'],children:'',fields:[
             {id:key,kind:'action-message',initial},{id:'position',kind:'position'}]})),
+        {id:'wait',label:'wait',category:'control',contexts:['DAMAGE'],children:'',fields:[
+          {id:'amount',kind:'number-value',initial:1},{id:'unit',kind:'choice',initial:'seconds',choices:['seconds','ticks']}]},
         {id:'scale-mob',label:'set size of',category:'mobs',contexts:['DAMAGE'],children:'',fields:[
           {id:'subject',kind:'mob-reference'},{id:'scale',kind:'number-value',initial:2}]},
         {id:'tag-mob',label:'tag',category:'mobs',contexts:['DAMAGE'],children:'',fields:[
@@ -239,6 +241,21 @@ const path = require('node:path');
         if (saved.unit!=='ticks' || saved[amount]!==9) throw Error('Timer lost the chosen interval: '+type);
         ctx.dispose();
       }
+      const [waitWorkspace,waitInput]=open([{type:'attached-events',children:[
+        {type:'mob-hurt',children:[{type:'wait',amount:1,unit:'seconds'}]}
+      ]}]);
+      const waitBlock=waitWorkspace.getTopBlocks(false)[0].getInputTargetBlock('DO');
+      const duration=waitBlock.getInputTargetBlock('NUMBER');
+      if (!duration.isShadow() || duration.getFieldValue('NUMBER')!==1) throw Error('Wait needs a typed default of 1');
+      const unit=waitBlock.getField('unit');
+      if (!unit || unit.getValue()!=='seconds' || waitBlock.inputList.indexOf(waitBlock.inputList.find(input=>input.fieldRow.includes(unit)))<=
+          waitBlock.inputList.indexOf(waitBlock.getInput('NUMBER'))) throw Error('Wait should show its unit after the number');
+      waitBlock.setFieldValue('ticks','unit');
+      replacement(waitBlock,'NUMBER','number','NUMBER','7');
+      if (waitInput.ruleSync()) throw Error('Wait failed to save');
+      const waitSaved=JSON.parse(waitInput.value)[0].children[0].children[0];
+      if (waitSaved.amount!==7 || waitSaved.unit!=='ticks') throw Error('Wait lost its duration or unit');
+      waitWorkspace.dispose();
       return {error,children:roundTrip.children};
     });
     assert.equal(verified.error,'');

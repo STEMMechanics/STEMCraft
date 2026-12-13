@@ -105,6 +105,9 @@ public final class ItemUseScriptEditor {
             block("if-expression", "if", "control", ANY, List.of(Map.of("id","test","kind","expression")), true),
             block(RuleLoopCount.ACTION, "repeat", "control", ANY,
                 List.of(Map.of("id","times","kind","number-value","initial",6)), true),
+            block(RuleWait.ACTION, "wait", "control", List.of(USE), List.of(
+                Map.of("id","amount","kind","number-value","initial",1),
+                choice("unit", "", "seconds", List.of("seconds","ticks"))), false),
             block(ONCE, "debounce", "control", PASSIVE, List.of(), true),
             block(THROTTLE, "run at most once", "control", PASSIVE,
                 List.of(Map.of("id","seconds","label","every","kind","number","min",.25,"max",60,"initial",2,"suffix","seconds","precision",.05)), true),
@@ -256,6 +259,11 @@ public final class ItemUseScriptEditor {
                 var visual = extensionArguments(map(extension.get("args")));
                 visual.put("type", string(extension.get("id")));
                 return visual;
+            }
+            if (row.containsKey(RuleWait.ACTION)) {
+                var wait = map(row.get(RuleWait.ACTION));
+                return Map.<String,Object>of("type",RuleWait.ACTION,"amount",RuleExpressions.basicNumber(wait.get("amount")),
+                    "unit",RuleWait.unit(wait.get("unit")));
             }
             if (row.containsKey("once"))
                 return Map.<String,Object>of("type",ONCE,"children",visualBlocks(row.get("once"),depth+1));
@@ -421,6 +429,11 @@ public final class ItemUseScriptEditor {
             if ("teleport".equals(type) && !USE.equals(event))
                 throw invalid("Teleport can only run when the item is used.");
             return switch (type) {
+                case RuleWait.ACTION -> {
+                    if (!USE.equals(event)) throw invalid("Wait can only run when the item is used.");
+                    yield Map.<String,Object>of(RuleWait.ACTION,Map.of("amount",RuleExpressions.basicNumber(node.get("amount")),
+                        "unit",RuleWait.unit(node.get("unit"))));
+                }
                 case ONCE -> {
                     if (!repeats(event)) throw invalid("Debounce belongs inside a holding or carrying event.");
                     yield Map.<String,Object>of("once",nativeBlocks(node.get("children"),event,true,depth+1,count));
@@ -620,6 +633,7 @@ public final class ItemUseScriptEditor {
             value.put("inherits-context",true);
             if ("if-expression".equals(id)) value.put("else-socket",true);
         }
+        if (RuleWait.ACTION.equals(id)) value.put("context-warning","Use Wait under When player uses this item.");
         if ("teleport".equals(id)) value.put("context-warning","Teleport runs only when a player uses the item.");
         if (ONCE.equals(id) || THROTTLE.equals(id))
             value.put("context-warning","Use this block under a holding or carrying event.");

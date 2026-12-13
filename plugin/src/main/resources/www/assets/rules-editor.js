@@ -123,6 +123,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
         'item-while-held':'Runs while the player holds this item. Put a cooldown around actions that should not repeat every tick.',
         'item-while-carried':'Runs while the item is in the player’s inventory, even if it is not in their hand.',
         'when-started':'Runs once when a player eats or drinks the item. Drag a copy of the player chip into a block to use it.',
+        'wait':'Pauses this stack, not Minecraft. Choose seconds or ticks, up to 60 seconds. Use under When player uses this item.',
         'while-active':'Repeats while the item’s scripts are active. The number sets the wait between runs.',
         'on-walk':'Runs when a player moves. Compare their old and new block locations if turning or moving within one block should not count.',
         'on-explosion':'Runs when an explosion happens. The blocks and drops chips are lists.',
@@ -1313,6 +1314,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     }
                     if (['expression','player-list','position','entity','number-value','say-value', 'text-value','heal-target','event-player','recipients','variable-value','mutable-stack'].includes(f.kind)) continue;
                     if (f.kind === 'choice') {
+                        if (spec.id === 'wait' && f.id === 'unit') continue;
                         if (f.label) line.appendField(f.label);
                         line.appendField(new B.FieldDropdown(f.choices.map(value=>[value.replace(/^minecraft:/,'').replaceAll('_',' '),value])),f.id);
                         if (f.suffix) line.appendField(f.suffix);
@@ -1358,6 +1360,10 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                     this.appendValueInput('PLAYER').setCheck(['StemcraftPlayer','StemcraftItemEventPlayer']);
                 if (spec.id !== 'add-round-points' && spec.fields.some(f => f.kind === 'number-value')) {
                     const number = this.appendValueInput('NUMBER').setCheck('StemcraftNumber');
+                    if (spec.id === 'wait') {
+                        const units = spec.fields.find(field => field.id === 'unit').choices;
+                        this.appendDummyInput().appendField(new B.FieldDropdown(units.map(unit => [unit,unit])), 'unit');
+                    }
                     if (spec.id === 'repeat-times') this.appendDummyInput().appendField('times');
                     if (spec.id === 'drop-item-at') number.appendField('count');
                     if (spec.id === 'leave-flame') {

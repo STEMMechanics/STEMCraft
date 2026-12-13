@@ -117,6 +117,9 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
     private Map<Path, Map<String, Definition>> known = Map.of();
     private Map<String, Definition> definitions = Map.of();
     private final Map<UUID, Running> casting = new HashMap<>();
+    private record Waiting(long due, Running running, UUID world, Runnable resume) { }
+    private final Map<UUID, Waiting> waiting = new HashMap<>();
+
     private final Map<UUID, Map<HeldKey, HeldState>> held = new HashMap<>();
     private boolean hasPassiveScripts;
     private boolean hasCarriedScripts;
@@ -181,15 +184,20 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
         }, EventPriority.MONITOR, true);
         api.events().register(PlayerTeleportEvent.class, event -> cancel(event.getPlayer(), true),
             EventPriority.MONITOR, true);
-        api.events().register(PlayerChangedWorldEvent.class, event -> cancel(event.getPlayer(), false));
+        api.events().register(PlayerChangedWorldEvent.class, event -> {
+            waiting.remove(event.getPlayer().getUniqueId());
+            cancel(event.getPlayer(), false);
+        });
         api.events().register(PlayerQuitEvent.class, event -> {
             cancel(event.getPlayer(), false);
             held.remove(event.getPlayer().getUniqueId());
+            waiting.remove(event.getPlayer().getUniqueId());
         });
         // Run before the graves feature reads the vanilla death-drop list.
         api.events().register(PlayerDeathEvent.class, event -> {
             cancel(event.getEntity(), false);
             held.remove(event.getEntity().getUniqueId());
+            waiting.remove(event.getEntity().getUniqueId());
             if (!event.getKeepInventory()) event.getDrops().removeIf(this::suppressDeathDrop);
         }, EventPriority.LOWEST, false);
     }
@@ -208,6 +216,7 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
         for (UUID player : casting.keySet()) stopTasks(player);
         casting.clear();
         cooldowns.clear();
+        waiting.clear();
         shots.clear();
         mining.clear();
         droppedItems.clear();
@@ -301,6 +310,7 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
         duplicates.forEach(merged::remove);
         known = next;
         definitions = Map.copyOf(merged);
+        waiting.values().removeIf(value -> definitions.get(value.running().item()) != value.running().definition());
         hasPassiveScripts = definitions.values().stream().anyMatch(Definition::passive);
         hasCarriedScripts = definitions.values().stream().anyMatch(d -> d.passive()
             && (d.scope() == HoldScope.CARRIED || d.events().containsKey(ItemScriptProgram.Trigger.WHILE_CARRIED)));
@@ -626,7 +636,7 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
             return true;
         }
         UUID uuid = player.getUniqueId();
-        if (casting.containsKey(uuid)) return true;
+        if (casting.containsKey(uuid) || waiting.containsKey(uuid)) return true;
         long now = nowMillis.getAsLong();
         cooldowns.values().removeIf(state -> state.expiresAt() <= now);
         Cooldown key = new Cooldown(uuid, id);
@@ -697,10 +707,25 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
 
     private void tickHeld() {
         ++holdingTick;
+        tickWaiting();
         boolean regularScan = holdingTick % HOLD_SCAN_TICKS == 0;
         if (regularScan) tickDroppedItems();
         if (!hasPassiveScripts || !regularScan && !needsFineHoldScan) return;
         for (Player player : Bukkit.getOnlinePlayers()) advanceHeld(player, holdingTick);
+    }
+
+    private void tickWaiting() {
+        if (waiting.isEmpty()) return;
+        for (UUID uuid : List.copyOf(waiting.keySet())) {
+            Waiting wait = waiting.get(uuid);
+            if (wait == null) continue;
+            Player player = Bukkit.getPlayer(uuid);
+            if (player == null || !canFinish(player, wait.running()) || !wait.world().equals(player.getWorld().getUID())) {
+                waiting.remove(uuid, wait);
+            } else if (holdingTick >= wait.due() && waiting.remove(uuid, wait)) {
+                wait.resume().run();
+            }
+        }
     }
 
     void advanceHeld(Player player, long tick) {
@@ -762,11 +787,14 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
 
     private void run(Player player, Running running) {
         if (!canFinish(player, running)) return;
-        Definition definition = running.definition();
-        if (execute(player, running.item(), ItemScriptProgram.Trigger.USE, definition.program(), new ItemScriptProgram.GuardState(), 0L)
-                && definition.policy().cooldown() > 0) {
-            cooldowns.put(new Cooldown(player.getUniqueId(), running.item()),
-                new CooldownState(nowMillis.getAsLong() + definition.policy().cooldown() * 1000L, 0L));
+        execute(player, running.item(), ItemScriptProgram.Trigger.USE, running.definition().program(),
+            new ItemScriptProgram.GuardState(), 0L);
+    }
+
+    private void reportScriptFailure(Player player, String id, ItemScriptProgram.ScriptFailure error) {
+        if (reportedRuntimeErrors.add(id + ":" + error.getMessage())) {
+            api.messages().warn("Item ScriptBlocks: " + id + " failed at " + error.getMessage(), error.getCause());
+            api.messages().error(player, "That item action couldn’t finish.");
         }
     }
 
@@ -788,7 +816,22 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
     private boolean execute(Player player,String id,ItemScriptProgram.Trigger trigger,ItemScriptProgram program,
                             ItemScriptProgram.GuardState guards,long tick,ProjectileValue eventValue,DropValue dropValue,DroppedValue dropped) {
         class RuntimeContext implements ItemScriptProgram.Context {
+            private final Definition useDefinition = trigger == ItemScriptProgram.Trigger.USE ? definitions.get(id) : null;
+            private final UUID startWorld = player.getWorld().getUID();
             private boolean teleported;
+
+            @Override public void defer(int ticks, Runnable resume) {
+                if (useDefinition == null) throw new IllegalStateException("Wait can only run when the item is used.");
+                var running = new Running(id, useDefinition);
+                if (!live || !canFinish(player, running) || !startWorld.equals(player.getWorld().getUID())) return;
+                waiting.put(player.getUniqueId(), new Waiting(holdingTick + ticks, running, startWorld, () -> {
+                    try {
+                        resume.run();
+                    } catch (ItemScriptProgram.ScriptFailure error) {
+                        reportScriptFailure(player, id, error);
+                    }
+                }));
+            }
             @Override public Location respawnPoint() { return validBedLanding(player); }
             @Override public Location playerLocation() { return player.getLocation(); }
             @Override public Location eventLocation() {
@@ -852,6 +895,10 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
             }
             @Override public boolean teleport(Location location) {
                 boolean success = player.teleport(location, PlayerTeleportEvent.TeleportCause.PLUGIN);
+                if (success && !teleported && useDefinition != null && useDefinition.policy().cooldown() > 0) {
+                    cooldowns.put(new Cooldown(player.getUniqueId(), id),
+                        new CooldownState(nowMillis.getAsLong() + useDefinition.policy().cooldown() * 1000L, 0L));
+                }
                 teleported |= success;
                 return success;
             }
@@ -915,10 +962,7 @@ public final class ItemScriptBlocksFeature extends BaseFeature {
         try {
             program.run(context, guards, tick);
         } catch (ItemScriptProgram.ScriptFailure error) {
-            if (reportedRuntimeErrors.add(id + ":" + error.getMessage())) {
-                api.messages().warn("Item ScriptBlocks: " + id + " failed at " + error.getMessage(), error.getCause());
-                api.messages().error(player, "That item action couldn’t finish.");
-            }
+            reportScriptFailure(player, id, error);
             return false;
         }
         return context.teleported;

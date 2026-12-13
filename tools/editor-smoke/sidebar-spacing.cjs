@@ -10,13 +10,13 @@ const shell = `<!doctype html><html><head>
   <aside class="sidebar" id="editorSidebar">
     <div class="sidebar-brand"><a class="sidebar-logo-link"><img class="sidebar-logo" alt=""><img class="sidebar-square-logo" alt=""></a></div>
     <nav class="module-nav" id="moduleNav"><div class="module-nav-groups" id="moduleNavGroups"></div></nav>
-    <div class="sidebar-tools"><button id="sidebarRailToggle"><svg><path/></svg></button><button class="sidebar-close" id="sidebarClose"></button></div>
+    <div class="sidebar-tools"><button id="sidebarRailToggle"><svg><path/></svg></button><button class="sidebar-close" id="sidebarClose"></button><span class="sidebar-version">26.3-test</span></div>
   </aside>
   <div class="backdrop" id="sidebarBackdrop"></div>
   <main class="main"><div id="topbarActions"></div><div id="topbarBack"></div>
     <h1 id="pageTitle"></h1><div id="editorToasts"></div><div id="editorToastStatus"></div><div id="editorToastAlert"></div><section id="workspace"></section>
   </main>
-  <div class="sidebar-mobile-tools"><button class="sidebar-toggle" id="sidebarToggle"></button></div>
+  <div class="sidebar-mobile-tools"><button aria-label="Open editor menu" class="sidebar-toggle" id="sidebarToggle"></button></div>
 </div><script defer src="/assets/rules-editor.js"></script>
 <script defer src="/assets/editor.js"></script></body></html>`;
 const modules = [
@@ -35,7 +35,7 @@ const view = (agriculture, id=agriculture?'agriculture-entry':'minigame-settings
   return {title:'Settings fixture',writable:true,components:[{type:'form',properties:{
     id,fields:[],actions:[save],
     secondaryActions:agriculture?[{id:'delete',type:'request',label:'Remove',variant:'danger',endpoint:'delete'}]:[],
-    children:[panel('Basics','Seed',linkedItem),panel('Extras','Harvest',null),
+    children:[{type:'tabs',properties:{active:'basic',tabs:[{id:'basic',label:'Basics'},{id:'extra',label:'Extras'}]}},panel('Basics','Seed',linkedItem),panel('Extras','Harvest',null),
       ...(advanced?[{type:'advanced',properties:{title:'More options',children:[panel('More','Option',null),panel('Extra','Setting',null)]}}]:[])]
   }}]};
 };
@@ -134,6 +134,19 @@ const view = (agriculture, id=agriculture?'agriculture-entry':'minigame-settings
       assert.ok(dialogGap>=10,id+' advanced: '+dialogGap);
       await dialog.getByRole('button',{name:'Done'}).click();
     }
+    const tabs=page.getByRole('tablist');
+    const tabState=await tabs.evaluate(node=>{
+      const [active,inactive]=node.querySelectorAll('[role=tab]');
+      const a=getComputedStyle(active), b=getComputedStyle(inactive);
+      return {active:a.borderBottomColor,inactive:b.borderBottomColor,border:a.borderTopWidth,overflow:getComputedStyle(node).overflowX};
+    });
+    assert.notEqual(tabState.active,tabState.inactive);
+    assert.equal(tabState.border,'0px');
+    assert.equal(tabState.overflow,'auto');
+    await page.setViewportSize({width:390,height:844});
+    assert.equal(await page.locator('.sidebar-mobile-tools .sidebar-version').count(),0);
+    await page.getByRole('button',{name:'Show editor menu'}).click();
+    await page.locator('#editorSidebar .sidebar-version').waitFor({state:'visible'});
     console.log('Sidebar logos, Create grouping, form spacing, themed field links and footer alignment passed.');
   } finally {
     await browser.close();

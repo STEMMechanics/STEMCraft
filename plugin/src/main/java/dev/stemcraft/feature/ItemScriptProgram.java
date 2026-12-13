@@ -20,6 +20,9 @@ import org.bukkit.Location;
 import org.bukkit.Registry;
 import org.bukkit.potion.PotionEffectType;
 
+import dev.stemcraft.service.rules.RuleWait;
+
+import java.util.ArrayDeque;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -44,6 +47,7 @@ final class ItemScriptProgram {
 
     interface Context {
         Location respawnPoint();
+        default void defer(int ticks, Runnable resume) { throw new IllegalStateException("Wait is unavailable here."); }
         default Location playerLocation() { return null; }
         default Location eventLocation() { return null; }
         default void pull(RulePositions.Point point,double speed) {}
@@ -89,8 +93,31 @@ final class ItemScriptProgram {
         }
     }
 
+    private static final class Stack {
+        private final ArrayDeque<Runnable> next = new ArrayDeque<>();
+        private int delay;
+        private int waits;
+
+        private void pause(int ticks) {
+            if (++waits > 12) throw new IllegalStateException("A stack can pause at most 12 times.");
+            delay = ticks;
+        }
+
+        private void drain(Context ctx) {
+            while (!next.isEmpty()) {
+                next.removeFirst().run();
+                if (delay != 0) {
+                    int ticks = delay;
+                    delay = 0;
+                    if (!next.isEmpty()) ctx.defer(ticks, () -> drain(ctx));
+                    return;
+                }
+            }
+        }
+    }
+
     private record Frame(GuardState guards, long tick, Map<String,List<Object>> lists, RuleVariables variables,
-                         World loopWorld, org.bukkit.entity.Entity loopMob, org.bukkit.entity.Player loopPlayer, Map<String,org.bukkit.entity.Entity> spawned, int[] steps) { }
+                         World loopWorld, org.bukkit.entity.Entity loopMob, org.bukkit.entity.Player loopPlayer, Map<String,org.bukkit.entity.Entity> spawned, int[] steps, Stack stack) { }
 
     private static org.bukkit.entity.Entity entity(String ref,Context ctx,Frame frame) {
         if (ref.startsWith("spawn:")) return frame.spawned().get(ref.substring(6));
@@ -146,11 +173,45 @@ final class ItemScriptProgram {
     }
 
     void run(Context ctx, GuardState guards, long tick) {
-        run(statements, ctx, new Frame(guards, tick, new HashMap<>(),new RuleVariables(),null,null,null,new HashMap<>(),new int[]{1024}));
+        Stack stack = new Stack();
+        run(statements, ctx, new Frame(guards, tick, new HashMap<>(), new RuleVariables(), null, null, null,
+            new HashMap<>(), new int[]{1024}, stack));
+        stack.drain(ctx);
     }
 
     private static void run(List<Statement> branch, Context ctx, Frame frame) {
-        for (Statement statement : branch) statement.run(ctx, frame);
+        for (int i = branch.size() - 1; i >= 0; i--) {
+            Statement statement = branch.get(i);
+            frame.stack().next.addFirst(() -> statement.run(ctx, frame));
+        }
+    }
+
+    private static void repeat(List<Statement> body, Context ctx, Frame frame, int remaining) {
+        if (remaining <= 0 || frame.steps()[0] <= 0 || body.isEmpty()) return;
+        if (remaining > 1) frame.stack().next.addFirst(() -> repeat(body, ctx, frame, remaining - 1));
+        run(body, ctx, frame);
+    }
+
+    private static void forEach(List<Statement> body, Context ctx, Frame frame, java.util.Iterator<Object> entries) {
+        if (!entries.hasNext()) return;
+        if (--frame.steps()[0] < 0) throw new IllegalStateException("Script exceeded its per-event step limit.");
+        Object entry = entries.next();
+        if (entries.hasNext()) frame.stack().next.addFirst(() -> {
+            try {
+                forEach(body, ctx, frame, entries);
+            } catch (ScriptFailure failure) {
+                throw failure;
+            } catch (RuntimeException failure) {
+                throw new ScriptFailure("for each entry", failure);
+            }
+        });
+        var player = entry instanceof org.bukkit.entity.Player member ? member
+            : entry instanceof String name ? ctx.onlinePlayer(name) : null;
+        if (entry instanceof World || entry instanceof org.bukkit.entity.Entity || player != null)
+            run(body, ctx, new Frame(frame.guards(), frame.tick(), frame.lists(), frame.variables(),
+                entry instanceof World world ? world : frame.loopWorld(),
+                entry instanceof org.bukkit.entity.Entity mob && player == null ? mob : frame.loopMob(),
+                player == null ? frame.loopPlayer() : player, frame.spawned(), frame.steps(), frame.stack()));
     }
 
     private static List<Statement> blocks(Object raw, String path, int depth, int[] count, Trigger trigger, boolean underOnce) {
@@ -392,6 +453,16 @@ final class ItemScriptProgram {
 
     private static Statement compileBlock(Map<?, ?> block, String at, int depth, int[] count, Trigger trigger,
                                           boolean underOnce) {
+        if (block.containsKey(RuleWait.ACTION)) {
+            if (trigger != Trigger.USE) throw invalid(at, "Wait can only run when the item is used.");
+            keys(block, at, Set.of(RuleWait.ACTION));
+            var args = map(block.get(RuleWait.ACTION), at);
+            keys(args, at, Set.of("amount", "unit"));
+            Object amount = RuleExpressions.basicNumber(args.get("amount"));
+            String unit = RuleWait.unit(args.get("unit"));
+            if (amount instanceof Number literal) RuleWait.delay(literal.doubleValue(), unit);
+            return (ctx, frame) -> frame.stack().pause(RuleWait.delay(numberValue(amount, ctx, frame), unit));
+        }
         if (block.containsKey("once")) {
             keys(block, at, Set.of("once"));
             var body = blocks(block.get("once"), at + ".once", depth + 1, count, trigger, true);
@@ -431,7 +502,7 @@ final class ItemScriptProgram {
             var body = blocks(args.get("do"),at + ".do",depth+1,count,trigger,underOnce);
             return (ctx,frame) -> {
                 int iterations = RuleLoopCount.iterations(numberValue(times,ctx,frame));
-                for (int i=0;i<iterations && frame.steps()[0]>0;i++) run(body,ctx,frame);
+                repeat(body, ctx, frame, iterations);
             };
         }
         if (block.containsKey("if")) {
@@ -637,18 +708,7 @@ final class ItemScriptProgram {
             keys(args,at,Set.of("list","do"));
             var source = RuleListValues.basicSource(args.get("list"));
             var body = blocks(args.get("do"),at + ".do",depth+1,count,trigger,underOnce);
-            return (ctx,frame) -> {
-                for (Object entry : list(source,ctx,frame)) {
-                    if (--frame.steps()[0] < 0) throw new IllegalStateException("Script exceeded its per-event step limit.");
-                    var player = entry instanceof org.bukkit.entity.Player member ? member
-                        : entry instanceof String name ? ctx.onlinePlayer(name) : null;
-                    if (entry instanceof World || entry instanceof org.bukkit.entity.Entity || player != null)
-                        run(body,ctx,new Frame(frame.guards(),frame.tick(),frame.lists(),frame.variables(),
-                            entry instanceof World world ? world : frame.loopWorld(),
-                            entry instanceof org.bukkit.entity.Entity mob && player == null ? mob : frame.loopMob(),
-                            player == null ? frame.loopPlayer() : player,frame.spawned(),frame.steps()));
-                }
-            };
+            return (ctx, frame) -> forEach(body, ctx, frame, new java.util.ArrayList<>(list(source, ctx, frame)).iterator());
         }
         for (String action : RuleMobActions.ACTIONS) if (block.containsKey(action)) {
             keys(block,at,Set.of(action));

@@ -176,10 +176,7 @@ public final class WebPageComponents {
             .child(iconButton("sidebarClose", "Close editor menu", sidebarCollapse, "sidebar-close"));
         Node mobileMenu = node("div").attr("class", "sidebar-mobile-tools")
             .child(iconButton("sidebarToggle", "Open editor menu", sidebarExpand, "sidebar-toggle"));
-        if (!pluginVersion.isBlank()) {
-            sidebarTools.child(sidebarVersion(pluginVersion));
-            mobileMenu.child(sidebarVersion(pluginVersion));
-        }
+        if (!pluginVersion.isBlank()) sidebarTools.child(sidebarVersion(pluginVersion));
         sidebar.child(sidebarTools);
         Node workspace = node("section").attr("id", "workspace").attr("class", "workspace")
             .child(node("div").attr("class", "loading").attr("role", "status")
