@@ -30,7 +30,7 @@ class PlayEditorViewsTest {
         var query = get(Map.of("pack", "farm", "file", "configs/agriculture.yml", "id", "wild-rice"));
         WebView writable = editor.view(WRITE, query);
         assertEquals("Wild Rice", writable.title());
-        WebViewForm form = form(writable);
+        WebViewForm form = assertInstanceOf(WebViewForm.class, writable.components().get(1));
         assertEquals(List.of("What players plant", "What players harvest"),
             form.components().stream().filter(WebViewPanel.class::isInstance).map(WebViewPanel.class::cast)
                 .map(WebViewPanel::title).toList());
@@ -38,7 +38,8 @@ class PlayEditorViewsTest {
         var fields = assertInstanceOf(WebViewFields.class, advanced.children().getFirst());
         assertEquals("WHEAT", fields.fields().stream().filter(f -> f.name().equals("stages")).findFirst().orElseThrow().value());
         assertEquals(1, form.actions().size());
-        assertTrue(form(editor.view(READ_ONLY, query)).actions().isEmpty());
+        WebViewForm readOnlyForm = assertInstanceOf(WebViewForm.class, editor.view(READ_ONLY, query).components().get(1));
+        assertTrue(readOnlyForm.actions().isEmpty());
     }
 
     @Test
