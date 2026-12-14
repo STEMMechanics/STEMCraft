@@ -86,6 +86,10 @@ final class JournalSurvivalBreak {
         proofs.remove(cause);
         return null;
     }
+    Proof pickupProof(UUID item,int tick) {
+        return proofs.values().stream().filter(p -> p.item().equals(item) && !expired(p.tick(),tick))
+            .findFirst().orElse(null);
+    }
     void invalidate(UUID id) { proofs.values().removeIf(p -> p.item().equals(id)); }
     void clearWorld(UUID world) {
         pending.keySet().removeIf(c -> c.world().equals(world));

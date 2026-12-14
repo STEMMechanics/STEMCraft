@@ -20,6 +20,8 @@ Observed events include block placement/break, block fire, fluid flow and level 
 
 `/world audit entities [world:<name>] [type:cow] [player:<name>] [since:1h]` lists deliberate egg, dispenser, breeding and command spawns. It also lists deaths with a directly attributed player damage source, or deaths of a recently seen deliberate mob. A spawn reason is not a player identity, so the journal does not invent one. Rows are read-only and belong to the same retention policy as other audit history.
 
+Use `/world audit entities type:item [world:<name>] [player:<name>]` to see verified pickups of tracked one-item Survival block drops. The receipt shows the player, item, source block coordinates, and whether exactly one item reached a player inventory slot. It is audit history only. Pickups with no exact original drop, an ambiguous inventory change, or an unobserved completion are not attributed, and the journal never takes an equivalent item from an inventory.
+
 ## Limited rollback
 
 Rollback commands preview first. For example, `/world audit rollback since:30m radius:10` selects changes within 10 blocks of where you stand. `radius:` is an optional in-game filter (1–128 blocks) for ordinary rollback, measured in all three dimensions from your starting block. The centre does not move at confirmation. If any part of an operation lies outside the sphere, that entire operation is skipped. Without `radius:`, the other filters apply to the selected world.

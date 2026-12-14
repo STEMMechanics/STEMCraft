@@ -54,15 +54,20 @@ final class JournalEntityAudit {
     }
 
     private void capture(Entity entity,String action,String cause,Player actor,long time) {
+        var at=entity.getLocation();
+        enqueue(new Entry(0,entity.getWorld().getUID(),time,at.getBlockX(),at.getBlockY(),at.getBlockZ(),
+            entity.getUniqueId(),entity.getType().getKey().toString(),action,cause,actor==null?null:actor.getName(),
+            actor==null?null:actor.getUniqueId(),actor==null?null:actor.getGameMode().name()));
+    }
+
+    void enqueue(Entry entry) {
+        if (entry==null) return;
         if (pending.size()>=MAX_PENDING) {
-            if (!warned) api.messages().warn("Mob audit limit reached; some entity events were skipped.");
+            if (!warned) api.messages().warn("Entity audit limit reached; some entity events were skipped.");
             warned=true;
             return;
         }
-        var at=entity.getLocation();
-        pending.add(new Entry(0,entity.getWorld().getUID(),time,at.getBlockX(),at.getBlockY(),at.getBlockZ(),
-            entity.getUniqueId(),entity.getType().getKey().toString(),action,cause,actor==null?null:actor.getName(),
-            actor==null?null:actor.getUniqueId(),actor==null?null:actor.getGameMode().name()));
+        pending.add(entry);
         if (!queued) {
             queued=true;
             api.tasks().runLater(1,this::flush);
@@ -76,7 +81,7 @@ final class JournalEntityAudit {
         pending.clear();
         try { store.appendEntities(batch); }
         catch (IllegalStateException failure) {
-            api.messages().warn("Mob audit could not save a batch; historical entity coverage is incomplete.",failure);
+            api.messages().warn("Entity audit could not save a batch; historical entity coverage is incomplete.",failure);
         }
     }
 

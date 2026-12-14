@@ -65,6 +65,7 @@ public final class WorldJournal {
     private final JournalFallingBlocks fallingBlocks;
     private final JournalWaterOrigins waterOrigins=new JournalWaterOrigins();
     private final JournalWaterDrops waterDrops=new JournalWaterDrops();
+    private final JournalSurvivalPickupAudit survivalPickups=new JournalSurvivalPickupAudit();
     private final JournalSurvivalBreak survivalBreaks=new JournalSurvivalBreak();
     private final JournalIncidentOrigins incidentOrigins=new JournalIncidentOrigins();
     private final ExternalJournalQueue externalQueue=new ExternalJournalQueue();
@@ -236,7 +237,18 @@ public final class WorldJournal {
             invalidateItemEvidence(e.getTarget().getUniqueId());
         },EventPriority.MONITOR,true);
         events.register(ItemDespawnEvent.class,e -> invalidateItemEvidence(e.getEntity().getUniqueId()),EventPriority.MONITOR,true);
-        events.register(EntityPickupItemEvent.class,e -> invalidateItemEvidence(e.getItem().getUniqueId()),EventPriority.MONITOR,true);
+        events.register(EntityPickupItemEvent.class,e -> {
+            if (!Bukkit.isPrimaryThread()) return;
+            var item=e.getItem().getUniqueId();
+            survivalPickups.invalidate(item);
+            int tick=Bukkit.getCurrentTick();
+            var origin=survivalBreaks.pickupProof(item,tick);
+            if (!e.isCancelled()) invalidateItemEvidence(item);
+            if (ready && !failed && matches(e.getItem().getWorld())) survivalPickups.witness(e,origin,tick);
+        },EventPriority.MONITOR,false);
+        events.register(org.bukkit.event.entity.EntityRemoveEvent.class,e ->
+            entityAudit.enqueue(survivalPickups.completed(e,Bukkit.getCurrentTick(),System.currentTimeMillis())),
+            EventPriority.MONITOR,false);
         events.register(InventoryPickupItemEvent.class,e -> invalidateItemEvidence(e.getItem().getUniqueId()),EventPriority.MONITOR,true);
         events.register(FluidLevelChangeEvent.class,e -> {
             var target=e.getBlock();
@@ -420,6 +432,7 @@ public final class WorldJournal {
         basinApprovals.clear();
         reclaimApprovals.clear();
         survivalBreaks.clear();
+        survivalPickups.clear();
         recoveryApprovals.clear();
         pistonApprovals.clear();
         waterOrigins.clear();
@@ -584,6 +597,7 @@ public final class WorldJournal {
         basinApprovals.keySet().removeIf(key -> key.world().equals(id));
         reclaimApprovals.keySet().removeIf(key -> key.world().equals(id));
         survivalBreaks.clearWorld(id);
+        survivalPickups.clearWorld(id);
         recoveryApprovals.keySet().removeIf(key -> key.world().equals(id));
         pistonApprovals.keySet().removeIf(key -> key.world().equals(id));
         incidentApprovals.keySet().removeIf(key -> key.world().equals(id));
@@ -703,6 +717,7 @@ public final class WorldJournal {
     private void invalidateItemEvidence(UUID id) {
         waterDrops.invalidate(id);
         survivalBreaks.invalidate(id);
+        survivalPickups.invalidate(id);
         mobDeath.invalidate(id);
     }
 
@@ -1197,12 +1212,12 @@ public final class WorldJournal {
         if (type!=null && !type.contains(":")) type="minecraft:"+type;
         entityAudit.flush();
         var entries=store.entities(world.getUID(),actor,type,since==null?null:time(since),raw==null?null:Long.valueOf(raw),QUERY_LIMIT+1);
-        if (entries.isEmpty()) { ctx.info("No matching recorded mob events."); return; }
+        if (entries.isEmpty()) { ctx.info("No matching recorded entity events."); return; }
         var shown=entries.subList(0,Math.min(entries.size(),player==null ? QUERY_LIMIT : 8));
         if (player==null) {
             for (var entry:shown) ctx.info(entitySummary(entry)+" "+entry.cause()+" "+entry.entity());
         } else {
-            ChatMenuUtil.render(player,"Mob audit","world audit entities",1,shown.size(),(start,count,isPlayer) ->
+            ChatMenuUtil.render(player,"Entity audit","world audit entities",1,shown.size(),(start,count,isPlayer) ->
                 shown.subList(start,start+count).stream().map(entry -> {
                     var line=ChatMenuUtil.text(entitySummary(entry),ChatMenuStyle.VALUE).hoverEvent(HoverEvent.showText(
                         Component.text(Instant.ofEpochMilli(entry.time())+" "+entry.cause()+" "+entry.entity())));
@@ -1214,7 +1229,7 @@ public final class WorldJournal {
                         line=line.append(Component.space()).append(auditLink("[Restore]",ChatMenuStyle.ACTION_WARNING,
                             "/world audit entity-revive world:"+world.getName()+" operation:"+entry.operation(),"Preview restoring this mob"));
                     return line;
-                }).toList(),"No matching recorded mob events.");
+                }).toList(),"No matching recorded entity events.");
         }
         if (entries.size()>shown.size()) ctx.info("Showing latest "+shown.size()+". Narrow the filters.");
     }
@@ -1323,6 +1338,7 @@ public final class WorldJournal {
     private static String entitySummary(JournalEntityAudit.Entry entry) {
         return "#"+entry.operation()+" "+shortData(entry.kind())+" "
             +(switch(entry.action()) {
+                case JournalSurvivalPickupAudit.ACTION -> "picked up a tracked block drop";
                 case "entity-spawn" -> "spawned"; case "entity-death" -> "died";
                 case "entity-revive-complete" -> "restored";
                 case "entity-revive-cancelled" -> "restore cancelled";
