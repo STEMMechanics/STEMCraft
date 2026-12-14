@@ -56,7 +56,7 @@ public final class WorldJournal {
     public void start() {
         var config = api.config().load("config.yml");
         if (config == null || !config.getBoolean("world-journal.enabled",false)) return;
-        retentionMonths = Math.clamp(config.getInt("world-journal.retention-months",12),1,120);
+        retentionMonths = Math.clamp(config.getInt("world-journal.retention-months",4),1,120);
         Object raw = config.get("world-journal.worlds");
         if (!(raw instanceof List<?> names) || names.isEmpty() || names.size()>64
             || names.stream().anyMatch(n -> !(n instanceof String name) || !name.matches("[A-Za-z0-9_*-]{1,64}"))) {

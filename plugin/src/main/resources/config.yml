@@ -54,7 +54,7 @@ world-journal:
   placement-rollback-enabled: false
   enabled: false
   worlds: [survival, 'survival_*']
-  retention-months: 12
+  retention-months: 4
 
 world-trim:
   # Tracking and deletion are independent. Keep deletion off during normal play.
