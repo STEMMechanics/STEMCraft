@@ -26,7 +26,7 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
 
     static Plan plan(List<JournalStore.Entry> chain,List<JournalStore.Entry> newer,UUID id,
                      Function<Cell,String> live) {
-        if (chain.isEmpty() || chain.stream().anyMatch(row -> !id.equals(row.waterCause())))
+        if (chain.isEmpty() || chain.stream().anyMatch(row -> !id.equals(row.incidentId())))
             throw new IllegalArgumentException("The journal has no complete history for this spill.");
         long buckets=chain.stream().filter(row -> "bucket-empty".equals(row.action())
             && air(row.change().before()) && level(row.change().after())==0).count();

@@ -54,7 +54,7 @@ class JournalStoreTest {
             store.appendBatch(List.of(new JournalStore.PendingOperation(hub,37,"Alex",player,"SURVIVAL","bucket-empty",
                 List.of(new JournalStore.Change(9,64,3,"minecraft:air","minecraft:water[level=0]",null,null,false)),spill)));
             var water=new JournalStore.Filter(hub,null,null,null,null,null,null,null,null,null,spill);
-            assertEquals(spill,store.find(water,0,10).getFirst().waterCause());
+            assertEquals(spill,store.find(water,0,10).getFirst().incidentId());
             store.prune(100);
             assertEquals(2,store.find(matching,0,20).size());
             assertEquals(0,store.find(new JournalStore.Filter(hub,null,null,null,null,null,null,null),0,20).size());

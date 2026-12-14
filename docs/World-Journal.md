@@ -35,7 +35,9 @@ Do not enable journal rollback on a live server until a disposable copy with the
 | --- | --- |
 | Doors and beds | Place, use, power, and break each half independently, including across a chunk edge. Both matching, loaded halves are captured for breaks; observed door interactions and power changes are logged. Apply is restricted to both matching, unoccupied halves of a recorded placement or Creative break. Check cancellation, support and recovery when one half changed. |
 | Buckets and water | Source placement, flow, waterlogged stairs, removals, and blocks washed away. New water flow can inherit a directly observed bucket placer; pre-existing or mixed flow stays unattributed. Only isolated water placement and fluid states can be removed, without restoring a bucket. |
-| Vines and pistons | Natural spread, sticky and ordinary pistons in all directions, and moves across a chunk border. Only isolated new vine growth can be removed; piston movement still cannot be reconstructed. |
+| Vines and pistons | Natural vine spread and same-cell face growth, plus sticky and ordinary pistons in all directions, including across a chunk border. A verified vine incident can be removed; piston moves are still audit-only. |
+| Fire | Direct player ignition with flint and steel, spread and burned plain blocks. Verify refusal with mixed fire, unknown origin, special data, or unloaded surroundings. |
+| Falling blocks | Same-entity takeoff and landing of gravel, sand and red sand. Verify that the landed copy is removed before the supported original is restored, and that drops, unloaded locations and unsupported restoration are refused. |
 | Chest and hopper | Transfer named items, let other players change either container, and simulate interrupted apply. Both endpoints must balance; no duplicate items or overwrite on conflict. |
 | WorldEdit and FAWE | Paste, set, undo, and large chunk writes on each installed version. Verify lookup results and coverage warnings. Apply remains preview-only alongside either editor. |
 
@@ -46,3 +48,14 @@ A piston stroke is journaled as one audit operation after its base, head, moved 
 ### Roll back a verified bucket spill
 
 Use an operation number marked `[water chain]` in the audit log with `/world audit water operation:<number> [world:<name>]`, then review and confirm it as usual. The preview includes the bucket source, observed spread and level changes linked to it, only when the entire affected area can be returned to its original dry state. It refuses mixed or pre-existing water, unattached damage, later edits, unloaded edges, past recording sessions and spills over 256 positions. It does not refill the bucket, restore washed-away blocks, or support lava. Like other journal applies, this remains preview-only with WorldEdit or FAWE active.
+
+
+### Roll back a verified vine, fire, or falling-block incident
+
+Use an operation number from audit lookup. Preview first, then run `/world audit confirm world:<name>` within five minutes if apply is enabled.
+
+- **Vines:** `/world audit vines operation:<number>` removes directly planted vanilla vines and the growth linked to them through Paper's vine events, including growth that adds extra faces to a tracked vine. It does not include glow berries, twisting or weeping vines. Untracked neighboring vines, later edits, and unloaded chunks cause refusal. Live proof is retained for up to 24 hours of one capture session.
+- **Fire:** `/world audit fire operation:<number>` extinguishes fire linked to one direct player ignition with flint and steel and can restore plain burned blocks. It refuses mixed fire, missing history, unsupported direct burn damage or a hazardous/unloaded boundary, and cannot restore items, inventories, mobs, or unrecorded secondary physics damage. Live proof expires after 15 minutes or an interruption.
+- **Falling blocks:** `/world audit falling operation:<number>` reverses one connected vanilla gravel, sand, or red sand fall where the same entity is observed leaving and landing. The landed copy is removed first; rollback requires stable solid support under the original and landing positions, a clear original position, and unchanged verified endpoints. It will not recreate a block that became an item or was otherwise lost. Restore missing support separately before retrying.
+
+Vine and fire incidents are capped at 256 positions and must be handled together via their incident command, not cherry-picked with general rollback filters. Audit records survive a restart, but the live proof for applying these rollbacks does not. Checkpoint rewind still refuses to apply when it cannot undo the complete selection. WorldEdit/FAWE and unresolved piston coverage still block applying changes; audit lookup remains available.

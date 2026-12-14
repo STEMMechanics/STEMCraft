@@ -51,6 +51,8 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
             return change.beforeItems()!=null && change.afterItems()!=null && change.before().equals(change.after())
                 && CONTAINERS.contains(material(change.before()));
         if (change.beforeItems()!=null || change.afterItems()!=null) return false;
+        if (JournalFallingBlocks.ACTION.equals(entry.action()))
+            return JournalFallingBlocks.transition(change.before(),change.after());
         if ("place".equals(entry.action()) && JournalBlockPair.shape(change.after())!=null)
             return EMPTY.contains(material(change.before()));
         if ("break".equals(entry.action()))
@@ -66,7 +68,7 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
             && (EMPTY.contains(after) || TRANSIENT.contains(after));
     }
 
-    private static boolean isPlain(String blockData) {
+    static boolean isPlain(String blockData) {
         var type=material(blockData);
         return PLAIN.contains(type) && blockData.equals(type.getKey().toString());
     }
@@ -110,7 +112,13 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
             return noEntities(cell);
         }
         Material current=block.getType();
-        if (!(PLAIN.contains(current) || EMPTY.contains(current) || TRANSIENT.contains(current))
+        boolean gravity=JournalFallingBlocks.supported(change.expected()) || JournalFallingBlocks.supported(replacement.block());
+        if (gravity) {
+            if (!JournalFallingBlocks.transition(change.expected(),replacement.block())
+                || !block.getBlockData().getAsString().equals(change.expected())) return false;
+            Block support=existing(new Cell(cell.world(),cell.x(),cell.y()-1,cell.z()));
+            if (support==null || !PLAIN.contains(support.getType()) || !support.getType().isSolid()) return false;
+        } else if (!(PLAIN.contains(current) || EMPTY.contains(current) || TRANSIENT.contains(current))
             || !(EMPTY.contains(material(replacement.block())) || isPlain(replacement.block()))) return false;
         for (int[] offset : NEIGHBORS) {
             Block neighbor = existing(new Cell(cell.world(), cell.x()+offset[0], cell.y()+offset[1], cell.z()+offset[2]));
@@ -143,7 +151,7 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
             if (JournalBlockPair.shape(writable.block())!=null) {
                 block.setBlockData(Bukkit.createBlockData(writable.block()),false);
             } else {
-                if (!(EMPTY.contains(type) || isPlain(writable.block()))) throw new IllegalStateException("Unsupported rollback block.");
+                if (!(EMPTY.contains(type) || isPlain(writable.block()) || JournalFallingBlocks.supported(writable.block()))) throw new IllegalStateException("Unsupported rollback block.");
                 block.setType(type,false);
             }
         }
@@ -159,6 +167,8 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
                       String actor, UUID playerId, String gameMode) {
         if (!Bukkit.isPrimaryThread() || Bukkit.isTickingWorlds() || api.worlds().changes(world).isRecording())
             throw new IllegalArgumentException("Rollback must run on the server thread with no active legacy world recording.");
+        if (JournalFallingBlocks.order(plan.changes()).filter(plan.changes()::equals).isEmpty())
+            throw new IllegalArgumentException("Falling block moves require the complete conserved pair, with the landed block removed first.");
         if (!JournalBlockPair.complete(plan.changes()))
             throw new IllegalArgumentException("Both matching halves of a door or bed must be present in the same rollback.");
         var access = new JournalPlacementRollback(world);

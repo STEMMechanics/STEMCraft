@@ -12,13 +12,13 @@ import java.util.UUID;
 final class JournalStore {
     record Change(int x, int y, int z, String before, String after, byte[] beforeItems, byte[] afterItems, boolean reversible) {}
     record Entry(long id, long operation, UUID world, long time, String actor, String mode, String action, Change change,
-                 UUID waterCause) {
+                 UUID incidentId) {
         Entry(long id,long operation,UUID world,long time,String actor,String mode,String action,Change change) {
             this(id,operation,world,time,actor,mode,action,change,null);
         }
     }
     record Filter(UUID world, Long from, Long until, String player, String mode, Integer x, Integer y, Integer z,
-                  String action, Long operation, UUID waterCause) {
+                  String action, Long operation, UUID incidentId) {
         Filter(UUID world, Long from, Long until, String player, String mode, Integer x, Integer y, Integer z,
                String action, Long operation) {
             this(world,from,until,player,mode,x,y,z,action,operation,null);
@@ -37,6 +37,8 @@ final class JournalStore {
                 s.execute("CREATE TABLE IF NOT EXISTS world_journal_operations(id INTEGER PRIMARY KEY AUTOINCREMENT, world TEXT NOT NULL, stamp INTEGER NOT NULL, actor TEXT, actor_uuid TEXT, mode TEXT, action TEXT NOT NULL)");
                 s.execute("CREATE TABLE IF NOT EXISTS world_journal_changes(id INTEGER PRIMARY KEY AUTOINCREMENT, op INTEGER NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL, before_data TEXT NOT NULL, after_data TEXT NOT NULL, before_items BLOB, after_items BLOB, reversible INTEGER NOT NULL)");
                 s.execute("CREATE INDEX IF NOT EXISTS world_journal_world_time ON world_journal_operations(world,stamp,id)");
+                // Keep the original table name so early journal installs retain their water links.
+                // The same operation-to-cause index also stores explicitly linked fire and vine incidents.
                 s.execute("CREATE TABLE IF NOT EXISTS world_journal_water_causes(op INTEGER PRIMARY KEY, cause TEXT NOT NULL)");
                 s.execute("CREATE INDEX IF NOT EXISTS world_journal_water_chain ON world_journal_water_causes(cause,op)");
                 s.execute("CREATE INDEX IF NOT EXISTS world_journal_op ON world_journal_changes(op)");
@@ -47,7 +49,7 @@ final class JournalStore {
     }
 
     record PendingOperation(UUID world,long time,String actor,UUID actorId,String mode,String action,List<Change> changes,
-                            UUID waterCause) {
+                            UUID incidentId) {
         PendingOperation(UUID world,long time,String actor,UUID actorId,String mode,String action,List<Change> changes) {
             this(world,time,actor,actorId,mode,action,changes,null);
         }
@@ -56,7 +58,7 @@ final class JournalStore {
         if (operations.isEmpty()) return;
         transaction(c -> {
             for (var operation: operations) append(c,operation.world(),operation.time(),operation.actor(),
-                operation.actorId(),operation.mode(),operation.action(),operation.changes(),operation.waterCause());
+                operation.actorId(),operation.mode(),operation.action(),operation.changes(),operation.incidentId());
         });
     }
     void append(java.sql.Connection c, UUID world,long time,String actor,UUID actorId,String mode,String action,List<Change> changes) throws SQLException {
@@ -64,7 +66,7 @@ final class JournalStore {
     }
 
     private void append(java.sql.Connection c, UUID world,long time,String actor,UUID actorId,String mode,String action,
-                        List<Change> changes,UUID waterCause) throws SQLException {
+                        List<Change> changes,UUID incidentId) throws SQLException {
             try (var s = c.prepareStatement("INSERT INTO world_journal_operations(world,stamp,actor,actor_uuid,mode,action) VALUES(?,?,?,?,?,?)")) {
                 s.setString(1, world.toString());
                 s.setLong(2, time);
@@ -79,10 +81,10 @@ final class JournalStore {
                 if (!r.next()) throw new SQLException("Missing journal operation ID");
                 operation = r.getLong(1);
             }
-            if (waterCause!=null) {
+            if (incidentId!=null) {
                 try (var s=c.prepareStatement("INSERT INTO world_journal_water_causes(op,cause) VALUES(?,?)")) {
                     s.setLong(1,operation);
-                    s.setString(2,waterCause.toString());
+                    s.setString(2,incidentId.toString());
                     s.executeUpdate();
                 }
             }
@@ -114,7 +116,7 @@ final class JournalStore {
         add(sql, args, "o.mode=?", f.mode());
         add(sql, args, "o.action=?", f.action());
         add(sql, args, "o.id=?", f.operation());
-        add(sql, args, "w.cause=?", f.waterCause()==null ? null : f.waterCause().toString());
+        add(sql, args, "w.cause=?", f.incidentId()==null ? null : f.incidentId().toString());
         add(sql, args, "b.x=?", f.x()); add(sql, args, "b.y=?", f.y()); add(sql, args, "b.z=?", f.z());
         args.add(limit);
         transaction(c -> {
@@ -122,10 +124,10 @@ final class JournalStore {
                 bind(s, args);
                 try (var r = s.executeQuery()) {
                     while (r.next()) {
-                        String waterCause=r.getString(16);
+                        String incidentId=r.getString(16);
                         entries.add(new Entry(r.getLong(1),r.getLong(2),UUID.fromString(r.getString(3)),
                         r.getLong(4),r.getString(5),r.getString(6),r.getString(7),new Change(r.getInt(8),r.getInt(9),r.getInt(10),
-                        r.getString(11),r.getString(12),r.getBytes(13),r.getBytes(14),r.getBoolean(15)),waterCause==null ? null : UUID.fromString(waterCause)));
+                        r.getString(11),r.getString(12),r.getBytes(13),r.getBytes(14),r.getBoolean(15)),incidentId==null ? null : UUID.fromString(incidentId)));
                     }
                 }
             }
