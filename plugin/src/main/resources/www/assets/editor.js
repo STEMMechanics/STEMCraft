@@ -146,9 +146,9 @@
         }
     }
 
-    function notice(message, bad = false, {key = message, scope = 'editor', actions = []} = {}) {
+    function notice(message, tone = 'info', {key = message, scope = 'editor', actions = []} = {}) {
         const existing = toastRecords.get(key);
-        if (existing?.message === message) {
+        if (existing?.message === message && existing.tone === tone) {
             existing.restart();
             return;
         }
@@ -160,7 +160,8 @@
         }
 
         const element = document.createElement('div');
-        element.className = 'editor-toast' + (bad ? ' bad' : '');
+        element.className = 'editor-toast';
+        element.dataset.tone = tone;
         const row = document.createElement('div');
         row.className = 'editor-toast-row';
         const content = document.createElement('p');
@@ -174,11 +175,11 @@
         row.append(content, dismiss);
         element.append(row);
         const previousFocus = document.activeElement;
-        const record = {key, scope, element, message, actionable:actions.length > 0,
+        const record = {key, scope, element, message, tone, actionable:actions.length > 0,
             returnFocus:toastStack.contains(previousFocus) ? q('#pageTitle') : previousFocus, timer:null,
             restart() {
                 clearTimeout(record.timer);
-                if (!bad && !actions.length && !element.matches(':hover, :focus-within'))
+                if (tone !== 'error' && tone !== 'warning' && !actions.length && !element.matches(':hover, :focus-within'))
                     record.timer = setTimeout(() => dismissToast(record), toastDuration);
             }};
         dismiss.onclick = () => dismissToast(record);
@@ -209,7 +210,7 @@
         toastRecords.set(key, record);
         toastStack.append(element);
         // Separate, pre-existing live regions announce the text without stealing focus.
-        q(bad ? '#editorToastAlert' : '#editorToastStatus').replaceChildren(
+        q(tone === 'error' || tone === 'warning' ? '#editorToastAlert' : '#editorToastStatus').replaceChildren(
             document.createTextNode(message));
         record.restart();
     }
@@ -221,7 +222,7 @@
     }
 
     function showEditorUpdate() {
-        notice(updateMessage, true, {key:updateMessage, actions:[
+        notice(updateMessage, 'warning', {key:updateMessage, actions:[
             {label:'Reload editor', primary:true, run:() => location.reload()}
         ]});
     }
@@ -233,7 +234,7 @@
     }
 
     function draftConflictNotice(message) {
-        notice(message, true, {key:'draft-conflict', scope:'view', actions:[
+        notice(message, 'warning', {key:'draft-conflict', scope:'view', actions:[
             {label:'Reload', primary:true, run:() => {
                 notice('Reloading the latest configuration…');
                 if (activeId) openModule(activeId, activeQuery, 'none');
@@ -349,7 +350,7 @@
         } catch {
             if (!itemDraftStorageWarned) {
                 itemDraftStorageWarned = true;
-                notice('This tab couldn’t keep a draft. Save before reloading.',true);
+                notice('This tab couldn’t keep a draft. Save before reloading.', 'warning');
             }
         }
     }
@@ -363,15 +364,15 @@
     function showStaleItemDraft(draft) {
         itemDraftConflict = {draft,hidden:true};
         renderItemLeaseBanner();
-        notice('This item was saved elsewhere. Your local draft is still in this tab.', true, {
+        notice('This item was saved elsewhere. Your local draft is still in this tab.', 'warning', {
             key:'stale-item-draft', scope:'view', actions:[{label:'View draft', primary:true, run:() => {
                 if (!activeData?.writable) {
-                    notice('Wait for the other editor to finish before opening your draft.', true);
+                    notice('Wait for the other editor to finish before opening your draft.', 'warning');
                     return false;
                 }
                 itemDraftConflict.hidden = false;
                 restoreItemDraft(draft);
-                notice('This draft is for an older version. Copy the changes you want to keep before discarding it.', true);
+                notice('This draft is for an older version. Copy the changes you want to keep before discarding it.', 'warning');
             }}]
         });
     }
@@ -405,7 +406,7 @@
             return;
         }
         restoreItemDraft(draft);
-        if (!itemDraftConflict?.unavailable) notice('Restored your unsaved changes from this tab.');
+        if (!itemDraftConflict?.unavailable) notice('Restored your unsaved changes from this tab.', 'success');
     }
 
     function ensureItemLease(id) {
@@ -457,7 +458,7 @@
                 await openModule(activeId, activeQuery, 'none');
             }
         } catch (error) {
-            if (sequence === viewLoadSequence) notice(error.message, true);
+            if (sequence === viewLoadSequence) notice(error.message, 'error');
         } finally { pendingViewWrites--; }
     }
 
@@ -695,7 +696,7 @@
         } catch (error) {
             if (requestSequence !== viewLoadSequence) return;
             q('#workspace').innerHTML = '<div class="empty">' + esc(error.message) + '</div>';
-            notice(error.message, true);
+            notice(error.message, 'error');
             setStatus('Could not open', true);
         }
     }
@@ -1307,7 +1308,7 @@
 
     function showFormFeedback(form, message, focus = true) {
         const feedback = form.querySelector(':scope > .dialog-feedback, :scope > .form-feedback');
-        if (!feedback) return notice(message, true);
+        if (!feedback) return notice(message, 'warning');
         feedback.innerHTML = '<strong>Check your changes</strong><p>' + esc(message) + '</p>';
         feedback.hidden = false;
         if (focus) feedback.focus();
@@ -1490,7 +1491,7 @@
                 }
                 if (!action.endpoint) {
                     element.close();
-                    notice('Dialog submitted.');
+                    notice('Dialog submitted.', 'success');
                     return;
                 }
                 const result = await request(apiUrl(activeId, action.endpoint), {
@@ -1498,7 +1499,7 @@
                 });
                 element.close();
                 await openModule(activeId, result.editorQuery || activeQuery, 'replace');
-                notice(result.message || 'Saved.');
+                notice(result.message || 'Saved.', 'success');
             } catch (error) {
                 showFormFeedback(form, error.message);
             }
@@ -1576,7 +1577,7 @@
             if (/conflict|changed elsewhere|revision/i.test(error.message || ''))
                 draftConflictNotice(error.message + ' Your unsaved edits are still preserved.');
             else if (form && [400, 422].includes(error.status)) showFormFeedback(form, error.message);
-            else notice(error.message, true);
+            else notice(error.message, 'error');
             setStatus('Needs attention', true);
         } finally { pendingViewWrites--; }
     }
@@ -1604,7 +1605,7 @@
         itemAwaitingSavedView = result.revision;
         if (typeof payload.fields?.name === 'string' && payload.fields.name.trim())
             q('#pageTitle').textContent = payload.fields.name.trim();
-        notice('Saved.');
+        notice('Saved.', 'success');
         setStatus('Ready');
     }
 
@@ -2009,7 +2010,7 @@
         q('#workspace').querySelectorAll('[data-view-document]').forEach(button => button.onclick = () => {
             const select = q('#' + button.dataset.viewDocument);
             const file = select?.value || '';
-            if (!file) return notice('Choose a file first.');
+            if (!file) return notice('Choose a file first.', 'warning');
             const module = button.dataset.viewDocumentModule;
             const query = {pack: button.dataset.viewDocumentPack, file};
             if (module === activeId && activeQuery.table) query.table = activeQuery.table;
@@ -2037,14 +2038,14 @@
             const field = button.closest('.webview-field');
             const input = field?.querySelector('input[name],select[name],textarea[name]');
             let value = input?.value?.trim();
-            if (!value) return notice('Choose or enter a linked record first.', true);
+            if (!value) return notice('Choose or enter a linked record first.', 'warning');
             const prefix = button.dataset.fieldLinkPrefix || '';
             if (prefix === '*:') {
                 if (!value.includes(':') || value.toLowerCase().startsWith('minecraft:'))
-                    return notice('Choose a custom item first.', true);
+                    return notice('Choose a custom item first.', 'warning');
                 value = value.slice(value.indexOf(':') + 1);
             } else if (prefix) {
-                if (!value.startsWith(prefix)) return notice('Choose a linked record first.', true);
+                if (!value.startsWith(prefix)) return notice('Choose a linked record first.', 'warning');
                 value = value.slice(prefix.length);
             }
             let query = {};
@@ -2121,8 +2122,8 @@
             const controls = button.closest('.data-editor-add');
             const key = controls?.querySelector('[data-config-new-key]')?.value ?? '';
             if (!object || typeof object !== 'object' || Array.isArray(object)) return;
-            if (!key.trim()) return notice('Enter a field name first.', true);
-            if (Object.prototype.hasOwnProperty.call(object, key)) return notice('That field already exists.', true);
+            if (!key.trim()) return notice('Enter a field name first.', 'warning');
+            if (Object.prototype.hasOwnProperty.call(object, key)) return notice('That field already exists.', 'warning');
             const type = controls.querySelector('[data-config-add-type]')?.value || 'text';
             Object.defineProperty(object, key, {value: defaultDataValue(type), writable: true, enumerable: true, configurable: true});
             viewDraftDirty = true;
@@ -2194,7 +2195,7 @@
         if (state.status === 'available') {
             const sequence = viewLoadSequence;
             ensureItemLease(state.id).catch(error => {
-                if (sequence === viewLoadSequence && state.status !== 'held') notice(error.message, true);
+                if (sequence === viewLoadSequence && state.status !== 'held') notice(error.message, 'error');
             });
         }
         renderItemLeaseBanner();
@@ -2209,7 +2210,7 @@
                     ? (element.value === '' ? null : Number(element.value)) : element.value;
                 setDataPath(activeData.state, path, value);
                 markScriptDraft();
-            } catch (error) { notice(error.message, true); }
+            } catch (error) { notice(error.message, 'error'); }
             return;
         }
         if (!element || !element.name || isDisabled(element) || !element.closest('[data-view-form]')) return;
@@ -2220,7 +2221,7 @@
         try {
             setPath(activeData.state, element.name, fieldInputValue(element));
             markScriptDraft();
-        } catch (error) { notice(error.message, true); }
+        } catch (error) { notice(error.message, 'error'); }
     }
 
     function renameDataKey(input) {
@@ -2228,11 +2229,11 @@
         const previous = input.dataset.configOldKey || '';
         const next = input.value;
         if (!parent || typeof parent !== 'object' || Array.isArray(parent) || !Object.prototype.hasOwnProperty.call(parent, previous)) return;
-        if (!next.trim()) { input.value = previous; return notice('Field names cannot be blank.', true); }
+        if (!next.trim()) { input.value = previous; return notice('Field names cannot be blank.', 'warning'); }
         if (next === previous) return;
         if (Object.prototype.hasOwnProperty.call(parent, next)) {
             input.value = previous;
-            return notice('That field already exists.', true);
+            return notice('That field already exists.', 'warning');
         }
         Object.defineProperty(parent, next, {value: parent[previous], writable: true, enumerable: true, configurable: true});
         delete parent[previous];
@@ -2313,7 +2314,7 @@
             }
         } catch (error) {
             q('#workspace').innerHTML = '<div class="empty">' + esc(error.message) + '</div>';
-            notice(error.message, true);
+            notice(error.message, 'error');
             setStatus('Could not start', true);
         }
     }
