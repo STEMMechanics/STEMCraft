@@ -7,6 +7,7 @@ import org.bukkit.block.Block;
 import org.bukkit.block.Chest;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryAction;
+import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
@@ -22,7 +23,7 @@ import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.Cell;
 final class JournalPlayerTransfer {
     private static final int MAX_SNAPSHOT = 128*1024;
 
-    enum Side { PLAYER, CHEST }
+    enum Side { PLAYER, CHEST, HOTBAR_SWAP }
 
     /** Storage only; never writes cursor, equipment, offhand, or the full player file. */
     record Snapshot(String playerStorage, String chestStorage) {}
@@ -40,17 +41,30 @@ final class JournalPlayerTransfer {
     private JournalPlayerTransfer() {}
 
     static Optional<Pending> begin(InventoryClickEvent event) {
-        if (!Bukkit.isPrimaryThread() || event.isCancelled() || event.getAction()!=InventoryAction.MOVE_TO_OTHER_INVENTORY
-            || !event.isShiftClick() || !(event.getWhoClicked() instanceof Player player)
+        boolean shift=event.getAction()==InventoryAction.MOVE_TO_OTHER_INVENTORY && event.isShiftClick();
+        boolean swap=event.getAction()==InventoryAction.HOTBAR_SWAP && event.getClick()==ClickType.NUMBER_KEY;
+        if (!Bukkit.isPrimaryThread() || event.isCancelled() || (!shift && !swap)
+            || !(event.getWhoClicked() instanceof Player player)
             || player.getGameMode()!=GameMode.SURVIVAL || !empty(event.getCursor())
             || !(event.getView().getTopInventory().getHolder() instanceof Chest holder)) return Optional.empty();
         var block=holder.getBlock();
         if (block.getWorld()!=player.getWorld() || !(block.getState() instanceof Chest chest)
             || !JournalEmptyChest.ordinary(chest) || !onlyViewer(chest,player)) return Optional.empty();
-        var source=event.getClickedInventory() instanceof PlayerInventory ? Side.PLAYER
-            : event.getClickedInventory()==event.getView().getTopInventory() ? Side.CHEST : null;
+        Side source;
         int index=event.getSlot();
-        if (source==null || index<0 || index>=(source==Side.PLAYER ? 36 : 27) || empty(event.getCurrentItem())) return Optional.empty();
+        if (swap) {
+            int hotbar=event.getHotbarButton();
+            if (event.getClickedInventory()!=event.getView().getTopInventory() || index<0 || index>=27
+                || hotbar<0 || hotbar>=9 || empty(player.getInventory().getItem(hotbar))
+                || empty(event.getCurrentItem())) return Optional.empty();
+            source=Side.HOTBAR_SWAP;
+            // Both slots are encoded into the existing typed operation's slot field.
+            index=index*9+hotbar;
+        } else {
+            source=event.getClickedInventory() instanceof PlayerInventory ? Side.PLAYER
+                : event.getClickedInventory()==event.getView().getTopInventory() ? Side.CHEST : null;
+            if (source==null || index<0 || index>=(source==Side.PLAYER ? 36 : 27) || empty(event.getCurrentItem())) return Optional.empty();
+        }
         var pos=new Cell(block.getWorld().getUID(),block.getX(),block.getY(),block.getZ());
         return Optional.of(new Pending(player,pos,block.getBlockData().getAsString(),source,index,snapshot(player,chest)));
     }
@@ -86,6 +100,11 @@ final class JournalPlayerTransfer {
         try {
             if (!matchesLive(transfer,originalSession)) throw new IllegalStateException("Transfer changed before write.");
             Chest chest=Objects.requireNonNull(chest(originalSession.getWorld(),transfer.cell(),transfer.chestData()));
+            if (transfer.source()==Side.HOTBAR_SWAP) {
+                restoreSwap(transfer,originalSession,chest);
+                durable.finish(id,transfer);
+                return;
+            }
             Side debit=transfer.source()==Side.PLAYER ? Side.CHEST : Side.PLAYER;
             write(debit,transfer.before(),originalSession,chest);
             Snapshot afterDebit=debit==Side.PLAYER
@@ -100,6 +119,30 @@ final class JournalPlayerTransfer {
         } catch (RuntimeException failure) {
             throw new JournalRollbackExecutor.InterruptedRollback(id,failure);
         }
+    }
+
+    private static void restoreSwap(Transfer transfer,Player player,Chest chest) {
+        int hotbar=transfer.sourceSlot()%9,container=transfer.sourceSlot()/9;
+        ItemStack[] p=decode(transfer.after().playerStorage(),36);
+        ItemStack[] c=decode(transfer.after().chestStorage(),27);
+        // Do not give one of the items back until BOTH currently present copies are gone.
+        p[hotbar]=null;
+        player.getInventory().setItem(hotbar,null);
+        requireSwapStage(player,chest,p,c);
+        c[container]=null;
+        chest.getBlockInventory().setItem(container,null);
+        requireSwapStage(player,chest,p,c);
+        p[hotbar]=decode(transfer.before().playerStorage(),36)[hotbar];
+        player.getInventory().setItem(hotbar,p[hotbar]);
+        requireSwapStage(player,chest,p,c);
+        c[container]=decode(transfer.before().chestStorage(),27)[container];
+        chest.getBlockInventory().setItem(container,c[container]);
+        requireSwapStage(player,chest,p,c);
+    }
+
+    private static void requireSwapStage(Player player,Chest chest,ItemStack[] p,ItemStack[] c) {
+        if (!new Snapshot(encode(p),encode(c)).equals(snapshot(player,chest)))
+            throw new IllegalStateException("The expected hotbar swap state did not settle.");
     }
 
     private static void write(Side side,Snapshot state,Player player,Chest chest) {
@@ -134,6 +177,9 @@ final class JournalPlayerTransfer {
     }
 
     static boolean validMovement(Snapshot before,Snapshot after,Side source,int slot) {
+        if (source==Side.HOTBAR_SWAP)
+            return exactSwap(decode(before.playerStorage(),36),decode(after.playerStorage(),36),
+                decode(before.chestStorage(),27),decode(after.chestStorage(),27),slot,JournalPlayerTransfer::amount);
         var beforeSource=decode(source==Side.PLAYER ? before.playerStorage() : before.chestStorage(),source==Side.PLAYER ? 36 : 27);
         var afterSource=decode(source==Side.PLAYER ? after.playerStorage() : after.chestStorage(),beforeSource.length);
         var beforeTarget=decode(source==Side.PLAYER ? before.chestStorage() : before.playerStorage(),source==Side.PLAYER ? 27 : 36);
@@ -144,6 +190,20 @@ final class JournalPlayerTransfer {
 
     @FunctionalInterface interface Similar<T> { boolean test(T a,T b); }
     @FunctionalInterface interface Amount<T> { int of(T value); }
+
+    static <T> boolean exactSwap(T[] player,T[] afterPlayer,T[] chest,T[] afterChest,int slot,Amount<T> amount) {
+        if (slot<0 || slot>=27*9 || player.length!=36 || afterPlayer.length!=36 || chest.length!=27 || afterChest.length!=27)
+            return false;
+        int hotbar=slot%9,container=slot/9;
+        var originalPlayer=player[hotbar];
+        var originalChest=chest[container];
+        if (amount.of(originalPlayer)<=0 || amount.of(originalChest)<=0 || Objects.equals(originalPlayer,originalChest)
+            || !Objects.equals(originalPlayer,afterChest[container]) || !Objects.equals(originalChest,afterPlayer[hotbar]))
+            return false;
+        for (int i=0;i<player.length;i++) if (i!=hotbar && !Objects.equals(player[i],afterPlayer[i])) return false;
+        for (int i=0;i<chest.length;i++) if (i!=container && !Objects.equals(chest[i],afterChest[i])) return false;
+        return true;
+    }
 
     /** Exactly one clicked slot may lose items; recipient slots only gain identical items. */
     static <T> boolean movement(T[] src,T[] afterSrc,T[] dst,T[] afterDst,int slot,Similar<T> like,Amount<T> size) {

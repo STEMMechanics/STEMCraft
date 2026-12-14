@@ -81,3 +81,12 @@ from the plugin source sets and are not production plugins.
 - `CoreProtectStickyLateralReference` and `StemcraftStickyLateralReference`
   compare a two-block lateral slime pull with an ordinary settled
   sticky piston after power is removed.
+
+- `StemcraftThreeSourceReference` with `-Dstem.parity.basin-branch=true`
+  removes one of three sources. Repeat with `-Dstem.parity.basin-mode=native-single`
+  for the otherwise identical two-source control.
+- `HotbarSwapLoopback` uses a real number-key packet object and native
+  inventory screen handler with an embedded Paper player. It tests
+  two occupied slots and audit-only offhand; it does not log in a client.
+- `FaweJournalRichCommandIntegration` checks nested styled literal text
+  through the full native FAWE and SQLite command path.

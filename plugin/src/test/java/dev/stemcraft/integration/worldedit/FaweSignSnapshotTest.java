@@ -23,25 +23,25 @@ class FaweSignSnapshotTest {
             "back_text",new LinCompoundTag(Map.of("messages",back,"has_glowing_text",new LinByteTag((byte)1))),
             "is_waxed",new LinByteTag((byte)1),"components",new LinCompoundTag(Map.of()))));
         var state=WorldEditTileSnapshot.decode(snapshot);
-        assertEquals(List.of("first","second","",""),state.front().lines());
+        assertEquals(List.of(net.kyori.adventure.text.Component.text("first"),net.kyori.adventure.text.Component.text("second"),net.kyori.adventure.text.Component.empty(),net.kyori.adventure.text.Component.empty()),state.front().lines());
         assertEquals(DyeColor.BLUE,state.front().dye());
         assertFalse(state.front().glow());
-        assertEquals("back",state.back().lines().get(2));
+        assertEquals(net.kyori.adventure.text.Component.text("back"),state.back().lines().get(2));
         assertEquals(DyeColor.BLACK,state.back().dye());
         assertTrue(state.back().glow());
         assertTrue(state.wax());
     }
 
-    @Test void missingOriginalAndRichOrFilteredTextsCannotBecomeReversible() {
+    @Test void missingOriginalAndInteractiveOrFilteredTextsCannotBecomeReversible() {
         assertThrows(IllegalArgumentException.class, () -> FaweSignSnapshot.read(null));
         var plain=new LinListTag(List.of(new LinStringTag("a"),new LinStringTag(""),new LinStringTag(""),new LinStringTag("")));
-        var styled=new LinListTag(List.of(new LinCompoundTag(Map.of("text",new LinStringTag("a"),
-            "bold",new LinByteTag((byte)1))),new LinStringTag(""),new LinStringTag(""),new LinStringTag("")));
+        var interactive=new LinListTag(List.of(new LinCompoundTag(Map.of("text",new LinStringTag("a"),
+            "click_event",new LinStringTag("unsafe"))),new LinStringTag(""),new LinStringTag(""),new LinStringTag("")));
         var filtered=new LinListTag(List.of(new LinStringTag("b"),new LinStringTag(""),new LinStringTag(""),new LinStringTag("")));
         var good=new LinCompoundTag(Map.of("messages",plain));
         assertThrows(IllegalArgumentException.class, () -> FaweSignSnapshot.readTree(new LinCompoundTag(Map.of(
             "front_text",good,"back_text",good,"components",new LinCompoundTag(Map.of("custom",new LinStringTag("x")))))));
-        for (var bad:List.of(new LinCompoundTag(Map.of("messages",styled)),
+        for (var bad:List.of(new LinCompoundTag(Map.of("messages",interactive)),
             new LinCompoundTag(Map.of("messages",plain,"filtered_messages",filtered)))) {
             var root=new LinCompoundTag(Map.of("front_text",bad,"back_text",good));
             assertThrows(IllegalArgumentException.class, () -> FaweSignSnapshot.readTree(root));

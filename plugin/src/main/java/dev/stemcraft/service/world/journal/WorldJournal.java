@@ -1623,7 +1623,10 @@ public final class WorldJournal {
         inventoryApprovals.put(key,new ApprovedInventory(id,checked.expires(),checked));
         var move=checked.material();
         var cell=move.cell();
-        ctx.info("Inventory preview: reverse one verified transfer between "+checked.session().getName()+" and chest at "
+        String kind=move.source()==JournalPlayerTransfer.Side.HOTBAR_SWAP
+            ? "hotbar swap (key "+(move.sourceSlot()%9+1)+", chest slot "+(move.sourceSlot()/9+1)+")"
+            : "transfer";
+        ctx.info("Inventory preview: reverse one verified "+kind+" between "+checked.session().getName()+" and chest at "
             +cell.x()+","+cell.y()+","+cell.z()+". Both inventories must stay unchanged.");
         showConfirm(ctx,world,player,id);
     }
@@ -1635,7 +1638,7 @@ public final class WorldJournal {
             throw new IllegalArgumentException("No current inventory rollback preview.");
         playerTransfers.apply(world,approval.checked(),ctx.getSenderName(),
             player==null ? null : player.getUniqueId(),player==null ? null : player.getGameMode().name());
-        ctx.info("Restored one verified player-to-chest transfer and recorded it in the journal.");
+        ctx.info("Restored one verified player/chest inventory operation and recorded it in the journal.");
     }
 
     private void confirm(CommandContext ctx,World world,Player player) {

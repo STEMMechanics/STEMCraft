@@ -21,8 +21,8 @@ class WorldEditTileSnapshotTest {
     private static final List<String> BACK=List.of("","Back","汉字","");
 
     @Test void plainSignRoundTripRetainsBothFacesDyeGlowAndWax() {
-        var data=new WorldEditTileSnapshot.SignData(new WorldEditTileSnapshot.Face(FRONT,DyeColor.BLUE,true),
-            new WorldEditTileSnapshot.Face(BACK,DyeColor.ORANGE,false),true);
+        var data=new WorldEditTileSnapshot.SignData(new WorldEditTileSnapshot.Face(FRONT.stream().<Component>map(Component::text).toList(),DyeColor.BLUE,true),
+            new WorldEditTileSnapshot.Face(BACK.stream().<Component>map(Component::text).toList(),DyeColor.ORANGE,false),true);
         var bytes=WorldEditTileSnapshot.encode(data);
         assertTrue(WorldEditTileSnapshot.isSign(bytes));
         assertEquals(data,WorldEditTileSnapshot.decode(bytes));
@@ -45,17 +45,30 @@ class WorldEditTileSnapshotTest {
         verify(sign).update(false,false);
     }
 
-    @Test void activeEditorsAndRichTextFailClosedInsteadOfFlattening() {
+    @Test void activeEditorsAndInteractiveTextFailClosedInsteadOfFlattening() {
         var sign=plainSign();
         var before=WorldEditTileSnapshot.signState(sign).orElseThrow();
         when(sign.getAllowedEditorUniqueId()).thenReturn(UUID.randomUUID());
         assertTrue(WorldEditTileSnapshot.signState(sign).isEmpty());
         assertThrows(IllegalStateException.class, () -> WorldEditTileSnapshot.restoreSign(sign,before));
         when(sign.getAllowedEditorUniqueId()).thenReturn(null);
-        when(sign.getSide(Side.FRONT).lines()).thenReturn(List.of(Component.text("color",NamedTextColor.RED),
+        when(sign.getSide(Side.FRONT).lines()).thenReturn(List.of(Component.text("click",NamedTextColor.RED).clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/unsupported")),
             Component.empty(),Component.empty(),Component.empty()));
         assertTrue(WorldEditTileSnapshot.signState(sign).isEmpty());
         verify(sign,never()).update(anyBoolean(),anyBoolean());
+    }
+
+    @Test void styledLiteralRetainsChildrenColorAndExplicitDecorations() {
+        var sign=plainSign();
+        Component styled=Component.text("parent",NamedTextColor.RED)
+            .append(Component.text("child",net.kyori.adventure.text.format.TextColor.color(0x123456))
+                .decoration(net.kyori.adventure.text.format.TextDecoration.BOLD,false));
+        when(sign.getSide(Side.FRONT).lines()).thenReturn(List.of(styled,Component.empty(),Component.empty(),Component.empty()));
+        byte[] snapshot=WorldEditTileSnapshot.signState(sign).orElseThrow();
+        assertEquals(styled,WorldEditTileSnapshot.decode(snapshot).front().lines().getFirst());
+        assertEquals((byte)2,snapshot[7]);
+        WorldEditTileSnapshot.restoreSign(sign,snapshot);
+        verify(sign.getSide(Side.FRONT)).line(0,styled);
     }
 
     private static Sign plainSign() {

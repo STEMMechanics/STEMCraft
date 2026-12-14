@@ -73,7 +73,7 @@ public final class FaweSignIntegration extends JavaPlugin {
             throw new AssertionError("FAWE before/final sign wasn't verified: "+gaps);
         var block=world.getBlockAt(35,y,35);
         var old=WorldEditTileSnapshot.decode(row.beforeMetadata());
-        if (!old.front().lines().getFirst().equals("before front") || !old.back().lines().get(2).equals("before back")
+        if (!old.front().lines().getFirst().equals(Component.text("before front")) || !old.back().lines().get(2).equals(Component.text("before back"))
             || old.front().dye()!=DyeColor.BLUE || old.wax()) throw new AssertionError("Before sign incorrectly captured: "+old);
         WorldEditTileSnapshot.restoreSign((Sign)block.getState(),row.beforeMetadata());
         var restored=(Sign)block.getState();

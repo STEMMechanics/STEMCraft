@@ -2,6 +2,9 @@ package dev.stemcraft.integration.worldedit;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.TextComponent;
+import net.kyori.adventure.text.format.Style;
+import net.kyori.adventure.text.format.TextColor;
+import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
 import org.bukkit.DyeColor;
 import org.bukkit.block.BlockState;
@@ -27,17 +30,22 @@ import java.util.UUID;
 /** Supported Bukkit tile state only; raw WorldEdit NBT is never persisted or applied. */
 public final class WorldEditTileSnapshot {
     private static final long SIGN_V1=0x5354454D53474E01L;
-    private static final int MAX_LINE=384;
+    private static final long SIGN_V2=0x5354454D53474E02L;
+    static final int MAX_LINE=384;
+    static final int MAX_DEPTH=6;
+    static final int MAX_CHILDREN=12;
+    private static final TextDecoration[] DECORATIONS={TextDecoration.OBFUSCATED,TextDecoration.BOLD,
+        TextDecoration.STRIKETHROUGH,TextDecoration.UNDERLINED,TextDecoration.ITALIC};
     private static final int MAX_SIGN_BYTES=16_384;
     private static final int MAX_CHEST_BYTES=128*1024;
 
     private WorldEditTileSnapshot() {}
 
     public record Sample(String block,byte[] metadata) {}
-    record Face(List<String> lines,DyeColor dye,boolean glow) {
+    record Face(List<Component> lines,DyeColor dye,boolean glow) {
         Face {
             lines=List.copyOf(lines);
-            if (lines.size()!=4 || lines.stream().anyMatch(line -> line.length()>MAX_LINE))
+            if (lines.size()!=4)
                 throw new IllegalArgumentException("Unsupported sign text.");
             Objects.requireNonNull(dye);
         }
@@ -99,25 +107,64 @@ public final class WorldEditTileSnapshot {
 
     private static Face readFace(Sign sign,Side side) {
         var data=sign.getSide(side);
-        var lines=new ArrayList<String>(4);
-        for (Component component:data.lines()) {
-            // Do not flatten formatting or rebuild arbitrary click/hover-bearing components.
-            if (!(component instanceof TextComponent literal) || !literal.style().isEmpty() || !literal.children().isEmpty())
-                throw new IllegalArgumentException("Only exact plain sign text is supported.");
-            lines.add(literal.content());
+        return new Face(data.lines(),data.getColor(),data.isGlowingText());
+    }
+
+    /** Only styles we can reconstruct and then compare exactly are accepted. */
+    private static TextComponent checked(Component component,int depth) {
+        if (depth>MAX_DEPTH || !(component instanceof TextComponent literal)
+            || literal.content().length()>MAX_LINE || literal.children().size()>MAX_CHILDREN)
+            throw new IllegalArgumentException("Unsupported sign component.");
+        var style=Style.style().color(literal.color());
+        for (var decoration:DECORATIONS) style.decoration(decoration,literal.decoration(decoration));
+        if (!style.build().equals(literal.style()))
+            throw new IllegalArgumentException("Unsupported interactive or custom sign style.");
+        return literal;
+    }
+
+    private static void writeRich(DataOutputStream out,Component input,int depth) throws IOException {
+        if (out.size()>MAX_SIGN_BYTES) throw new IllegalArgumentException("Oversized sign snapshot.");
+        var literal=checked(input,depth);
+        out.writeUTF(literal.content());
+        out.writeInt(literal.color()==null ? -1 : literal.color().value());
+        for (var decoration:DECORATIONS) {
+            out.writeByte(switch(literal.decoration(decoration)) { case NOT_SET -> 0; case FALSE -> 1; case TRUE -> 2; });
         }
-        return new Face(lines,data.getColor(),data.isGlowingText());
+        out.writeByte(literal.children().size());
+        for (var child:literal.children()) writeRich(out,child,depth+1);
+    }
+
+    private static Component readRich(DataInputStream in,int depth) throws IOException {
+        if (depth>MAX_DEPTH) throw new IllegalArgumentException("Sign component nesting exceeded.");
+        var literal=Component.text().content(in.readUTF());
+        int color=in.readInt();
+        if (color < -1 || color>0xFFFFFF) throw new IllegalArgumentException("Invalid sign color.");
+        if (color!=-1) literal.color(TextColor.color(color));
+        for (var decoration:DECORATIONS) literal.decoration(decoration,switch(in.readUnsignedByte()) {
+            case 0 -> TextDecoration.State.NOT_SET; case 1 -> TextDecoration.State.FALSE; case 2 -> TextDecoration.State.TRUE;
+            default -> throw new IllegalArgumentException("Invalid sign decoration.");
+        });
+        int count=in.readUnsignedByte();
+        if (count>MAX_CHILDREN) throw new IllegalArgumentException("Too many sign components.");
+        for (int i=0;i<count;i++) literal.append(readRich(in,depth+1));
+        return checked(literal.build(),depth);
     }
 
     static byte[] encode(SignData sign) {
         try (var bytes=new ByteArrayOutputStream(); var out=new DataOutputStream(bytes)) {
-            out.writeLong(SIGN_V1);
+            boolean rich=java.util.stream.Stream.concat(sign.front().lines().stream(),sign.back().lines().stream())
+                .map(line -> checked(line,0)).anyMatch(line -> !line.style().isEmpty() || !line.children().isEmpty());
+            out.writeLong(rich ? SIGN_V2 : SIGN_V1);
             for (Face face:List.of(sign.front(),sign.back())) {
                 out.writeUTF(face.dye().name());
                 out.writeBoolean(face.glow());
-                for (String line:face.lines()) out.writeUTF(line);
+                for (Component line:face.lines()) {
+                    if (rich) writeRich(out,line,0);
+                    else out.writeUTF(checked(line,0).content());
+                }
             }
             out.writeBoolean(sign.wax());
+            if (out.size()>MAX_SIGN_BYTES) throw new IllegalArgumentException("Oversized sign snapshot.");
             return bytes.toByteArray();
         } catch (IOException impossible) {
             throw new IllegalArgumentException("Could not encode sign state.",impossible);
@@ -126,15 +173,16 @@ public final class WorldEditTileSnapshot {
 
     public static boolean isSign(byte[] data) {
         if (data==null || data.length<8 || data.length>MAX_SIGN_BYTES) return false;
-        return java.nio.ByteBuffer.wrap(data).getLong()==SIGN_V1;
+        long version=java.nio.ByteBuffer.wrap(data).getLong();
+        return version==SIGN_V1 || version==SIGN_V2;
     }
 
     static SignData decode(byte[] data) {
         if (!isSign(data)) throw new IllegalArgumentException("Unknown sign snapshot format.");
         try (var in=new DataInputStream(new ByteArrayInputStream(data))) {
-            in.readLong();
-            var front=readFace(in);
-            var back=readFace(in);
+            boolean rich=in.readLong()==SIGN_V2;
+            var front=readFace(in,rich);
+            var back=readFace(in,rich);
             boolean wax=in.readBoolean();
             if (in.read()!=-1) throw new IllegalArgumentException("Unexpected trailing sign state.");
             return new SignData(front,back,wax);
@@ -143,10 +191,12 @@ public final class WorldEditTileSnapshot {
         }
     }
 
-    private static Face readFace(DataInputStream in) throws IOException {
+    private static Face readFace(DataInputStream in,boolean rich) throws IOException {
         var dye=DyeColor.valueOf(in.readUTF());
         boolean glow=in.readBoolean();
-        return new Face(List.of(in.readUTF(),in.readUTF(),in.readUTF(),in.readUTF()),dye,glow);
+        var lines=new ArrayList<Component>(4);
+        for (int i=0;i<4;i++) lines.add(rich ? readRich(in,0) : checked(Component.text(in.readUTF()),0));
+        return new Face(lines,dye,glow);
     }
 
     public static void restoreSign(Sign state,byte[] data) {
@@ -162,6 +212,6 @@ public final class WorldEditTileSnapshot {
         var target=state.getSide(side);
         target.setColor(face.dye());
         target.setGlowingText(face.glow());
-        for (int line=0;line<4;line++) target.line(line,Component.text(face.lines().get(line)));
+        for (int line=0;line<4;line++) target.line(line,face.lines().get(line));
     }
 }
