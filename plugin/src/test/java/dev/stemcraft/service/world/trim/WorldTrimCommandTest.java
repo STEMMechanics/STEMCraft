@@ -139,6 +139,37 @@ class WorldTrimCommandTest {
         }
     }
 
+    @Test void explicitModeWarnsBeforeTrimmingUnknownAndRequiresFreshPreviewAfterAVisit() throws Exception {
+        var f = fixture(true);
+        when(f.tracker().entries(f.uuid())).thenReturn(List.of(new ChunkEditTracker.Entry(1,0,0,true)));
+        // Without the square buffer, the first slot is outside the manually protected second slot.
+        var config = f.commandSettings();
+        when(config.getInt("world-trim.buffer-chunks",ChunkTrimPolicy.DEFAULT_BUFFER_CHUNKS)).thenReturn(0);
+        try (var bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
+            bukkit.when(Bukkit::getWorlds).thenReturn(List.of());
+
+            var first = command("seen","forever");
+            when(first.getArg(3,"")).thenReturn("forever");
+            f.command().execute(first);
+            verify(first).warn(contains("1 are in this batch"));
+            assertArrayEquals(f.original(),Files.readAllBytes(f.region()));
+
+            when(f.tracker().entries(f.uuid())).thenReturn(List.of(new ChunkEditTracker.Entry(1,0,0,true),
+                new ChunkEditTracker.Entry(0,0,0,1L,false)));
+            f.command().execute(command("confirm"));
+            assertArrayEquals(f.original(),Files.readAllBytes(f.region()));
+
+            var modified = command("modified","forever");
+            when(modified.getArg(3,"")).thenReturn("forever");
+            f.command().execute(modified);
+            f.command().execute(command("confirm"));
+            var result = ByteBuffer.wrap(Files.readAllBytes(f.region()));
+            assertEquals(0,result.getInt(0));
+            assertNotEquals(0,result.getInt(4));
+        }
+    }
+
     @Test void defaultOffAndLoadedWorldNeverMutateFiles() throws Exception {
         var fixture = fixture(false);
         try (var bukkit = mockStatic(Bukkit.class)) {
@@ -336,7 +367,7 @@ class WorldTrimCommandTest {
         bukkit.when(() -> Bukkit.getWorld(f.uuid())).thenAnswer(call -> live.loaded().get() ? live.target() : null);
     }
 
-    private record Fixture(WorldTrimCommand command,WorldService worlds,ChunkEditTracker tracker,UUID uuid,Path region,byte[] original,
+    private record Fixture(WorldTrimCommand command,WorldService worlds,ChunkEditTracker tracker,ConfigFile commandSettings,UUID uuid,Path region,byte[] original,
                            List<ChunkEditTracker.Entry> eligible) {}
 
     private Fixture fixture(boolean enabled) throws Exception {
@@ -372,7 +403,7 @@ class WorldTrimCommandTest {
         when(tracker.entries(uuid)).thenReturn(eligible);
         var command = new WorldTrimCommand(api,worlds,tracker,temporary,temporary.resolve("plugin"),
             Logger.getAnonymousLogger(),Clock.fixed(Instant.parse("2027-03-01T01:00:00Z"),ZoneOffset.UTC));
-        return new Fixture(command,worlds,tracker,uuid,region,bytes,eligible);
+        return new Fixture(command,worlds,tracker,config,uuid,region,bytes,eligible);
     }
 
     private static CommandContext tracking(String action, String world) {

@@ -23,6 +23,8 @@ package dev.stemcraft.service.world.trim;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.config.ConfigSectionView;
 import dev.stemcraft.api.database.DatabaseTransaction;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.entity.ArmorStand;
@@ -40,6 +42,11 @@ import org.bukkit.event.hanging.HangingBreakByEntityEvent;
 import org.bukkit.event.hanging.HangingPlaceEvent;
 import org.bukkit.event.player.PlayerBucketEmptyEvent;
 import org.bukkit.event.player.PlayerBucketFillEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerMoveEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
 
 import java.time.Clock;
 import java.util.ArrayList;
@@ -66,6 +73,7 @@ public final class ChunkEditTracker {
     private static final String CREATE_TABLE = "CREATE TABLE IF NOT EXISTS " + TABLE + " ("
         + "world_uuid TEXT NOT NULL, chunk_x INTEGER NOT NULL, chunk_z INTEGER NOT NULL,"
         + "last_edit_millis INTEGER NOT NULL CHECK (last_edit_millis >= 0),"
+        + "last_seen_millis INTEGER NOT NULL DEFAULT 0 CHECK (last_seen_millis >= 0),"
         + "keep INTEGER NOT NULL CHECK (keep IN (0, 1)), PRIMARY KEY (" + KEY_COLUMNS + "))";
 
     private final STEMCraftAPI api;
@@ -78,12 +86,20 @@ public final class ChunkEditTracker {
     private boolean tableReady;
     private boolean flushFailureReported;
 
-    public record Entry(int chunkX, int chunkZ, long lastEditMillis, boolean keep) { }
+    public record Entry(int chunkX, int chunkZ, long lastEditMillis, long lastSeenMillis, boolean keep) {
+        public Entry {
+            lastSeenMillis = Math.max(lastEditMillis, lastSeenMillis);
+        }
+
+        public Entry(int chunkX, int chunkZ, long lastEditMillis, boolean keep) {
+            this(chunkX, chunkZ, lastEditMillis, lastEditMillis, keep);
+        }
+    }
     public record Chunk(int x, int z) { }
     private record Key(UUID world, int x, int z) { }
-    private record Pending(long millis, boolean strong) {
+    private record Pending(long strong, long weak, long seen) {
         Pending merge(Pending other) {
-            return new Pending(Math.max(millis, other.millis), strong || other.strong);
+            return new Pending(Math.max(strong, other.strong), Math.max(weak, other.weak), Math.max(seen, other.seen));
         }
     }
 
@@ -135,7 +151,36 @@ public final class ChunkEditTracker {
             if (event.getEntity() instanceof ArmorStand stand && !event.isCancelled())
                 record(stand.getKiller(), stand.getLocation().getBlock(), Edit.FURNITURE);
         }, EventPriority.MONITOR, true));
-        api.tasks().repeating(FLUSH_TASK, FLUSH_TICKS, this::flushOnServerThread);
+        listeners.add(events.register(PlayerMoveEvent.class, event -> {
+            if (!event.isCancelled() && !sameChunk(event.getFrom(), event.getTo()))
+                visit(event.getPlayer(), event.getTo());
+        }, EventPriority.MONITOR, true));
+        listeners.add(events.register(PlayerTeleportEvent.class, event -> {
+            if (!event.isCancelled()) visit(event.getPlayer(), event.getTo());
+        }, EventPriority.MONITOR, true));
+        listeners.add(events.register(PlayerJoinEvent.class, event -> visit(event.getPlayer(), event.getPlayer().getLocation()),
+            EventPriority.MONITOR, true));
+        listeners.add(events.register(PlayerQuitEvent.class, event -> visit(event.getPlayer(), event.getPlayer().getLocation()),
+            EventPriority.MONITOR, true));
+        listeners.add(events.register(PlayerRespawnEvent.class,
+            event -> visit(event.getPlayer(), event.getRespawnLocation()), EventPriority.MONITOR, true));
+        api.tasks().repeating(FLUSH_TASK, FLUSH_TICKS, () -> {
+            for (Player player : Bukkit.getOnlinePlayers()) visit(player, player.getLocation());
+            flushOnServerThread();
+        });
+    }
+
+    private static boolean sameChunk(Location from, Location to) {
+        return to == null || (Objects.equals(from.getWorld(), to.getWorld())
+            && (from.getBlockX() >> 4) == (to.getBlockX() >> 4)
+            && (from.getBlockZ() >> 4) == (to.getBlockZ() >> 4));
+    }
+
+    private void visit(Player player, Location destination) {
+        if (destination == null || player.hasMetadata("NPC")) return;
+        World world = destination.getWorld();
+        if (world == null || !isEnabled(settings, world.getName())) return;
+        noteVisit(world.getUID(), destination.getBlockX(), destination.getBlockZ(), clock.millis());
     }
 
     private void placed(BlockPlaceEvent event) {
@@ -172,10 +217,17 @@ public final class ChunkEditTracker {
     }
 
     synchronized void note(UUID world, int blockX, int blockZ, long millis, boolean strong) {
-        if (!started || millis <= 0) return;
-        pending.merge(new Key(world, Math.floorDiv(blockX, 16), Math.floorDiv(blockZ, 16)),
-            new Pending(millis, strong), Pending::merge);
-        if (pending.size() % PENDING_BATCH_SIZE == 0) flushOnServerThread();
+        note(world, blockX, blockZ, new Pending(strong ? millis : 0, strong ? 0 : millis, millis));
+    }
+
+    synchronized void noteVisit(UUID world, int blockX, int blockZ, long millis) {
+        note(world, blockX, blockZ, new Pending(0, 0, millis));
+    }
+
+    private void note(UUID world, int blockX, int blockZ, Pending change) {
+        if (!started || change.seen() <= 0) return;
+        pending.merge(new Key(world, blockX >> 4, blockZ >> 4), change, Pending::merge);
+        if (pending.size() == PENDING_BATCH_SIZE) flushOnServerThread();
     }
 
     private synchronized void flushOnServerThread() {
@@ -197,23 +249,24 @@ public final class ChunkEditTracker {
         if (pending.isEmpty()) return;
         requireTable();
         run(connection -> {
-            String upsert = "INSERT INTO " + TABLE + " (" + KEY_COLUMNS + ", last_edit_millis, keep) VALUES (?, ?, ?, ?, 0)"
-                + " ON CONFLICT(" + KEY_COLUMNS + ") DO UPDATE SET last_edit_millis = MAX(last_edit_millis, excluded.last_edit_millis)";
-            String refresh = "UPDATE " + TABLE + " SET last_edit_millis = MAX(last_edit_millis, ?) WHERE " + KEY_WHERE;
-            try (var strong = connection.prepareStatement(upsert); var weak = connection.prepareStatement(refresh)) {
+            String upsert = "INSERT INTO " + TABLE + " (" + KEY_COLUMNS
+                + ", last_edit_millis, last_seen_millis, keep) VALUES (?, ?, ?, ?, ?, 0)"
+                + " ON CONFLICT(" + KEY_COLUMNS + ") DO UPDATE SET last_edit_millis = CASE"
+                + " WHEN last_edit_millis > 0 THEN MAX(last_edit_millis, excluded.last_edit_millis, ?)"
+                + " ELSE excluded.last_edit_millis END, last_seen_millis = MAX(last_seen_millis, excluded.last_seen_millis)";
+            try (var statement = connection.prepareStatement(upsert)) {
                 for (var entry : pending.entrySet()) {
                     var key = entry.getKey();
-                    var edit = entry.getValue();
-                    var statement = edit.strong() ? strong : weak;
-                    int firstKeyPosition = edit.strong() ? 1 : 2;
-                    statement.setString(firstKeyPosition, key.world().toString());
-                    statement.setInt(firstKeyPosition + 1, key.x());
-                    statement.setInt(firstKeyPosition + 2, key.z());
-                    statement.setLong(edit.strong() ? 4 : 1, edit.millis());
+                    var change = entry.getValue();
+                    statement.setString(1, key.world().toString());
+                    statement.setInt(2, key.x());
+                    statement.setInt(3, key.z());
+                    statement.setLong(4, change.strong() == 0 ? 0 : Math.max(change.strong(), change.weak()));
+                    statement.setLong(5, change.seen());
+                    statement.setLong(6, change.weak());
                     statement.addBatch();
                 }
-                strong.executeBatch();
-                weak.executeBatch();
+                statement.executeBatch();
             }
         }, "Could not save the chunk-edit records.");
         pending.clear();
@@ -226,11 +279,11 @@ public final class ChunkEditTracker {
         var result = new ArrayList<Entry>();
         run(connection -> {
             try (var statement = connection.prepareStatement(
-                "SELECT chunk_x, chunk_z, last_edit_millis, keep FROM " + TABLE + " WHERE world_uuid = ?")) {
+                "SELECT chunk_x, chunk_z, last_edit_millis, last_seen_millis, keep FROM " + TABLE + " WHERE world_uuid = ?")) {
                 statement.setString(1, world.toString());
                 try (var rows = statement.executeQuery()) {
                     while (rows.next()) {
-                        result.add(new Entry(rows.getInt(1), rows.getInt(2), rows.getLong(3), rows.getBoolean(4)));
+                        result.add(new Entry(rows.getInt(1), rows.getInt(2), rows.getLong(3), rows.getLong(4), rows.getBoolean(5)));
                     }
                 }
             }
@@ -254,7 +307,7 @@ public final class ChunkEditTracker {
             }
             if (!keep) {
                 try (var statement = connection.prepareStatement(
-                    "DELETE FROM " + TABLE + " WHERE " + KEY_WHERE + " AND last_edit_millis = 0")) {
+                    "DELETE FROM " + TABLE + " WHERE " + KEY_WHERE + " AND last_edit_millis = 0 AND last_seen_millis = 0")) {
                     statement.setString(1, world.toString());
                     statement.setInt(2, chunkX);
                     statement.setInt(3, chunkZ);
@@ -355,6 +408,17 @@ public final class ChunkEditTracker {
         run(connection -> {
             try (var statement = connection.createStatement()) {
                 statement.execute(CREATE_TABLE);
+                boolean hasSeen = false;
+                try (var columns = statement.executeQuery("PRAGMA table_info(" + TABLE + ")")) {
+                    while (columns.next()) {
+                        if ("last_seen_millis".equals(columns.getString("name"))) hasSeen = true;
+                    }
+                }
+                if (!hasSeen) {
+                    statement.execute("ALTER TABLE " + TABLE
+                        + " ADD COLUMN last_seen_millis INTEGER NOT NULL DEFAULT 0 CHECK (last_seen_millis >= 0)");
+                    statement.execute("UPDATE " + TABLE + " SET last_seen_millis = last_edit_millis WHERE last_edit_millis > 0");
+                }
             }
         }, "Could not initialise chunk-edit storage.");
         tableReady = true;
