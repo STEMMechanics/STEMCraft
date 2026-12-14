@@ -193,6 +193,41 @@ final class JournalPlayerTransfer {
         return Optional.of(new DragProof(encode(expected),remainder));
     }
 
+    /** One ordinary click deposits a known quantity into exactly one slot from the proven carried stack. */
+    static Optional<DragProof> planPlacement(Pending pending,InventoryClickEvent event) {
+        int slot=event.getRawSlot();
+        if (event.isCancelled() || slot<0 || slot>=27 || event.getSlot()!=slot
+            || event.getClickedInventory()!=event.getView().getTopInventory()
+            || !dragPickedStorageMatches(pending) || pending.session().getGameMode()!=GameMode.SURVIVAL)
+            return Optional.empty();
+        var player=pending.session();
+        var tile=chest(player.getWorld(),pending.cell(),pending.chestData());
+        var original=decodePlayer(pending.before().playerStorage(),false)[pending.sourceSlot()];
+        if (tile==null || !onlyViewer(tile,player) || empty(original) || !original.equals(event.getCursor())
+            || !original.equals(player.getItemOnCursor())
+            || !pending.before().chestStorage().equals(encode(tile.getBlockInventory().getContents()))) return Optional.empty();
+        var expected=decode(pending.before().chestStorage(),27);
+        var target=expected[slot];
+        var report=event.getCurrentItem();
+        if (!(empty(target) && empty(report)) && !Objects.equals(target,report)) return Optional.empty();
+        if (!empty(target) && !original.isSimilar(target)) return Optional.empty();
+        int space=Math.min(original.getMaxStackSize(),tile.getBlockInventory().getMaxStackSize())-amount(target);
+        int moved=placementCredit(event.getAction(),event.getClick(),amount(original),space);
+        if (moved<=0) return Optional.empty();
+        expected[slot]=original.asQuantity(amount(target)+moved);
+        int remaining=amount(original)-moved;
+        return Optional.of(new DragProof(encode(expected),encode(new ItemStack[]{remaining==0 ? null : original.asQuantity(remaining)})));
+    }
+
+    static int placementCredit(InventoryAction action,ClickType click,int source,int space) {
+        if (source<=0 || space<=0) return 0;
+        if (action==InventoryAction.PLACE_ONE && click==ClickType.RIGHT) return 1;
+        if (click!=ClickType.LEFT) return 0;
+        if (action==InventoryAction.PLACE_ALL && source<=space) return source;
+        if (action==InventoryAction.PLACE_SOME && source>space) return space;
+        return 0;
+    }
+
     static boolean verifyDragAtClose(Pending pending,DragProof proof) {
         if (proof==null || !dragPickedStorageMatches(pending) || pending.session().getGameMode()!=GameMode.SURVIVAL)
             return false;
@@ -470,6 +505,10 @@ final class JournalPlayerTransfer {
     }
 
     static <T> int dragCredit(T family,T[] chest,T[] afterChest,Similar<T> similar,Amount<T> amount) {
+        return depositCredit(family,chest,afterChest,similar,amount,2);
+    }
+
+    private static <T> int depositCredit(T family,T[] chest,T[] afterChest,Similar<T> similar,Amount<T> amount,int minimumSlots) {
         if (chest.length!=27 || afterChest.length!=27 || amount.of(family)<=0) return -1;
         int count=0,slots=0;
         for (int i=0;i<chest.length;i++) {
@@ -480,14 +519,15 @@ final class JournalPlayerTransfer {
             count=Math.addExact(count,now-old);
             slots++;
         }
-        return slots>=2 && count<=amount.of(family) ? count : -1;
+        return slots>=minimumSlots && count<=amount.of(family) ? count : -1;
     }
 
     static <T> boolean exactDragDeposit(T[] player,T[] afterPlayer,T[] chest,T[] afterChest,int source,
                                          Similar<T> similar,Amount<T> amount) {
         if (player.length!=36 || afterPlayer.length!=36 || source<0 || source>=36) return false;
         var family=player[source];
-        int credit=dragCredit(family,chest,afterChest,similar,amount);
+        // Admission has already verified either a single click or a multi-slot drag and its exact post-close chest.
+        int credit=depositCredit(family,chest,afterChest,similar,amount,1);
         if (credit<=0) return false;
         int remainder=amount.of(family)-credit,returned=0;
         for (int i=0;i<player.length;i++) {

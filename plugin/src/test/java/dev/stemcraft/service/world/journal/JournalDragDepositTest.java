@@ -23,6 +23,14 @@ class JournalDragDepositTest {
         afterPlayer[9]=new Stack("start",12);
         assertTrue(valid());
     }
+    @Test void permitsAnExactSingleSlotCreditWithTheMatchingPlayerDebit() {
+        afterChest[2]=new Stack("start",6);
+        afterChest[3]=null;
+        assertTrue(valid());
+        afterPlayer[0]=new Stack("start",13);
+        assertFalse(valid());
+    }
+
     @Test void permitsFullDistributionWithoutRemainder() {
         afterChest[2]=new Stack("start",10);
         afterChest[3]=new Stack("start",8);

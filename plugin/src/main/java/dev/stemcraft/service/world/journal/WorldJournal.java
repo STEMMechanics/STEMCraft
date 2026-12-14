@@ -329,6 +329,7 @@ public final class WorldJournal {
                 return;
             }
             var collection=playerTransfers.beforeCollection(e);
+            var placement=player==null ? null : playerTransfers.beforePlacement(player,e);
             var states=inventory(e.getView().getTopInventory());
             observe(player,"container-click",states);
             if (player!=null) {
@@ -336,7 +337,7 @@ public final class WorldJournal {
                 boolean isolated=!states.isEmpty() && states.size()<=2
                     && states.stream().allMatch(state -> Integer.valueOf(1).equals(observed.get(snapshotCell(state))));
                 playerTransfers.click(e,isolated,
-                    () -> ready && !failed && matches(world),this::flush,collection);
+                    () -> ready && !failed && matches(world),this::flush,collection,placement);
             }
         },EventPriority.MONITOR,false);
         events.register(InventoryCloseEvent.class,playerTransfers::close,EventPriority.MONITOR,true);
@@ -2109,7 +2110,7 @@ public final class WorldJournal {
             case OFFHAND_SWAP -> "offhand swap (chest slot "+(move.sourceSlot()+1)+")";
             case CURSOR_CLOSE -> "whole chest pickup returned on close";
             case COLLECT_CLOSE -> "multi-slot chest collection returned on close";
-            case DRAG_DEPOSIT -> "multi-slot chest drag deposit";
+            case DRAG_DEPOSIT -> "chest deposit from the cursor";
             case DOUBLE_CHEST, DOUBLE_PLAYER -> "transfer involving both halves of a double chest";
             default -> "transfer";
         };

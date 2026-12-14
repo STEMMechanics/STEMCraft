@@ -65,10 +65,14 @@ final class JournalInventoryTransfers {
         } catch (RuntimeException unsafe) { return null; }
     }
 
-    void click(InventoryClickEvent event,boolean isolated,BooleanSupplier healthy,Runnable flush,CursorWitness collection) {
+    void click(InventoryClickEvent event,boolean isolated,BooleanSupplier healthy,Runnable flush,CursorWitness collection,CursorWitness placement) {
         if (!(event.getWhoClicked() instanceof Player player)) return;
         playerChanged(player.getUniqueId());
         cursor.values().removeIf(witness -> witness.expires()<System.currentTimeMillis());
+        if (placement!=null && healthy.getAsBoolean() && pending.size()+cursor.size()<MAX_CANDIDATES) {
+            cursor.put(player.getUniqueId(),placement);
+            return;
+        }
         if (collection!=null && healthy.getAsBoolean() && pending.size()+cursor.size()<MAX_CANDIDATES) {
             cursor.put(player.getUniqueId(),new CursorWitness(JournalPlayerTransfer.collecting(collection.start()),
                 collection.view(),collection.expires(),healthy,flush,false));
@@ -102,6 +106,18 @@ final class JournalInventoryTransfers {
                 api.messages().warn("Inventory transfer could not be verified; no rollback capability was issued.",error);
             }
         });
+    }
+
+    CursorWitness beforePlacement(Player player,InventoryClickEvent event) {
+        var open=cursor.get(player.getUniqueId());
+        if (open==null || open.start().source()!=JournalPlayerTransfer.Side.DRAG_DEPOSIT
+            || open.dragProof()!=null || open.closing() || event.getView()!=open.view()
+            || open.expires()<System.currentTimeMillis() || !open.healthy().getAsBoolean()) return null;
+        try {
+            return JournalPlayerTransfer.planPlacement(open.start(),event)
+                .map(proof -> new CursorWitness(open.start(),open.view(),open.expires(),open.healthy(),open.flush(),false,proof))
+                .orElse(null);
+        } catch (RuntimeException unsafe) { return null; }
     }
 
     CursorWitness beforeDrag(InventoryDragEvent event) {
