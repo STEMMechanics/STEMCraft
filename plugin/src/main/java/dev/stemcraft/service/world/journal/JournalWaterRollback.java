@@ -1,0 +1,126 @@
+package dev.stemcraft.service.world.journal;
+
+import dev.stemcraft.api.STEMCraftAPI;
+import org.bukkit.Bukkit;
+import org.bukkit.Material;
+import org.bukkit.World;
+import org.bukkit.block.Block;
+import org.bukkit.block.data.Waterlogged;
+
+import java.util.Comparator;
+import java.util.List;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.regex.Pattern;
+
+import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.*;
+
+/** Restore one observed spill into empty positions, never a connected pre-existing water body. */
+final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess {
+    static final int MAX_CELLS = 256;
+    private static final Pattern WATER = Pattern.compile("minecraft:water\\[level=([0-9]|1[0-5])\\]");
+    private static final int[][] NEIGHBORS={{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+    private final World world;
+
+    JournalWaterRollback(World world) { this.world=world; }
+
+    static Plan plan(List<JournalStore.Entry> chain,List<JournalStore.Entry> newer,UUID id,
+                     Function<Cell,String> live) {
+        if (chain.isEmpty() || chain.stream().anyMatch(row -> !id.equals(row.incidentId())))
+            throw new IllegalArgumentException("The journal has no complete history for this spill.");
+        long buckets=chain.stream().filter(row -> "bucket-empty".equals(row.action())
+            && air(row.change().before()) && level(row.change().after())==0).count();
+        if (buckets!=1) throw new IllegalArgumentException("Expected one directly observed bucket source.");
+        var ids=new java.util.HashSet<Long>();
+        var cells=new java.util.HashMap<Cell,String>();
+        for (var row:chain) {
+            var change=row.change();
+            if (!(air(change.before()) || level(change.before())>=0)
+                || !(air(change.after()) || level(change.after())>=0)
+                || change.beforeItems()!=null || change.afterItems()!=null)
+                throw new IllegalArgumentException("This spill includes changes other than water and empty space.");
+            ids.add(row.id());
+            var cell=new Cell(row.world(),change.x(),change.y(),change.z());
+            cells.computeIfAbsent(cell,live);
+        }
+        if (chain.stream().map(row -> List.of(row.world(),row.change().x(),row.change().y(),row.change().z()))
+            .distinct().count()>MAX_CELLS)
+            throw new IllegalArgumentException("This spill is larger than the 256-block rollback limit.");
+        var history=newer.stream().map(row -> {
+            var c=row.change();
+            return new Edit(row.id(),row.operation(),new Cell(row.world(),c.x(),c.y(),c.z()),c.before(),c.after(),
+                ids.contains(row.id()));
+        }).toList();
+        var result=JournalRollbackPlanner.plan(history,ids,cells);
+        if (!result.skippedOperations().isEmpty() || result.changes().stream()
+            .anyMatch(change -> !air(change.replacement()) || level(change.expected())<0))
+            throw new IllegalArgumentException("The spill overlaps older water, later edits, or an unverified position.");
+        return new Plan(result.changes().stream().sorted(Comparator.comparingInt(c -> level(c.expected()))).toList(),
+            result.appliedEditIds(),result.skippedOperations());
+    }
+
+    static boolean air(String data) {
+        return "minecraft:air".equals(data) || "minecraft:cave_air".equals(data) || "minecraft:void_air".equals(data);
+    }
+
+    private static int level(String data) {
+        if ("minecraft:water".equals(data)) return 0;
+        if (data==null) return -1;
+        var matcher=WATER.matcher(data);
+        return matcher.matches() ? Integer.parseInt(matcher.group(1)) : -1;
+    }
+
+    /** Reject connected water, bubble columns, waterlogged neighbors, and unloaded edges. */
+    boolean closedBoundary(Plan plan) {
+        return closedBoundary(plan,cell -> {
+            Block block=block(cell);
+            if (block==null) return null;
+            var data=block.getBlockData();
+            return data.getMaterial()==Material.WATER || data.getMaterial()==Material.BUBBLE_COLUMN
+                || data instanceof Waterlogged wet && wet.isWaterlogged()
+                || data.getMaterial()==Material.KELP || data.getMaterial()==Material.KELP_PLANT
+                || data.getMaterial()==Material.SEAGRASS || data.getMaterial()==Material.TALL_SEAGRASS;
+        });
+    }
+
+    static boolean closedBoundary(Plan plan,Function<Cell,Boolean> wet) {
+        var own=plan.changes().stream().map(Change::cell).collect(java.util.stream.Collectors.toUnmodifiableSet());
+        for (var cell:own) for (var offset:NEIGHBORS) {
+            var other=new Cell(cell.world(),cell.x()+offset[0],cell.y()+offset[1],cell.z()+offset[2]);
+            if (!own.contains(other) && !Boolean.FALSE.equals(wet.apply(other))) return false;
+        }
+        return true;
+    }
+
+    @Override public String read(Cell cell) {
+        Block block=block(cell);
+        return block==null ? null : block.getBlockData().getAsString();
+    }
+
+    @Override public boolean canWrite(Change change) {
+        return air(change.replacement()) && level(change.expected())>=0;
+    }
+
+    @Override public void write(Cell cell,String replacement) {
+        Block block=block(cell);
+        if (block==null || !air(replacement)) throw new IllegalStateException("Water rollback position became unsafe.");
+        block.setBlockData(Bukkit.createBlockData(replacement),false);
+    }
+
+    private Block block(Cell cell) {
+        if (!cell.world().equals(world.getUID()) || cell.y()<world.getMinHeight() || cell.y()>=world.getMaxHeight()
+            || !world.isChunkLoaded(cell.x()>>4,cell.z()>>4)) return null;
+        return world.getBlockAt(cell.x(),cell.y(),cell.z());
+    }
+
+    void apply(STEMCraftAPI api,JournalStore store,Plan plan,String actor,UUID player,String mode) {
+        if (!Bukkit.isPrimaryThread() || Bukkit.isTickingWorlds() || api.worlds().changes(world).isRecording()
+            || !closedBoundary(plan))
+            throw new IllegalArgumentException("Water rollback requires one verified spill and no active world recording.");
+        var durable=new JournalRollbackIntents(api,world.getUID(),(connection,committed) -> store.append(connection,
+            world.getUID(),System.currentTimeMillis(),actor,player,mode,"journal-water-rollback",committed.changes().stream()
+                .map(c -> new JournalStore.Change(c.cell().x(),c.cell().y(),c.cell().z(),c.expected(),c.replacement(),null,null,false))
+                .toList()));
+        JournalRollbackExecutor.apply(UUID.randomUUID(),plan,this,durable,MAX_CELLS);
+    }
+}

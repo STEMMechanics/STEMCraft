@@ -15,6 +15,15 @@ softdepend:
   - Pl3xMap
   - PlotSquared
 permissions:
+  stemcraft.command.world.audit:
+    description: View the world journal and manage journal checkpoints.
+    default: op
+  stemcraft.command.world.audit.manage:
+    description: Change world audit recording and purge journal history
+    default: op
+  stemcraft.command.world.audit.rollback:
+    description: Confirm journal rollback and manage retention checkpoints
+    default: op
   stemcraft.command.world.trim:
     description: Preview, protect and explicitly confirm offline world trims
     default: op

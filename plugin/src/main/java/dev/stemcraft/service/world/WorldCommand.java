@@ -103,6 +103,24 @@ public class WorldCommand {
                 .tabCompletion("create", "", "{world-generators}", "{world-generator-options:$2}")
                 .tabCompletion("create", "", "{world-generators}", "{world-generator-options:$2}", "seed:{int}")
                 .tabCompletion("delete", "{world-command-any}")
+                .tabCompletion("audit", "lookup")
+                .tabCompletion("audit", "status", "{trim-world}")
+                .tabCompletion("audit", "enable", "{trim-world}")
+                .tabCompletion("audit", "disable", "{trim-world}")
+                .tabCompletion("audit", "disable", "-d", "{trim-world}")
+                .tabCompletion("audit", "purge", "all", "{trim-world}")
+                .tabCompletion("audit", "purge", "before:30d", "{trim-world}")
+                .tabCompletion("audit", "confirm")
+                .tabCompletion("audit", "inspect")
+                .tabCompletion("audit", "rollback")
+                .tabCompletion("audit", "water")
+                .tabCompletion("audit", "fire")
+                .tabCompletion("audit", "vines")
+                .tabCompletion("audit", "falling")
+                .tabCompletion("record", "checkpoint")
+                .tabCompletion("record", "checkpoints")
+                .tabCompletion("record", "release")
+                .tabCompletion("record", "rewind")
                 .tabCompletion("trim", "{trim-world}")
                 .tabCompletion("trim", "preview", "{trim-world}")
                 .tabCompletion("trim", "{trim-world}", "preview")
@@ -191,7 +209,13 @@ public class WorldCommand {
             return;
         }
 
+        if ("record".equalsIgnoreCase(ctx.getArg(0))
+            && List.of("checkpoint","checkpoints","release","rewind").contains(ctx.getArg(1,"").toLowerCase(Locale.ROOT))) {
+            worldService.handleJournal(ctx);
+            return;
+        }
         switch(ctx.getArg(0).toLowerCase(Locale.ROOT)) {
+            case "audit" -> worldService.handleJournal(ctx);
             case "create" -> handleSubCommandCreate(ctx);
             case "delete" -> handleSubCommandDelete(ctx);
             case "trim" -> worldService.handleTrim(ctx);
