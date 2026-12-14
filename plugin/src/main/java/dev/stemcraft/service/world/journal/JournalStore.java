@@ -249,6 +249,51 @@ final class JournalStore {
         if (blocked[0]!=null) throw new IllegalStateException(blocked[0]);
     }
 
+    record RecoveryCell(int x,int y,int z,String expected,String replacement) {}
+    record Recovery(UUID id,long time,List<RecoveryCell> cells,int drops) {}
+
+    /** Read interruption evidence without adopting a disk state or modifying the recovery lock. */
+    Recovery recovery(UUID world) {
+        var result=new Recovery[1];
+        transaction(c -> {
+            UUID id;
+            long stamp;
+            try (var q=c.prepareStatement("SELECT id,stamp FROM world_journal_recovery WHERE world=?")) {
+                q.setString(1,world.toString());
+                try (var rows=q.executeQuery()) {
+                    if (!rows.next()) return;
+                    id=UUID.fromString(rows.getString(1));
+                    stamp=rows.getLong(2);
+                }
+            }
+            var cells=new ArrayList<RecoveryCell>();
+            boolean hasCells=hasTable(c,"world_journal_recovery_cells");
+            if (hasCells) try (var q=c.prepareStatement(
+                "SELECT x,y,z,expected,replacement FROM world_journal_recovery_cells WHERE intent=? ORDER BY x,y,z LIMIT 257")) {
+                q.setString(1,id.toString());
+                try (var rows=q.executeQuery()) {
+                    while (rows.next()) cells.add(new RecoveryCell(rows.getInt(1),rows.getInt(2),rows.getInt(3),
+                        rows.getString(4),rows.getString(5)));
+                }
+            }
+            int drops=0;
+            if (hasTable(c,"world_journal_recovery_drops")) try (var q=c.prepareStatement(
+                "SELECT count(*) FROM world_journal_recovery_drops WHERE intent=?")) {
+                q.setString(1,id.toString());
+                try (var rows=q.executeQuery()) { if (rows.next()) drops=rows.getInt(1); }
+            }
+            result[0]=new Recovery(id,stamp,List.copyOf(cells),drops);
+        });
+        return result[0];
+    }
+
+    private static boolean hasTable(java.sql.Connection c,String table) throws SQLException {
+        try (var q=c.prepareStatement("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")) {
+            q.setString(1,table);
+            try (var r=q.executeQuery()) { return r.next(); }
+        }
+    }
+
     private static boolean hasRecovery(java.sql.Connection c,UUID world) throws SQLException {
         try (var q=c.prepareStatement("SELECT 1 FROM world_journal_recovery WHERE world=?")) {
             q.setString(1,world.toString());

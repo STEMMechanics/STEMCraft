@@ -9,6 +9,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import dev.stemcraft.integration.worldedit.WorldEditJournalBridge;
+import dev.stemcraft.integration.worldedit.WorldEditTileSnapshot;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.GameRules;
@@ -299,7 +300,9 @@ public final class WorldJournal {
         incidentOrigins.clear();
         api.tasks().cancel(MAINTENANCE);
     }
-    public void flush() {
+    public void flush() { flush(null); }
+
+    private void flush(UUID alreadyFenced) {
         queued=false;
         var outside=externalQueue.drain();
         var gaps=externalQueue.drainGaps();
@@ -357,12 +360,33 @@ public final class WorldJournal {
                     fallingBlocks.invalidate(position);
                 }
                 if (batch.source().equals("fawe")) recentFawe.put(batch.world(),System.nanoTime());
+                var changes=new ArrayList<JournalStore.Change>();
+                for (var cell:batch.cells()) {
+                    if ("fawe".equals(batch.source()) && cell.reversible()) {
+                        // None of FAWE's queued fields is proof that a write applied; verify live after state.
+                        // Do not wait for an async write while holding the server thread.
+                        boolean fenced=batch.world().equals(alreadyFenced);
+                        try (var permit=fenced ? null : externalQueue.tryRollback(batch.world())) {
+                            var verified=!fenced && permit==null ? java.util.Optional.<String>empty()
+                                : WorldEditTileSnapshot.verifyFaweSign(batch.world(),cell);
+                            if (verified.isEmpty() || observed.containsKey(new Cell(batch.world(),cell.x(),cell.y(),cell.z()))) {
+                                if (externalGaps.add(batch.world()))
+                                    api.messages().warn("FAWE sign state could not be verified. World audit rollback paused.");
+                                continue;
+                            }
+                            if (!Arrays.equals(cell.beforeMetadata(),cell.afterMetadata()))
+                                changes.add(new JournalStore.Change(cell.x(),cell.y(),cell.z(),verified.get(),verified.get(),
+                                    cell.beforeMetadata(),cell.afterMetadata(),true));
+                        }
+                    } else changes.add(new JournalStore.Change(cell.x(),cell.y(),cell.z(),
+                        cell.before(),cell.after(),cell.beforeMetadata(),cell.afterMetadata(),cell.reversible()));
+                }
+                if (changes.isEmpty()) continue;
                 var actor=batch.actor();
                 ordered.add(new JournalStore.PendingOperation(batch.world(),batch.time(),
                     actor==null ? null : actor.name(),actor==null ? null : actor.id(),
                     actor==null ? null : actor.gameMode(),batch.source(),
-                    batch.cells().stream().map(c -> new JournalStore.Change(c.x(),c.y(),c.z(),
-                        c.before(),c.after(),c.beforeMetadata(),c.afterMetadata(),c.reversible())).toList()));
+                    changes));
             }
             ordered.sort(Comparator.comparingLong(JournalStore.PendingOperation::time));
             store.appendBatch(ordered);
@@ -693,6 +717,7 @@ public final class WorldJournal {
             var options=new LinkedHashMap<String,String>();
             String checkpoint=null;
             boolean purgeOnDisable=false, purgeAll=false;
+            Integer recoveryPage=null;
             for (int i=2;i<ctx.numArgs();i++) {
                 String arg=ctx.getArg(i,"");
                 if (!record && action.equals("disable") && arg.equals("-d") && !purgeOnDisable) {
@@ -700,6 +725,9 @@ public final class WorldJournal {
                 }
                 if (!record && action.equals("purge") && arg.equalsIgnoreCase("all") && !purgeAll) {
                     purgeAll=true; continue;
+                }
+                if (!record && action.equals("recovery") && recoveryPage==null && arg.matches("[1-9][0-9]{0,2}")) {
+                    recoveryPage=Integer.parseInt(arg); continue;
                 }
                 int split=arg.indexOf(':');
                 if (record && checkpoint==null && arg.matches("[A-Za-z0-9_-]{1,32}")) { checkpoint=arg; continue; }
@@ -714,6 +742,12 @@ public final class WorldJournal {
                 return;
             }
             if (world==null) throw new IllegalArgumentException("Specify a loaded world using world:<name>.");
+            if (!record && action.equals("recovery")) {
+                if (!options.isEmpty())
+                    throw new IllegalArgumentException("Use /world audit recovery [world:<name>] [page].");
+                showRecovery(ctx,player,world,recoveryPage==null ? 1 : recoveryPage);
+                return;
+            }
             if (!record && action.equals("confirm")) {
                 String preview=options.remove("preview");
                 if (!options.isEmpty()) throw new IllegalArgumentException("Use /world audit confirm [world:<name>].");
@@ -723,12 +757,27 @@ public final class WorldJournal {
                 try (var permit=externalQueue.tryRollback(world.getUID())) {
                     if (permit==null) throw new IllegalArgumentException("FAWE is still writing in this world. Wait and try again.");
                     // The FAWE hook queues its completed observation before releasing its permit.
-                    flush();
+                    flush(world.getUID());
                     if (pistonApprovals.containsKey(key)) confirmPiston(ctx,world,player);
                     else if (incidentApprovals.containsKey(key)) confirmIncident(ctx,world,player);
                     else if (waterApprovals.containsKey(key)) confirmWater(ctx,world,player);
                     else confirm(ctx,world,player);
                 }
+                return;
+            }
+            if (!record && action.equals("undo")) {
+                String raw=options.remove("operation");
+                if (!options.isEmpty() || raw==null || !raw.matches("[1-9][0-9]{0,17}"))
+                    throw new IllegalArgumentException("Use /world audit undo operation:<number> [world:<name>].");
+                long operation=Long.parseLong(raw);
+                long since=captureSince(world);
+                var filter=new JournalStore.Filter(world.getUID(),since,null,null,null,null,null,null,
+                    JournalPlacementRollback.APPLIED_ACTION,operation);
+                var rows=store.find(filter,0,JournalRollbackExecutor.MAX_CHANGES+1);
+                if (rows.isEmpty() || rows.size()>JournalRollbackExecutor.MAX_CHANGES
+                    || rows.stream().anyMatch(row -> !JournalPlacementRollback.undoable(row)))
+                    throw new IllegalArgumentException("Use a completed plain-block rollback from this recording session.");
+                preview(ctx,world,player,filter,0,since,true);
                 return;
             }
             if (!record && action.equals("piston")) {
@@ -832,6 +881,8 @@ public final class WorldJournal {
             if (from!=null && to!=null && from>to) throw new IllegalArgumentException("The since time must precede the until time.");
             if (!options.isEmpty()) throw new IllegalArgumentException("Unknown filter: " + options.keySet().iterator().next());
             if (action.equals("rollback")) {
+                if (JournalPlacementRollback.APPLIED_ACTION.equals(source))
+                    throw new IllegalArgumentException("Use /world audit undo operation:<number> for a completed rollback.");
                 if (from==null) throw new IllegalArgumentException("A rollback preview requires an explicit since: timeframe.");
                 preview(ctx,world,player,new JournalStore.Filter(world.getUID(),from,to,actor,mode,null,null,null,source,operation).withRadius(radius),
                     0,from,false);
@@ -933,6 +984,39 @@ public final class WorldJournal {
             +(saved.disable() ? ". Auditing is off." : "."));
     }
 
+    private void showRecovery(CommandContext ctx,Player player,World world,int page) {
+        if (!ctx.hasPermission(MANAGE_PERMISSION))
+            throw new IllegalArgumentException("You cannot inspect rollback recovery records.");
+        var recovery=store.recovery(world.getUID());
+        if (recovery==null) { ctx.info("No unfinished rollback in "+world.getName()+"."); return; }
+        ctx.warn("Rollback paused in "+world.getName()+". Recovery: "+recovery.id()+".");
+        ctx.info("Started "+Instant.ofEpochMilli(recovery.time())+". Recorded drops: "+recovery.drops()+".");
+        int before=0,after=0,changed=0,unloaded=0;
+        var lines=new ArrayList<Component>();
+        for (var cell:recovery.cells()) {
+            String state;
+            if (cell.y()<world.getMinHeight() || cell.y()>=world.getMaxHeight()
+                || !world.isChunkLoaded(cell.x()>>4,cell.z()>>4)) {
+                state="unavailable";
+                unloaded++;
+            } else {
+                var block=world.getBlockAt(cell.x(),cell.y(),cell.z());
+                String current=block.getBlockData().getAsString();
+                if (cell.expected().equals(current) && !cell.replacement().equals(current)) { state="before"; before++; }
+                else if (cell.replacement().equals(current) && !cell.expected().equals(current)) { state="after"; after++; }
+                else { state="unverified"; changed++; }
+            }
+            lines.add(ChatMenuUtil.text(cell.x()+","+cell.y()+","+cell.z()+" "+state,ChatMenuStyle.VALUE)
+                .hoverEvent(HoverEvent.showText(Component.text(shortData(cell.expected())+" → "+shortData(cell.replacement())))));
+        }
+        ctx.info("Blocks: "+before+" before, "+after+" after, "+changed+" unverified, "+unloaded+" unavailable.");
+        if (player!=null && linkable(world) && !lines.isEmpty()) {
+            ChatMenuUtil.render(player,"Rollback recovery","world audit recovery world:"+world.getName(),
+                page,lines.size(),(start,count,isPlayer) -> lines.subList(start,start+count),"No recorded block positions.");
+        }
+        ctx.info("Read-only. The lock stays in place; verify separately saved items and block metadata before repairing.");
+    }
+
     private void showCaptureStatus(CommandContext ctx,Player player,String world) {
         boolean enabled=tracks(world);
         String line="Audit "+world+": "+(enabled ? "on" : "off")+".";
@@ -987,6 +1071,7 @@ public final class WorldJournal {
 
     private String previewAction(World world,JournalStore.Entry row) {
         if (JournalFallingBlocks.ACTION.equals(row.action())) return "falling";
+        if (row.time()>=captureSince(world) && JournalPlacementRollback.undoable(row)) return "undo";
         if (JournalPistonRollback.supportedAction(row.action()) && row.change().reversible()) return "piston";
         if (row.incidentId()!=null)
             return row.action().startsWith("fire-") ? "fire" : row.action().startsWith("vine-") ? "vines" : "water";
@@ -1352,12 +1437,14 @@ public final class WorldJournal {
         var all=store.findRollbackHistory(world.getUID(),oldest-1,filter.radius(),ROLLBACK_PREVIEW_LIMIT+1);
         if (all.size()>ROLLBACK_PREVIEW_LIMIT)
             throw new IllegalArgumentException("Too much intervening history to verify a complete preview.");
+        boolean inverse=filter.operation()!=null && JournalPlacementRollback.APPLIED_ACTION.equals(filter.action());
         var edits=all.stream().map(row -> {
             var c=row.change();
             return new JournalRollbackPlanner.Edit(row.id(),row.operation(),new JournalRollbackPlanner.Cell(row.world(),c.x(),c.y(),c.z()),
                 JournalInventoryState.encode(c.before(),JournalPlacementRollback.chestShell(row) ? JournalEmptyChest.emptyContents() : c.beforeItems()),
                 JournalInventoryState.encode(c.after(),c.afterItems()),
-                row.incidentId()==null && JournalPlacementRollback.reversible(row));
+                row.incidentId()==null && (JournalPlacementRollback.reversible(row)
+                    || inverse && filter.operation()==row.operation() && JournalPlacementRollback.undoable(row)));
         }).toList();
         var ids=new HashSet<Long>(); selected.forEach(row -> ids.add(row.id()));
         var live=new HashMap<JournalRollbackPlanner.Cell,String>();

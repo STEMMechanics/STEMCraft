@@ -19,13 +19,14 @@ rollback row count is not evidence that the blocks were restored.
 | Two directly observed sources meet | No safe independent ownership established for the overlap | Both player-scoped rollback previews refuse with no writes; this is containment, not reconstruction of overlapping spills |
 | Hopper push | Native container command removed destination item without restoring the source in the fixture | Existing verified paired-transfer guard maintains total; no attempt to reproduce item loss |
 | TNT destroys one chest | Block-only restore re-creates an empty shell; follow-up container restore can duplicate contents while original drops remain | Native zero-yield fixture restored the empty 27-slot shell without changing the five original ingots or their drop entity UUID; default-yield TNT remains unsupported |
+| FAWE same-shape plain sign paste | Reference parity not yet assessed for FAWE tiles | Real FAWE 2.16.3 paste on Paper 26.3-273 produced one reversible row and restored both plain text faces, dye, glow and wax |
 
 ## Not yet ready
 
 The draft is not a CoreProtect replacement until the parity suite covers
 wider piston geometry and moving block entities, more washed-away block types,
 reconstruction of mixed sources and later independent edits, chest and player inventory
-transactions and Survival drop provenance, relevant editor tile data, and
+transactions and Survival drop provenance, other editor tile data, and
 rollback/restore lifecycle across restart or interruption. Compare exact
 production Paper/FAWE versions before rollout. Reject unproved states instead
 of reproducing loss or duplication observed in the reference fixtures.
@@ -33,6 +34,7 @@ For a normal washout, exact item proof is retained for up to four minutes,
 within the current recording session. Its recovery intent saves the original
 drop UUID and item bytes before any mutations. This does not make Minecraft's
 separate block and entity saves an atomic transaction across a process crash.
+The recovery command lists observed block states without replaying or clearing the pending intent. The undo command can reverse an exact completed plain-block rollback in the same recording session, with the usual preview and stale-state checks.
 
 The source fixtures in `tools/journal-parity/reference` are manual,
 disposable-server reference tests; they are not packaged with STEMCraft.

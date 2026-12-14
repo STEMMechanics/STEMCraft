@@ -17,6 +17,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -48,6 +49,21 @@ public final class WorldEditTileSnapshot {
         if (world==null || y<world.getMinHeight() || y>=world.getMaxHeight()
             || !world.isChunkLoaded(x>>4,z>>4)) return Optional.empty();
         return capture(world.getBlockAt(x,y,z).getState());
+    }
+
+    /** Main-thread proof that the queued final sign actually reached the block. */
+    public static Optional<String> verifyFaweSign(UUID world,WorldEditJournalBridge.Cell cell) {
+        if (!Bukkit.isPrimaryThread() || !cell.before().equals(cell.after()) || !isSign(cell.beforeMetadata())
+            || !isSign(cell.afterMetadata())) return Optional.empty();
+        try {
+            var actual=at(world,cell.x(),cell.y(),cell.z()).orElse(null);
+            if (actual==null || !Arrays.equals(actual.metadata(),cell.afterMetadata())
+                || !Bukkit.createBlockData(actual.block()).equals(Bukkit.createBlockData(cell.after())))
+                return Optional.empty();
+            return Optional.of(actual.block());
+        } catch (RuntimeException | LinkageError error) {
+            return Optional.empty();
+        }
     }
 
     private static Optional<Sample> capture(BlockState state) {

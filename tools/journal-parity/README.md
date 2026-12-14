@@ -35,3 +35,13 @@ from the plugin source sets and are not production plugins.
   at confirmation, or use `-Dstem.parity.second-spill=separate` / `mixed`
   for independent or touching sources. The CoreProtect fixture reports
   before/after torch drop counts separately from its final block states.
+
+- `FaweSignIntegration` requires FAWE 2.16.3 and declares
+  `depend: [FastAsyncWorldEdit]`. It performs a real paste at nonzero
+  chunk coordinates, checks that one reversible observation was emitted,
+  and verifies exact restored supported metadata via the typed writer.
+
+- `StemcraftUndoReference` seeds one exact placement audit row, verifies
+  rollback and undo via the journal command handler, checks that newer
+  history blocks replay, then verifies that recovery inspection leaves
+  the prepared SQLite record and the real block unchanged.

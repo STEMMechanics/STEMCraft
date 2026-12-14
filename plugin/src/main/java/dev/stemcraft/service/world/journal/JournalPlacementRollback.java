@@ -52,12 +52,27 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
             && JournalEmptyChest.removed(c.before(),c.after());
     }
 
+    static final String APPLIED_ACTION="journal-rollback";
+
+    /** Only explicitly selected block-only inverses; never undo or recreate an inventory or item entity. */
+    static boolean undoable(JournalStore.Entry row) {
+        var change=row.change();
+        return APPLIED_ACTION.equals(row.action()) && row.incidentId()==null
+            && change.beforeItems()==null && change.afterItems()==null
+            && !change.before().equals(change.after())
+            && ordinaryUndoState(change.before()) && ordinaryUndoState(change.after());
+    }
+
+    private static boolean ordinaryUndoState(String state) {
+        return JournalWaterRollback.air(state) || isPlain(state);
+    }
+
     static boolean reversible(JournalStore.Entry entry) {
         if (chestShell(entry)) return true;
         if (plainPlacement(entry)) return true;
         var change = entry.change();
         if (!change.reversible()) return false;
-        if ("worldedit".equals(entry.action()) && change.before().equals(change.after())
+        if (("worldedit".equals(entry.action()) || "fawe".equals(entry.action())) && change.before().equals(change.after())
             && WorldEditTileSnapshot.isSign(change.beforeItems()) && WorldEditTileSnapshot.isSign(change.afterItems())) return true;
         if ("container-transfer".equals(entry.action()))
             return change.beforeItems()!=null && change.afterItems()!=null && change.before().equals(change.after())
@@ -231,7 +246,7 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
                     before.items(),after.items(),false);
             }).toList();
             store.append(connection, world.getUID(), System.currentTimeMillis(), actor, playerId, gameMode,
-                "journal-rollback", changes);
+                APPLIED_ACTION, changes);
         });
         JournalRollbackExecutor.apply(UUID.randomUUID(), plan, access, persistence);
     }

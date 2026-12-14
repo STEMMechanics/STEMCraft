@@ -41,6 +41,13 @@ class JournalPlacementRollbackTest {
         assertFalse(JournalPlacementRollback.reversible(row("burn","minecraft:chest","minecraft:air",true)));
     }
 
+    @Test void explicitUndoOnlyAcceptsCompletedPlainBlockRollbacks() {
+        assertTrue(JournalPlacementRollback.undoable(row("journal-rollback","minecraft:stone","minecraft:air",false)));
+        assertFalse(JournalPlacementRollback.undoable(row("place","minecraft:stone","minecraft:air",true)));
+        assertFalse(JournalPlacementRollback.undoable(row("journal-rollback","minecraft:water[level=0]","minecraft:air",false)));
+        assertFalse(JournalPlacementRollback.undoable(row("journal-rollback","minecraft:chest","minecraft:air",false)));
+    }
+
     @Test void plainPlacementRefusesUnloadedAndUnsafeNeighborsWithoutWorldWrites() {
         var world = mock(World.class);
         var air = mock(Block.class);

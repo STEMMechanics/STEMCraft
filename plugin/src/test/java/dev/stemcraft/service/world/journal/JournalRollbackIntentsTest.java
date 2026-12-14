@@ -46,7 +46,15 @@ class JournalRollbackIntentsTest {
                 try (var statement = c.createStatement()) { statement.execute("INSERT INTO audit_test VALUES(1)"); }
                 throw new SQLException("Simulated audit failure");
             },drops);
+            var store=new JournalStore(api);
+            store.start();
+            assertNull(store.recovery(world));
             failed.prepare(intent,plan);
+            var evidence=store.recovery(world);
+            assertEquals(intent,evidence.id());
+            assertEquals(List.of(new JournalStore.RecoveryCell(1,64,8,"minecraft:stone","minecraft:air")),evidence.cells());
+            assertEquals(1,evidence.drops());
+            assertNull(store.recovery(UUID.randomUUID()));
             assertEquals(1,count(connection,"world_journal_recovery"));
             assertEquals(1,count(connection,"world_journal_recovery_cells"));
             assertEquals(1,count(connection,"world_journal_recovery_drops"));
@@ -64,6 +72,7 @@ class JournalRollbackIntentsTest {
             assertEquals(0,count(connection,"world_journal_recovery"));
             assertEquals(0,count(connection,"world_journal_recovery_cells"));
             assertEquals(0,count(connection,"world_journal_recovery_drops"));
+            assertNull(store.recovery(world));
         }
     }
 

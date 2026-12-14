@@ -126,7 +126,7 @@ public final class WorldEditJournalBridge implements AutoCloseable {
             catch (RuntimeException | LinkageError ignored) { sink.gap(world,"Could not read a WorldEdit starting block."); }
             boolean applied;
             try { applied=super.setBlock(pos,value); }
-            catch (WorldEditException | RuntimeException error) {
+            catch (Exception error) {
                 sink.gap(world,"A WorldEdit write threw before its final state could be verified.");
                 throw error;
             }
