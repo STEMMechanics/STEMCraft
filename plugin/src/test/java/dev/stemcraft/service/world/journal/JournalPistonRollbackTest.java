@@ -15,7 +15,7 @@ class JournalPistonRollbackTest {
     @Test void straightPushAfterRetractionReversesFarEndFirst() {
         var rows=List.of(row(1,1,"piston-extend",4,REST,ON,true),row(2,1,"piston-extend",5,GOLD,HEAD,true),
             row(3,1,"piston-extend",6,STONE,GOLD,true),row(4,1,"piston-extend",7,AIR,STONE,true));
-        assertTrue(JournalPistonRollback.canCapture(WORLD,rows.stream().map(JournalStore.Entry::change).toList(),2));
+        assertTrue(JournalPistonRollback.canCapture(WORLD,rows.stream().map(JournalStore.Entry::change).toList(),2,true));
         var retract=List.of(row(5,2,"piston-retract",4,ON,REST,false),row(6,2,"piston-retract",5,HEAD,AIR,false));
         var live=Map.of(BASE,REST,FIRST,AIR,SECOND,GOLD,FAR,STONE);
         var plan=JournalPistonRollback.plan(WORLD,rows,retract,live::get);
@@ -37,10 +37,20 @@ class JournalPistonRollbackTest {
     @Test void refusesMissingGeometryAndRejectsPayloadWithInventoriesOrUnsupportedPhysics() {
         var rows=List.of(row(1,1,"piston-extend",4,REST,ON,true),row(2,1,"piston-extend",5,"minecraft:gravel",HEAD,true),
             row(3,1,"piston-extend",6,AIR,"minecraft:gravel",true));
-        assertFalse(JournalPistonRollback.canCapture(WORLD,rows.stream().map(JournalStore.Entry::change).toList(),1));
+        assertFalse(JournalPistonRollback.canCapture(WORLD,rows.stream().map(JournalStore.Entry::change).toList(),1,true));
         var gap=List.of(row(1,1,"piston-extend",4,REST,ON,true),row(2,1,"piston-extend",5,GOLD,HEAD,true),
             row(3,1,"piston-extend",7,AIR,GOLD,true));
-        assertFalse(JournalPistonRollback.canCapture(WORLD,gap.stream().map(JournalStore.Entry::change).toList(),1));
+        assertFalse(JournalPistonRollback.canCapture(WORLD,gap.stream().map(JournalStore.Entry::change).toList(),1,true));
+    }
+
+    @Test void stickyRetractionRestoresPayloadWithoutResurrectingTheActuatorHead() {
+        String resting="minecraft:sticky_piston[extended=false,facing=east]";
+        String moving="minecraft:moving_piston[facing=east,type=sticky]";
+        var rows=List.of(row(1,1,"piston-retract",4,moving,resting,true),row(2,1,"piston-retract",5,moving,GOLD,true),
+            row(3,1,"piston-retract",6,GOLD,AIR,true));
+        assertTrue(JournalPistonRollback.canCapture(WORLD,rows.stream().map(JournalStore.Entry::change).toList(),1,false));
+        var plan=JournalPistonRollback.plan(WORLD,rows,List.of(),Map.of(BASE,resting,FIRST,GOLD,SECOND,AIR)::get);
+        assertEquals(List.of(new Change(FIRST,GOLD,AIR),new Change(SECOND,AIR,GOLD)),plan.plan().changes());
     }
 
     private static Cell at(int x) { return new Cell(WORLD,x,200,4); }

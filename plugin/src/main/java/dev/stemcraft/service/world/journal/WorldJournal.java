@@ -471,19 +471,18 @@ public final class WorldJournal {
             List<JournalStore.Change> footprint=new ArrayList<>();
             boolean tileInFootprint=false;
             for (Snapshot before:pending.before) {
-                // Paper can replace the retracting base with a moving placeholder before firing its event.
-                // Keep tracking that position for settlement but don't invent a stable previous state.
-                if (before.data().startsWith("minecraft:moving_piston")) continue;
+                // Include moving placeholders as evidence for a verified pull, never as a replacement block.
+                boolean moving=before.data().startsWith("minecraft:moving_piston[");
                 var cell=before.cell();
                 var after=snapshot(world.getBlockAt(cell.x(),cell.y(),cell.z()).getState());
                 var change=new JournalStore.Change(cell.x(),cell.y(),cell.z(),before.data(),after.data(),
                     before.items(),after.items(),false);
-                tileInFootprint|=before.tile() || after.tile();
+                tileInFootprint|=(before.tile() && !moving) || after.tile();
                 footprint.add(change);
-                if (!before.data().equals(after.data()) || !Arrays.equals(before.items(),after.items())) changes.add(change);
+                if (!moving && (!before.data().equals(after.data()) || !Arrays.equals(before.items(),after.items()))) changes.add(change);
             }
-            if (pending.extending && verified && !tileInFootprint
-                && JournalPistonRollback.canCapture(id,footprint,pending.stroke.destinations().size()))
+            if (verified && !tileInFootprint
+                && JournalPistonRollback.canCapture(id,footprint,pending.stroke.destinations().size(),pending.extending))
                 changes=footprint.stream().map(c -> new JournalStore.Change(c.x(),c.y(),c.z(),c.before(),c.after(),
                     null,null,true)).toList();
             if (!verified) pistonGap(id,"a moved block's destination no longer matched");
@@ -937,7 +936,7 @@ public final class WorldJournal {
 
     private String previewAction(World world,JournalStore.Entry row) {
         if (JournalFallingBlocks.ACTION.equals(row.action())) return "falling";
-        if (JournalPistonRollback.ACTION.equals(row.action()) && row.change().reversible()) return "piston";
+        if (JournalPistonRollback.supportedAction(row.action()) && row.change().reversible()) return "piston";
         if (row.incidentId()!=null)
             return row.action().startsWith("fire-") ? "fire" : row.action().startsWith("vine-") ? "vines" : "water";
         if (row.time()<captureSince(world) || !JournalPlacementRollback.reversible(row)) return null;
@@ -1061,7 +1060,7 @@ public final class WorldJournal {
     private PistonPreview planPiston(World world,long operation) {
         if (failed || !matches(world)) throw new IllegalArgumentException("Journal capture is not healthy for this world.");
         var filter=new JournalStore.Filter(world.getUID(),captureSince(world),null,null,null,null,null,null,
-            JournalPistonRollback.ACTION,operation);
+            null,operation);
         var rows=store.find(filter,0,JournalPistonRollback.MAX_PAYLOAD+3);
         var history=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,null,null,null),
             operation,WATER_HISTORY_LIMIT+1);
