@@ -24,7 +24,7 @@ final class JournalPlayerTransfer {
     private static final int MAX_SNAPSHOT = 128*1024;
     private static final String OFFHAND_SNAPSHOT = "v2:";
 
-    enum Side { PLAYER, CHEST, HOTBAR_SWAP, OFFHAND_SWAP }
+    enum Side { PLAYER, CHEST, HOTBAR_SWAP, OFFHAND_SWAP, CURSOR_CLOSE }
 
     /** Storage only; never writes cursor, equipment, offhand, or the full player file. */
     record Snapshot(String playerStorage, String chestStorage) {}
@@ -45,7 +45,8 @@ final class JournalPlayerTransfer {
         boolean shift=event.getAction()==InventoryAction.MOVE_TO_OTHER_INVENTORY && event.isShiftClick();
         boolean swap=event.getAction()==InventoryAction.HOTBAR_SWAP && event.getClick()==ClickType.NUMBER_KEY;
         boolean offhand=event.getAction()==InventoryAction.HOTBAR_SWAP && event.getClick()==ClickType.SWAP_OFFHAND;
-        if (!Bukkit.isPrimaryThread() || event.isCancelled() || (!shift && !swap && !offhand)
+        boolean cursorPick=event.getAction()==InventoryAction.PICKUP_ALL && event.getClick()==ClickType.LEFT;
+        if (!Bukkit.isPrimaryThread() || event.isCancelled() || (!shift && !swap && !offhand && !cursorPick)
             || !(event.getWhoClicked() instanceof Player player)
             || player.getGameMode()!=GameMode.SURVIVAL || !empty(event.getCursor())
             || !(event.getView().getTopInventory().getHolder() instanceof Chest holder)) return Optional.empty();
@@ -63,6 +64,11 @@ final class JournalPlayerTransfer {
             source=offhand ? Side.OFFHAND_SWAP : Side.HOTBAR_SWAP;
             // Number-key swaps encode both slots into the existing operation's slot field.
             if (swap) index=index*9+hotbar;
+        } else if (cursorPick) {
+            var clicked=event.getCurrentItem();
+            if (event.getClickedInventory()!=event.getView().getTopInventory() || index<0 || index>=27
+                || empty(clicked) || clicked.getAmount()>clicked.getMaxStackSize()) return Optional.empty();
+            source=Side.CURSOR_CLOSE;
         } else {
             source=event.getClickedInventory() instanceof PlayerInventory ? Side.PLAYER
                 : event.getClickedInventory()==event.getView().getTopInventory() ? Side.CHEST : null;
@@ -74,13 +80,47 @@ final class JournalPlayerTransfer {
 
     /** Close of the same server tick: the caller must reject overlapping observations at either endpoint. */
     static Optional<Transfer> finish(Pending pending) {
-        if (!Bukkit.isPrimaryThread() || !sameSession(pending.session())) return Optional.empty();
+        if (pending.source()==Side.CURSOR_CLOSE || !Bukkit.isPrimaryThread() || !sameSession(pending.session()))
+            return Optional.empty();
         var chest=chest(pending.session().getWorld(),pending.cell(),pending.chestData());
         if (chest==null || !onlyViewer(chest,pending.session()) || !empty(pending.session().getItemOnCursor())) return Optional.empty();
         var after=snapshot(pending.session(),chest,pending.source());
         if (!validMovement(pending.before(),after,pending.source(),pending.sourceSlot())) return Optional.empty();
         return Optional.of(new Transfer(pending.session().getUniqueId(),pending.cell(),pending.chestData(),
             pending.source(),pending.sourceSlot(),pending.before(),after));
+    }
+
+    static boolean cursorStorageUnchanged(Pending pending) {
+        return sameSession(pending.session()) && pending.before().playerStorage().equals(encodePlayer(pending.session(),false));
+    }
+
+    /** Snapshot where the stock client close event still has custody of the carried stack. */
+    static boolean verifyCursorAtClose(Pending pending) {
+        var player=pending.session();
+        if (pending.source()!=Side.CURSOR_CLOSE || !sameSession(player) || player.getGameMode()!=GameMode.SURVIVAL
+            || !cursorStorageUnchanged(pending)) return false;
+        var chest=chest(player.getWorld(),pending.cell(),pending.chestData());
+        var original=decode(pending.before().chestStorage(),27);
+        int slot=pending.sourceSlot();
+        if (chest==null || slot<0 || slot>=27 || !onlyViewer(chest,player)
+            || empty(original[slot]) || !Objects.equals(original[slot],player.getItemOnCursor())) return false;
+        original[slot]=null;
+        return encode(original).equals(encode(chest.getBlockInventory().getContents()));
+    }
+
+    /** Following the same close, record only a whole stack that landed in one empty main slot. */
+    static Optional<Transfer> finishCursor(Pending pending) {
+        var player=pending.session();
+        if (pending.source()!=Side.CURSOR_CLOSE || !Bukkit.isPrimaryThread() || !sameSession(player)
+            || player.getGameMode()!=GameMode.SURVIVAL || !empty(player.getItemOnCursor())
+            || player.getOpenInventory().getTopInventory().getType()!=org.bukkit.event.inventory.InventoryType.CRAFTING)
+            return Optional.empty();
+        var chest=chest(player.getWorld(),pending.cell(),pending.chestData());
+        if (chest==null || !chest.getInventory().getViewers().isEmpty()) return Optional.empty();
+        var after=snapshot(player,chest,Side.CURSOR_CLOSE);
+        if (!validMovement(pending.before(),after,Side.CURSOR_CLOSE,pending.sourceSlot())) return Optional.empty();
+        return Optional.of(new Transfer(player.getUniqueId(),pending.cell(),pending.chestData(),
+            Side.CURSOR_CLOSE,pending.sourceSlot(),pending.before(),after));
     }
 
     /** The caller must additionally prove this is the latest known edit at BOTH endpoints. */
@@ -210,6 +250,10 @@ final class JournalPlayerTransfer {
     }
 
     static boolean validMovement(Snapshot before,Snapshot after,Side source,int slot) {
+        if (source==Side.CURSOR_CLOSE)
+            return exactCursorClose(decode(before.chestStorage(),27),decode(after.chestStorage(),27),
+                decodePlayer(before.playerStorage(),false),decodePlayer(after.playerStorage(),false),
+                slot,JournalPlayerTransfer::amount);
         if (source==Side.OFFHAND_SWAP)
             return exactOffhandSwap(decodePlayer(before.playerStorage(),true),decodePlayer(after.playerStorage(),true),
                 decode(before.chestStorage(),27),decode(after.chestStorage(),27),slot,JournalPlayerTransfer::amount);
@@ -249,6 +293,21 @@ final class JournalPlayerTransfer {
         for (int i=0;i<player.length;i++) if (i!=playerSlot && !Objects.equals(player[i],afterPlayer[i])) return false;
         for (int i=0;i<chest.length;i++) if (i!=container && !Objects.equals(chest[i],afterChest[i])) return false;
         return true;
+    }
+
+    static <T> boolean exactCursorClose(T[] chest,T[] afterChest,T[] player,T[] afterPlayer,int slot,Amount<T> amount) {
+        if (slot<0 || slot>=27 || chest.length!=27 || afterChest.length!=27
+            || player.length!=36 || afterPlayer.length!=36) return false;
+        var item=chest[slot];
+        if (amount.of(item)<=0 || amount.of(afterChest[slot])!=0) return false;
+        for (int i=0;i<chest.length;i++) if (i!=slot && !Objects.equals(chest[i],afterChest[i])) return false;
+        int insertion=-1;
+        for (int i=0;i<player.length;i++) {
+            if (Objects.equals(player[i],afterPlayer[i])) continue;
+            if (insertion!=-1 || amount.of(player[i])!=0 || !Objects.equals(item,afterPlayer[i])) return false;
+            insertion=i;
+        }
+        return insertion!=-1;
     }
 
     /** Exactly one clicked slot may lose items; recipient slots only gain identical items. */

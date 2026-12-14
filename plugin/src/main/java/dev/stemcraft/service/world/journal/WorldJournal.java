@@ -294,6 +294,10 @@ public final class WorldJournal {
         },EventPriority.MONITOR,true);
         events.register(InventoryClickEvent.class,e -> {
             var player=e.getWhoClicked() instanceof Player p ? p : null;
+            if (e.isCancelled()) {
+                if (player!=null) playerTransfers.playerChanged(player.getUniqueId());
+                return;
+            }
             var states=inventory(e.getView().getTopInventory());
             observe(player,"container-click",states);
             if (player!=null) {
@@ -302,12 +306,14 @@ public final class WorldJournal {
                 playerTransfers.click(e,position!=null && Integer.valueOf(1).equals(observed.get(position)),
                     () -> ready && !failed && matches(world),this::flush);
             }
-        },EventPriority.MONITOR,true);
+        },EventPriority.MONITOR,false);
+        events.register(InventoryCloseEvent.class,playerTransfers::close,EventPriority.MONITOR,true);
+        events.register(InventoryOpenEvent.class,e -> playerTransfers.playerChanged(e.getPlayer().getUniqueId()),EventPriority.MONITOR,true);
         events.register(InventoryDragEvent.class,e -> {
             var player=e.getWhoClicked() instanceof Player p ? p : null;
             if (player!=null) playerTransfers.playerChanged(player.getUniqueId());
-            observe(player,"container-drag",inventory(e.getView().getTopInventory()));
-        },EventPriority.MONITOR,true);
+            if (!e.isCancelled()) observe(player,"container-drag",inventory(e.getView().getTopInventory()));
+        },EventPriority.MONITOR,false);
         events.register(io.papermc.paper.event.player.PlayerInventorySlotChangeEvent.class,
             e -> playerTransfers.slotChanged(e.getPlayer()),EventPriority.MONITOR,true);
         events.register(org.bukkit.event.player.PlayerQuitEvent.class,e -> playerTransfers.playerChanged(e.getPlayer().getUniqueId()),EventPriority.MONITOR,true);
@@ -1759,6 +1765,7 @@ public final class WorldJournal {
         String kind=switch(move.source()) {
             case HOTBAR_SWAP -> "hotbar swap (key "+(move.sourceSlot()%9+1)+", chest slot "+(move.sourceSlot()/9+1)+")";
             case OFFHAND_SWAP -> "offhand swap (chest slot "+(move.sourceSlot()+1)+")";
+            case CURSOR_CLOSE -> "whole chest pickup returned on close";
             default -> "transfer";
         };
         ctx.info("Inventory preview: reverse one verified "+kind+" between "+checked.session().getName()+" and chest at "

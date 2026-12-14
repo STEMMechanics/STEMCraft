@@ -25,6 +25,9 @@ class JournalSurvivalBreakTest {
     private static Fixture fixture() {
         var world=mock(World.class);
         when(world.getUID()).thenReturn(UUID.randomUUID());
+        when(world.getMinHeight()).thenReturn(-64);
+        when(world.getMaxHeight()).thenReturn(320);
+        when(world.isChunkLoaded(anyInt(),anyInt())).thenReturn(true);
         var player=mock(Player.class);
         when(player.getUniqueId()).thenReturn(UUID.randomUUID());
         when(player.getGameMode()).thenReturn(GameMode.SURVIVAL);
@@ -36,6 +39,11 @@ class JournalSurvivalBreakTest {
         when(state.getBlockData()).thenReturn(data);
         when(block.getWorld()).thenReturn(world);
         when(state.getWorld()).thenReturn(world);
+        var air=mock(Block.class);
+        var airData=mock(BlockData.class);
+        when(airData.getAsString()).thenReturn("minecraft:air");
+        when(air.getBlockData()).thenReturn(airData);
+        when(world.getBlockAt(anyInt(),anyInt(),anyInt())).thenReturn(air);
         var item=mock(Item.class);
         when(item.getUniqueId()).thenReturn(UUID.randomUUID());
         var stack=mock(ItemStack.class);
@@ -65,6 +73,18 @@ class JournalSurvivalBreakTest {
         assertTrue(witness.observed(id,11));
         witness.invalidate(f.item().getUniqueId());
         assertFalse(witness.observed(id,11));
+    }
+
+    @Test void mismatchedCollateralDropIsNeverAccepted() {
+        var witness=new JournalSurvivalBreak();
+        var f=fixture();
+        when(f.stack().getType()).thenReturn(Material.TORCH);
+        var id=witness.begin(f.breaking(),10);
+        assertNotNull(id);
+        witness.drops(f.drop(),10);
+        assertFalse(witness.observed(id,11));
+        assertTrue(JournalSurvivalBreak.expectedDrop("minecraft:stone","minecraft:stone"));
+        assertTrue(JournalSurvivalBreak.expectedDrop("minecraft:deepslate","minecraft:cobbled_deepslate"));
     }
 
     @Test void rejectsExperienceLateOrMultipleDropsAndSameTickCompetingBreaks() {

@@ -33,6 +33,7 @@ rollback row count is not evidence that the blocks were restored.
 | FAWE same-shape styled literal sign paste | Not compared for styled FAWE tiles | Native FAWE/SQLite preview and confirm restored nested literal text, named and RGB colours, explicit decorations, both faces, dye, glow and wax. Interactive/filter differences and unknown styles remain blocked |
 | Exact hotbar or offhand chest swaps, including an empty slot | Not compared for this player inventory case | Actual native packet handling and SQLite preview/confirm restored five occupied/empty slot variants, preserving exact named items and unrelated slots |
 | Deliberate mob spawn and observed death | CoreProtect includes entity history and some entity restoration | Native Paper entity audit found one egg-reason cow spawn and its later death under the same UUID, ignoring a natural-spawn decoy. This is lookup-only |
+| Whole stack picked up from one chest and returned to an empty slot on normal close | Not compared for this specific cursor lifecycle | Actual Paper menu packets and SQLite confirmation restored the exact named stack. Merges, intervening clicks, and plugin-triggered close all remained audit-only |
 
 ## Not yet ready
 

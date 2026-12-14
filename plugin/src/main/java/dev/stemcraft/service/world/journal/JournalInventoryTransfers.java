@@ -4,6 +4,8 @@ import dev.stemcraft.api.STEMCraftAPI;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryCloseEvent;
+import org.bukkit.inventory.InventoryView;
 
 import java.util.HashMap;
 import java.util.List;
@@ -18,8 +20,13 @@ final class JournalInventoryTransfers {
     private static final long LIFETIME_MS=300_000;
     private final STEMCraftAPI api;
     private final JournalStore store;
+    private static final long CURSOR_CLOSE_WINDOW=5_000;
     private final Map<UUID,JournalPlayerTransfer.Pending> pending=new HashMap<>();
+    private final Map<UUID,CursorWitness> cursor=new HashMap<>();
     private final Map<Long,Verified> verified=new HashMap<>();
+
+    private record CursorWitness(JournalPlayerTransfer.Pending start,InventoryView view,long expires,
+                                 BooleanSupplier healthy,Runnable flush,boolean closing) {}
 
     record Verified(long operation,long expires,Player session,JournalPlayerTransfer.Transfer material) {}
 
@@ -31,9 +38,15 @@ final class JournalInventoryTransfers {
     void click(InventoryClickEvent event,boolean isolated,BooleanSupplier healthy,Runnable flush) {
         if (!(event.getWhoClicked() instanceof Player player)) return;
         playerChanged(player.getUniqueId());
-        if (!isolated || !healthy.getAsBoolean() || pending.size()>=MAX_CANDIDATES) return;
+        cursor.values().removeIf(witness -> witness.expires()<System.currentTimeMillis());
+        if (!isolated || !healthy.getAsBoolean() || pending.size()+cursor.size()>=MAX_CANDIDATES) return;
         try {
-            JournalPlayerTransfer.begin(event).ifPresent(start -> stage(start,healthy,flush));
+            JournalPlayerTransfer.begin(event).ifPresent(start -> {
+                if (start.source()==JournalPlayerTransfer.Side.CURSOR_CLOSE)
+                    cursor.put(player.getUniqueId(),new CursorWitness(start,event.getView(),
+                        System.currentTimeMillis()+CURSOR_CLOSE_WINDOW,healthy,flush,false));
+                else stage(start,healthy,flush);
+            });
         } catch (IllegalArgumentException ignored) {
             // Oversize inventory stays in ordinary audit history without an apply capability.
         }
@@ -56,6 +69,34 @@ final class JournalInventoryTransfers {
         });
     }
 
+    void close(InventoryCloseEvent event) {
+        if (!(event.getPlayer() instanceof Player player)) return;
+        var id=player.getUniqueId();
+        var open=cursor.remove(id);
+        if (open==null || open.closing() || open.expires()<System.currentTimeMillis()
+            || event.getReason()!=InventoryCloseEvent.Reason.PLAYER
+            || open.view()!=event.getView() || !open.healthy().getAsBoolean()) return;
+        try {
+            if (!JournalPlayerTransfer.verifyCursorAtClose(open.start())) return;
+            var closing=new CursorWitness(open.start(),open.view(),open.expires(),open.healthy(),open.flush(),true);
+            cursor.put(id,closing);
+            api.tasks().runLater(1,() -> {
+                if (cursor.get(id)!=closing) return;
+                cursor.remove(id);
+                if (!closing.healthy().getAsBoolean()) return;
+                closing.flush().run();
+                if (!closing.healthy().getAsBoolean()) return;
+                try {
+                    JournalPlayerTransfer.finishCursor(closing.start()).ifPresent(transfer -> accept(player,transfer));
+                } catch (RuntimeException error) {
+                    api.messages().warn("Closed-cursor transfer could not be verified; no rollback capability was issued.",error);
+                }
+            });
+        } catch (RuntimeException error) {
+            api.messages().warn("Cursor close was not verified; no rollback capability was issued.",error);
+        }
+    }
+
     // Keep the live witness in this JVM only; the persistent row is lookup data after restart.
     long accept(Player session,JournalPlayerTransfer.Transfer material) {
         long now=System.currentTimeMillis();
@@ -67,6 +108,7 @@ final class JournalInventoryTransfers {
 
     void playerChanged(UUID id) {
         pending.remove(id);
+        cursor.remove(id);
         verified.values().removeIf(e -> e.material().player().equals(id));
     }
 
@@ -74,7 +116,12 @@ final class JournalInventoryTransfers {
         // The original click's slot notification may be delayed. Only its exact final storage
         // is acceptable. A new click/drop/etc revokes immediately, even if contents return to the same value.
         try {
-            verified.values().removeIf(e -> e.material().player().equals(player.getUniqueId())
+            var id=player.getUniqueId();
+            var witness=cursor.get(id);
+            if (witness!=null && ((!witness.closing() && !JournalPlayerTransfer.cursorStorageUnchanged(witness.start()))
+                || (witness.closing() && JournalPlayerTransfer.finishCursor(witness.start()).isEmpty())))
+                cursor.remove(id);
+            verified.values().removeIf(e -> e.material().player().equals(id)
                 && !JournalPlayerTransfer.playerStorageMatches(e.material(),player));
         } catch (RuntimeException unsafe) {
             playerChanged(player.getUniqueId());
@@ -83,15 +130,17 @@ final class JournalInventoryTransfers {
 
     void blockTouched(Cell cell) {
         pending.values().removeIf(e -> e.cell().equals(cell));
+        cursor.values().removeIf(e -> e.start().cell().equals(cell));
         verified.values().removeIf(e -> e.material().cell().equals(cell));
     }
 
     void clear(World world) {
         pending.values().removeIf(e -> e.cell().world().equals(world.getUID()));
+        cursor.values().removeIf(e -> e.start().cell().world().equals(world.getUID()));
         verified.values().removeIf(e -> e.material().cell().world().equals(world.getUID()));
     }
 
-    void clear() { pending.clear(); verified.clear(); }
+    void clear() { pending.clear(); cursor.clear(); verified.clear(); }
 
     Verified verify(World world,long id) {
         Verified link=verified.get(id);

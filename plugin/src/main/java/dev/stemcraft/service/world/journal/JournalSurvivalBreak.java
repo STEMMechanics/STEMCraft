@@ -4,6 +4,7 @@ import dev.stemcraft.api.STEMCraftAPI;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.World;
+import org.bukkit.block.Block;
 import org.bukkit.entity.Item;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockDropItemEvent;
@@ -21,6 +22,7 @@ import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.*;
 final class JournalSurvivalBreak {
     static final String ACTION="survival-break-drop";
     private static final int MAX_CAPTURES=512, TTL=4_800;
+    private static final int[][] FACES={{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
     private record Pending(UUID id,UUID player,Cell cell,String original,int tick) {}
     record Proof(UUID id,UUID player,Cell cell,String original,UUID item,String stack,int tick) {}
     record Candidate(long operation,Proof proof,Plan plan) {}
@@ -33,7 +35,7 @@ final class JournalSurvivalBreak {
             || event.getExpToDrop()!=0) return null;
         var block=event.getBlock();
         String data=block.getBlockData().getAsString();
-        if (!JournalPlacementRollback.isPlain(data)) return null;
+        if (!JournalPlacementRollback.isPlain(data) || !hasStableNeighbors(block)) return null;
         pending.values().removeIf(c -> c.tick()!=tick);
         proofs.values().removeIf(c -> expired(c.tick(),tick));
         var cell=new Cell(block.getWorld().getUID(),block.getX(),block.getY(),block.getZ());
@@ -54,9 +56,26 @@ final class JournalSurvivalBreak {
             || !p.original().equals(block.getBlockData().getAsString()) || event.getItems().size()!=1) return;
         var item=event.getItems().getFirst();
         var stack=item.getItemStack();
-        if (stack.getAmount()!=1 || stack.hasItemMeta() || JournalWaterRollback.air(stack.getType().getKey().toString())) return;
+        if (stack.getAmount()!=1 || stack.hasItemMeta() || !expectedDrop(p.original(),stack.getType().getKey().toString())) return;
         proofs.put(p.id(),new Proof(p.id(),p.player(),cell,p.original(),item.getUniqueId(),
             Base64.getEncoder().encodeToString(stack.serializeAsBytes()),tick));
+    }
+
+    static boolean expectedDrop(String original,String actual) {
+        return original.equals(actual)
+            || "minecraft:stone".equals(original) && "minecraft:cobblestone".equals(actual)
+            || "minecraft:deepslate".equals(original) && "minecraft:cobbled_deepslate".equals(actual);
+    }
+
+    private static boolean hasStableNeighbors(Block block) {
+        var world=block.getWorld();
+        for (var face:FACES) {
+            int x=block.getX()+face[0],y=block.getY()+face[1],z=block.getZ()+face[2];
+            if (y<world.getMinHeight() || y>=world.getMaxHeight() || !world.isChunkLoaded(x>>4,z>>4)) return false;
+            var data=world.getBlockAt(x,y,z).getBlockData().getAsString();
+            if (!JournalWaterRollback.air(data) && !JournalPlacementRollback.isPlain(data)) return false;
+        }
+        return true;
     }
 
     private static boolean expired(int capture,int now) { return Integer.toUnsignedLong(now-capture)>TTL; }
