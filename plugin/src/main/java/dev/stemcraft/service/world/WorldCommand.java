@@ -72,6 +72,9 @@ public class WorldCommand {
             List<String> worlds = new ArrayList<>(); worlds.add("~");
             Bukkit.getWorlds().stream().map(World::getName).forEach(worlds::add); return worlds;
         });
+        api.tabComplete().register("trim-world", (player, args, currentArgument) ->
+            worldService.listWorlds().stream().map(world -> "world:" + world).toList());
+
         api.tabComplete().register("world-command-any", (player, args, currentArgument) -> {
             List<String> worlds = new ArrayList<>(); worlds.add("~"); worlds.addAll(api.worlds().listWorlds()); return worlds;
         });
@@ -100,27 +103,39 @@ public class WorldCommand {
                 .tabCompletion("create", "", "{world-generators}", "{world-generator-options:$2}")
                 .tabCompletion("create", "", "{world-generators}", "{world-generator-options:$2}", "seed:{int}")
                 .tabCompletion("delete", "{world-command-any}")
-                .tabCompletion("tracking", "list", "{int}")
-                .tabCompletion("tracking", "status", "{world-command-any}")
-                .tabCompletion("tracking", "enable", "{world-command-any}")
-                .tabCompletion("tracking", "disable", "{world-command-any}")
-                .tabCompletion("tracking", "default", "{world-command-any}")
-                .tabCompletion("trim", "info", "{world-command-any}")
-                .tabCompletion("trim", "info", "{world-command-any}", "12mo")
-                .tabCompletion("trim", "info", "{world-command-any}", "90d")
-                .tabCompletion("trim", "info", "{world-command-any}", "forever")
-                .tabCompletion("trim", "list", "modified", "{world-command-any}", "{int}")
-                .tabCompletion("trim", "list", "seen", "{world-command-any}", "{int}")
-                .tabCompletion("trim", "{world-command-any}")
-                .tabCompletion("trim", "{world-command-any}", "modified", "12mo")
-                .tabCompletion("trim", "{world-command-any}", "modified", "90d")
-                .tabCompletion("trim", "{world-command-any}", "modified", "forever")
-                .tabCompletion("trim", "{world-command-any}", "seen", "12mo")
-                .tabCompletion("trim", "{world-command-any}", "seen", "90d")
-                .tabCompletion("trim", "{world-command-any}", "seen", "forever")
-                .tabCompletion("trim", "{world-command-any}", "confirm")
-                .tabCompletion("trim", "{world-command-any}", "keep", "{int}", "{int}")
-                .tabCompletion("trim", "{world-command-any}", "unkeep", "{int}", "{int}")
+                .tabCompletion("trim", "{trim-world}")
+                .tabCompletion("trim", "preview", "{trim-world}")
+                .tabCompletion("trim", "{trim-world}", "preview")
+                .tabCompletion("trim", "list", "{trim-world}")
+                .tabCompletion("trim", "{trim-world}", "list")
+                .tabCompletion("trim", "enable", "{trim-world}")
+                .tabCompletion("trim", "{trim-world}", "enable")
+                .tabCompletion("trim", "disable", "{trim-world}")
+                .tabCompletion("trim", "{trim-world}", "disable")
+                .tabCompletion("trim", "confirm", "{trim-world}")
+                .tabCompletion("trim", "{trim-world}", "confirm")
+                .tabCompletion("trim", "keep", "{trim-world}")
+                .tabCompletion("trim", "{trim-world}", "keep")
+                .tabCompletion("trim", "unkeep", "{trim-world}")
+                .tabCompletion("trim", "{trim-world}", "unkeep")
+                .tabCompletion("trim", "keep", "{int}", "{int}", "{trim-world}")
+                .tabCompletion("trim", "unkeep", "{int}", "{int}", "{trim-world}")
+                .tabCompletion("trim", "preview", "modified", "{trim-world}")
+                .tabCompletion("trim", "preview", "{trim-world}", "modified")
+                .tabCompletion("trim", "list", "modified", "{trim-world}")
+                .tabCompletion("trim", "list", "{trim-world}", "modified")
+                .tabCompletion("trim", "list", "modified", "{int}", "{trim-world}")
+                .tabCompletion("trim", "preview", "modified", "12mo", "{trim-world}")
+                .tabCompletion("trim", "preview", "modified", "90d", "{trim-world}")
+                .tabCompletion("trim", "preview", "modified", "forever", "{trim-world}")
+                .tabCompletion("trim", "preview", "seen", "{trim-world}")
+                .tabCompletion("trim", "preview", "{trim-world}", "seen")
+                .tabCompletion("trim", "list", "seen", "{trim-world}")
+                .tabCompletion("trim", "list", "{trim-world}", "seen")
+                .tabCompletion("trim", "list", "seen", "{int}", "{trim-world}")
+                .tabCompletion("trim", "preview", "seen", "12mo", "{trim-world}")
+                .tabCompletion("trim", "preview", "seen", "90d", "{trim-world}")
+                .tabCompletion("trim", "preview", "seen", "forever", "{trim-world}")
                 .tabCompletion("info")
                 .tabCompletion("info", "{world-command-any}")
                 .tabCompletion("displayname", "{world-command-any}")
@@ -179,7 +194,7 @@ public class WorldCommand {
         switch(ctx.getArg(0).toLowerCase(Locale.ROOT)) {
             case "create" -> handleSubCommandCreate(ctx);
             case "delete" -> handleSubCommandDelete(ctx);
-            case "trim", "tracking" -> worldService.handleTrim(ctx);
+            case "trim" -> worldService.handleTrim(ctx);
             case "info" -> handleSubCommandInfo(ctx);
             case "displayname" -> handleSubCommandDisplayName(ctx);
             case "load" -> handleSubCommandLoad(ctx);
