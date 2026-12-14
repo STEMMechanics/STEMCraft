@@ -6,6 +6,7 @@ import dev.stemcraft.api.service.world.WorldService;
 import dev.stemcraft.api.util.chatmenu.ChatMenuStyle;
 import dev.stemcraft.api.util.chatmenu.ChatMenuUtil;
 import net.kyori.adventure.audience.Audience;
+import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
@@ -66,11 +67,16 @@ public final class WorldTrimCommand {
     }
 
     public void execute(CommandContext ctx) {
+        boolean tracking = "tracking".equalsIgnoreCase(ctx.getArg(0, ""));
         if (!Bukkit.isPrimaryThread() || (!ctx.isPlayer() && !ctx.isConsole()) || !ctx.hasPermission(PERMISSION)) {
-            ctx.error("Only an authorised administrator or the server console can trim worlds.");
+            ctx.error("Only an authorised administrator or the server console can " + (tracking ? "manage chunk tracking." : "trim worlds."));
             return;
         }
 
+        if (tracking) {
+            executeTracking(ctx);
+            return;
+        }
         String world = ctx.getArg(1,"");
         String action = ctx.getArg(2,"").toLowerCase(java.util.Locale.ROOT);
         if (!world.matches("[A-Za-z0-9_-]{1,64}") || !worlds.listWorlds().contains(world)) {
@@ -108,6 +114,69 @@ public final class WorldTrimCommand {
             logger.log(Level.WARNING,"World trim stopped for " + world,exception);
             ctx.error("World trim stopped: " + exception.getMessage());
         }
+    }
+
+    private void executeTracking(CommandContext ctx) {
+        String action = ctx.getArg(1, "status").toLowerCase(java.util.Locale.ROOT);
+        if ("list".equals(action) && ctx.numArgs() <= 3) {
+            showTrackingList(ctx);
+            return;
+        }
+        if (!List.of("status", "enable", "disable", "default").contains(action) || ctx.numArgs() > 3) {
+            ctx.error("Use /world tracking <status|enable|disable|default> [world] or /world tracking list.");
+            return;
+        }
+        String world = ctx.getArg(2, "");
+        if (world.isEmpty() && ctx.getSender() instanceof Player player) world = player.getWorld().getName();
+        if (!world.matches("[A-Za-z0-9_-]{1,64}") || !worlds.listWorlds().contains(world)) {
+            ctx.error("Choose a known world: /world tracking " + action + " <world>.");
+            return;
+        }
+        if ("status".equals(action)) {
+            ctx.info(world + " edit tracking: " + tracker.status(world) + ".");
+            return;
+        }
+        if (confirming) {
+            ctx.warn("A trim is being confirmed. Wait before changing tracking.");
+            return;
+        }
+        try {
+            switch (action) {
+                case "enable" -> tracker.setWorldOverride(world, true);
+                case "disable" -> tracker.setWorldOverride(world, false);
+                case "default" -> tracker.setWorldOverride(world, null);
+                default -> throw new IllegalStateException("Unknown tracking action.");
+            }
+            String changedWorld = world;
+            pending.keySet().removeIf(key -> key.world().equals(changedWorld));
+            ctx.info(world + " edit tracking: " + tracker.status(world) + ". Existing records kept.");
+        } catch (IllegalStateException error) {
+            ctx.error(error.getMessage());
+        }
+    }
+
+    private void showTrackingList(CommandContext ctx) {
+        var names = worlds.listWorlds().stream().sorted().toList();
+        ChatMenuUtil.render(ctx.getSender(), "World edit tracking", "world tracking list",
+            ctx.getArgAsInt(2, 1), names.size(), (start, count, isPlayer) -> {
+                var lines = new java.util.ArrayList<Component>();
+                for (String name : names.subList(start, Math.min(start + count, names.size()))) {
+                    boolean on = tracker.tracks(name);
+                    var line = ChatMenuUtil.text(name + ": ", ChatMenuStyle.KEY)
+                        .append(ChatMenuUtil.text(tracker.status(name), on ? ChatMenuStyle.ACTION_ADD : ChatMenuStyle.MUTED));
+                    if (isPlayer && name.matches("[A-Za-z0-9_-]{1,64}")) {
+                        String command = "/world tracking ";
+                        line = line.append(Component.space()).append(ChatMenuUtil.actionButton(
+                            on ? "[Disable]" : "[Enable]", on ? ChatMenuStyle.ACTION_WARNING : ChatMenuStyle.ACTION_ADD,
+                            ClickEvent.runCommand(command + (on ? "disable " : "enable ") + name),
+                            "Change edit tracking for this world only"))
+                            .append(Component.space()).append(ChatMenuUtil.actionButton("[Default]", ChatMenuStyle.ACTION_VIEW,
+                                ClickEvent.runCommand(command + "default " + name), "Restore the configured world rule"));
+                    }
+                    lines.add(line);
+                }
+                return lines;
+            }, "WORLD_NONE");
     }
 
     private IllegalArgumentException usage() {
@@ -302,13 +371,12 @@ public final class WorldTrimCommand {
         var settings = draft.settings();
         var selection = draft.candidates();
         var files = draft.files();
-        ctx.info("Trim preview for " + author.world() + ": " + files.chunks() + " on-disk chunks across " + files.files()
-            + " region files. " + selection.eligible() + " eligible records, " + selection.protectedMarks()
-            + " recent or manually protected, " + selection.withinBuffer() + " older records inside the buffer.");
-        ctx.info("Rules: at least " + settings.ageMonths() + " months since the last edit, outside "
-            + settings.bufferChunks() + " complete chunk rings around protected chunks. Unknown chunks are excluded.");
-        ctx.info("Bulk WorldEdit and edits made while tracking was off are not covered. Protect those builds manually.");
+        ctx.info("Trim preview for " + author.world() + ": " + files.chunks()
+            + " chunks to trim; " + selection.protectedMarks() + " recent or marked Keep"
+            + (selection.withinBuffer() == 0 ? "." : "; " + selection.withinBuffer() + " within the protection buffer."));
         if (files.chunks() == 0) return;
+        ctx.info("Only recorded edits at least " + settings.ageMonths() + " months old and outside the "
+            + settings.bufferChunks() + "-chunk buffer qualify. Unrecorded chunks are excluded.");
         Path report = directory("chunk-trim/previews").resolve(author.world()+ "-" + UUID.randomUUID() + ".txt");
         List<AnvilChunkTrimmer.Chunk> ordered = files.selectedChunks().stream()
             .sorted(Comparator.comparingInt(AnvilChunkTrimmer.Chunk::x).thenComparingInt(AnvilChunkTrimmer.Chunk::z)).toList();

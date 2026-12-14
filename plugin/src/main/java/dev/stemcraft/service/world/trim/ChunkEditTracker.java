@@ -59,6 +59,7 @@ public final class ChunkEditTracker {
     private static final String FLUSH_TASK = "world-trim-tracking-flush";
     private static final long FLUSH_TICKS = 20L * 30;
     private static final int PENDING_BATCH_SIZE = 1024;
+    private static final String OVERRIDE_TABLE = "world_chunk_tracking_overrides";
     private static final String TABLE = "world_chunk_edits";
     private static final String KEY_COLUMNS = "world_uuid, chunk_x, chunk_z";
     private static final String KEY_WHERE = "world_uuid = ? AND chunk_x = ? AND chunk_z = ?";
@@ -71,6 +72,7 @@ public final class ChunkEditTracker {
     private final Clock clock;
     private final Map<Key, Pending> pending = new LinkedHashMap<>();
     private final List<Listener> listeners = new ArrayList<>();
+    private volatile Map<String, Boolean> worldOverrides;
     private volatile Settings settings = Settings.DISABLED;
     private boolean started;
     private boolean tableReady;
@@ -99,6 +101,11 @@ public final class ChunkEditTracker {
         if (started) return;
         started = true;
         reloadSettings();
+        try {
+            loadWorldOverrides();
+        } catch (IllegalStateException error) {
+            api.messages().error("Could not read chunk tracking switches. Tracking is paused until storage is available.", error);
+        }
         var events = api.events();
         listeners.add(events.register(BlockPlaceEvent.class, this::placed, EventPriority.MONITOR, true));
         listeners.add(events.register(BlockBreakEvent.class, event -> {
@@ -157,7 +164,7 @@ public final class ChunkEditTracker {
 
     private void record(Player player, World world, int blockX, int blockZ, Edit edit) {
         var config = settings;
-        if (player == null || player.hasMetadata("NPC") || !config.tracks(world.getName())) return;
+        if (player == null || player.hasMetadata("NPC") || !isEnabled(config, world.getName())) return;
         boolean strong = config.strong().contains(edit);
         if (strong || config.weak().contains(edit)) {
             note(world.getUID(), blockX, blockZ, clock.millis(), strong);
@@ -173,6 +180,7 @@ public final class ChunkEditTracker {
 
     private synchronized void flushOnServerThread() {
         try {
+            if (worldOverrides == null) loadWorldOverrides();
             flush();
             flushFailureReported = false;
         } catch (IllegalStateException error) {
@@ -277,7 +285,56 @@ public final class ChunkEditTracker {
 
     /** Is this world explicitly covered by the running tracker? */
     public synchronized boolean tracks(String world) {
-        return started && settings.tracks(world);
+        return started && isEnabled(settings, world);
+    }
+
+    private boolean isEnabled(Settings config, String world) {
+        var overrides = worldOverrides;
+        return config.enabled() && overrides != null
+            && overrides.getOrDefault(world, config.tracks(world));
+    }
+
+    public synchronized String status(String world) {
+        if (!started) return "unavailable";
+        if (worldOverrides == null) return "paused (storage unavailable)";
+        if (!settings.enabled()) return "off (globally disabled)";
+        boolean enabled = tracks(world);
+        return (enabled ? "on" : "off") + (worldOverrides.containsKey(world) ? " (override)" : " (default)");
+    }
+
+    /** Persist the exact world switch before applying it. Null restores the configured pattern. */
+    public synchronized void setWorldOverride(String world, Boolean enabled) {
+        if (!started) throw new IllegalStateException("Chunk-edit tracking has not started.");
+        if (worldOverrides == null) loadWorldOverrides();
+        run(connection -> {
+            String sql = enabled == null
+                ? "DELETE FROM " + OVERRIDE_TABLE + " WHERE world_name = ?"
+                : "INSERT INTO " + OVERRIDE_TABLE + " (world_name, enabled) VALUES (?, ?)"
+                    + " ON CONFLICT(world_name) DO UPDATE SET enabled = excluded.enabled";
+            try (var statement = connection.prepareStatement(sql)) {
+                statement.setString(1, world);
+                if (enabled != null) statement.setBoolean(2, enabled);
+                statement.executeUpdate();
+            }
+        }, "Could not save the world tracking switch.");
+        var updated = new LinkedHashMap<>(worldOverrides);
+        if (enabled == null) updated.remove(world);
+        else updated.put(world, enabled);
+        worldOverrides = Map.copyOf(updated);
+    }
+
+    private void loadWorldOverrides() {
+        var loaded = new LinkedHashMap<String, Boolean>();
+        run(connection -> {
+            try (var statement = connection.createStatement()) {
+                statement.execute("CREATE TABLE IF NOT EXISTS " + OVERRIDE_TABLE
+                    + " (world_name TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)))");
+                try (var rows = statement.executeQuery("SELECT world_name, enabled FROM " + OVERRIDE_TABLE)) {
+                    while (rows.next()) loaded.put(rows.getString(1), rows.getBoolean(2));
+                }
+            }
+        }, "Could not load the world tracking switches.");
+        worldOverrides = Map.copyOf(loaded);
     }
 
     public synchronized void stop() {
@@ -286,6 +343,7 @@ public final class ChunkEditTracker {
             flush(); // report any unsaved evidence to the lifecycle caller
         } finally {
             started = false;
+            worldOverrides = null;
             api.tasks().cancel(FLUSH_TASK);
             listeners.forEach(HandlerList::unregisterAll);
             listeners.clear();

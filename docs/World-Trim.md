@@ -1,6 +1,6 @@
 # Survival chunk tracking and trim
 
-Tracking is independent of World Changes rollback. By default the plugin records successful player placements, breaks, bucket fills/empties and item frame, painting and armour stand events in `survival` and `survival_*` worlds. The first strong edit marks a chunk. A weak edit, such as changing sign text, only refreshes an already marked chunk. Restart the plugin server after changing the tracking settings. Records contain a world UUID, chunk coordinates, the last edit time (UTC), and a manual Keep flag. They do not record player identities, walking or natural world changes. The recorder batches writes and flushes approximately every 30 seconds, on save, and on normal shutdown. A crash can lose the current batch.
+Tracking is independent of World Changes rollback. By default the plugin records successful player placements, breaks, bucket fills/empties and item frame, painting and armour stand events in `survival` and `survival_*` worlds. The first strong edit marks a chunk. A weak edit, such as changing sign text, only refreshes an already marked chunk. Restart the plugin server after editing the YAML settings. The in-game per-world switches take effect immediately. Records contain a world UUID, chunk coordinates, the last edit time (UTC), and a manual Keep flag. They do not record player identities, walking or natural world changes. The recorder batches writes and flushes approximately every 30 seconds, on save, and on normal shutdown. A crash can lose the current batch.
 
 ```yaml
 world-trim:
@@ -16,6 +16,15 @@ world-trim:
 ```
 
 There is no backfill. A chunk without a record is never eligible. A record is not proof that a build is abandoned. Bulk WorldEdit/FAWE, direct plugin block writes, edits made while tracking was off and existing builds are not tracked by these listeners. Use manual Keep on known builds, spawn and areas edited that way. The age setting is a minimum, not a retention policy. Manual Keep never expires.
+
+## In-game tracking controls
+
+- `/world tracking` shows whether edit tracking is on for the world you're standing in. Use `/world tracking status <world>` to check another world.
+- `/world tracking list` shows the configured worlds and their status, with clickable controls.
+- `/world tracking enable [world]` or `/world tracking disable [world]` sets an exact-world override. Omit the world in-game to use your current world.
+- `/world tracking default [world]` removes the override and restores the configured world pattern.
+
+Overrides survive restarts. The global `world-trim.tracking.enabled: false` switch still turns off all tracking. Switching states does not erase existing edit records or Keep marks, load/unload worlds, or change the deletion setting. No edits are backfilled while tracking is off.
 
 ## Admin workflow
 

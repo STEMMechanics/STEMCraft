@@ -180,6 +180,34 @@ class ChunkEditTrackerTest {
     }
 
     @Test
+    void perWorldSwitchesPersistAndDoNotEraseExistingRecords() {
+        tracker.note(world, 16, 16, 20, true);
+        tracker.setWorldOverride("survival", false);
+        tracker.setWorldOverride("hub", true);
+        assertFalse(tracker.tracks("survival"));
+        assertTrue(tracker.tracks("survival_the_end"));
+        assertTrue(tracker.tracks("hub"));
+        assertEquals("off (override)", tracker.status("survival"));
+        assertEquals(1, tracker.entries(world).size());
+        startTracker();
+        assertFalse(tracker.tracks("survival"));
+        assertTrue(tracker.tracks("hub"));
+
+        tracker.setWorldOverride("survival", null);
+        assertEquals("on (default)", tracker.status("survival"));
+        storageAvailable = false;
+        assertThrows(IllegalStateException.class, () -> tracker.setWorldOverride("survival", false));
+        assertTrue(tracker.tracks("survival"));
+
+        storageAvailable = true;
+        var config = api.config().load("config.yml");
+        when(config.get(SETTINGS + "enabled")).thenReturn(false);
+        startTracker();
+        assertFalse(tracker.tracks("hub"));
+        assertEquals("off (globally disabled)", tracker.status("hub"));
+    }
+
+    @Test
     void aTrackerThatDidNotStartCannotApproveTrim() {
         assertTrue(tracker.tracks("survival"));
         var stopped = new ChunkEditTracker(api);
