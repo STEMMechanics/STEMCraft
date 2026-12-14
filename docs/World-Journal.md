@@ -11,7 +11,11 @@ Observed events include block placement/break, block fire, fluid flow and level 
 
 ## Limited rollback
 
-Both commands preview first. With `world-journal.rollback-enabled: true`, an authorised administrator can confirm their own preview in the same world within five minutes using `/world audit confirm world:survival`. The command refuses stale histories or changed blocks and will not run with legacy recording active. Batches are limited to 12 positions and only cover the current uninterrupted recording period.
+Rollback commands preview first. For example, `/world audit rollback since:30m radius:10` selects changes within 10 blocks of where you stand. `radius:` is an optional in-game filter (1–128 blocks) for ordinary rollback, measured in all three dimensions from your starting block. The centre does not move at confirmation. If any part of an operation lies outside the sphere, that entire operation is skipped. Without `radius:`, the other filters apply to the selected world.
+
+In-game audit results have **View** and, when supported, **Preview** links. **Confirm** only applies the specific preview the link came from; old links cannot confirm newer previews. The console uses the same typed commands without click links.
+
+With `world-journal.rollback-enabled: true`, an authorised administrator can confirm their own preview in the same world within five minutes using `/world audit confirm world:survival`. The command refuses stale histories or changed blocks and will not run with legacy recording active. Batches are limited to 12 positions and only cover the current uninterrupted recording period.
 
 - Block rollback covers isolated ordinary placements, Creative breaks and specific simple fire or water changes (for example, replacing a plain burned block or removing a remaining isolated fluid block). It will not replay physics, refill water, restore entities, or refund items. Survival breaks and blocks with special data stay read-only.
 - Inventory rollback covers exactly one isolated transfer between two supported block containers, selected with `operation:<number>`. It checks both live snapshots, rejects open or changed containers, and requires one identical stack type to balance across both endpoints. It removes the items from the receiving side first, then restores the source. Player inventory edits, pickups, multi-inventory chains and same-tick collisions stay read-only.

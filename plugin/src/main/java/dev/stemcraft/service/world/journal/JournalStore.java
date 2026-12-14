@@ -17,8 +17,21 @@ final class JournalStore {
             this(id,operation,world,time,actor,mode,action,change,null);
         }
     }
+    /** Immutable block-coordinate origin captured before a preview is first built. */
+    record Radius(int x,int y,int z,int blocks) {
+        Radius {
+            if (blocks<1 || blocks>128) throw new IllegalArgumentException("Radius must be 1–128 blocks.");
+        }
+    }
     record Filter(UUID world, Long from, Long until, String player, String mode, Integer x, Integer y, Integer z,
-                  String action, Long operation, UUID incidentId) {
+                  String action, Long operation, UUID incidentId, Radius radius) {
+        Filter(UUID world, Long from, Long until, String player, String mode, Integer x, Integer y, Integer z,
+               String action, Long operation, UUID incidentId) {
+            this(world,from,until,player,mode,x,y,z,action,operation,incidentId,null);
+        }
+        Filter withRadius(Radius value) {
+            return new Filter(world,from,until,player,mode,x,y,z,action,operation,incidentId,value);
+        }
         Filter(UUID world, Long from, Long until, String player, String mode, Integer x, Integer y, Integer z,
                String action, Long operation) {
             this(world,from,until,player,mode,x,y,z,action,operation,null);
@@ -106,6 +119,15 @@ final class JournalStore {
     }
 
     List<Entry> find(Filter f, long after, int limit) {
+        return find(f,after,limit,false);
+    }
+
+    /** A rollback also needs out-of-range members of operations touching the scope. */
+    List<Entry> findRollbackHistory(UUID world,long after,Radius radius,int limit) {
+        return find(new Filter(world,null,null,null,null,null,null,null).withRadius(radius),after,limit,true);
+    }
+
+    private List<Entry> find(Filter f, long after, int limit, boolean expandOperations) {
         List<Entry> entries = new ArrayList<>();
         var sql = new StringBuilder("SELECT b.id,o.id,o.world,o.stamp,o.actor,o.mode,o.action,b.x,b.y,b.z,b.before_data,b.after_data,b.before_items,b.after_items,b.reversible,w.cause FROM world_journal_changes b JOIN world_journal_operations o ON b.op=o.id LEFT JOIN world_journal_water_causes w ON w.op=o.id WHERE o.world=? AND o.id>?");
         List<Object> args = new ArrayList<>(List.of(f.world().toString(), after));
@@ -118,6 +140,13 @@ final class JournalStore {
         add(sql, args, "o.id=?", f.operation());
         add(sql, args, "w.cause=?", f.incidentId()==null ? null : f.incidentId().toString());
         add(sql, args, "b.x=?", f.x()); add(sql, args, "b.y=?", f.y()); add(sql, args, "b.z=?", f.z());
+        if (f.radius()!=null) {
+            if (expandOperations) {
+                sql.append(" AND EXISTS (SELECT 1 FROM world_journal_changes spatial WHERE spatial.op=o.id");
+                addRadius(sql,args,"spatial",f.radius());
+                sql.append(")");
+            } else addRadius(sql,args,"b",f.radius());
+        }
         args.add(limit);
         transaction(c -> {
             try (var s = c.prepareStatement(sql + " ORDER BY b.id DESC LIMIT ?")) {
@@ -183,6 +212,20 @@ final class JournalStore {
                 s.executeUpdate("DELETE FROM world_journal_operations WHERE id IN (SELECT id FROM journal_expired_ids)");
             }
         });
+    }
+
+    private static void addRadius(StringBuilder sql,List<Object> args,String alias,Radius radius) {
+        // Callers supply fixed SQL aliases only. Long arithmetic avoids wrapping an extreme origin's bounds.
+        for (String axis:List.of("x","y","z")) {
+            long center=switch (axis) { case "x" -> radius.x(); case "y" -> radius.y(); default -> radius.z(); };
+            sql.append(" AND ").append(alias).append('.').append(axis).append(" BETWEEN ? AND ?");
+            args.add(center-radius.blocks());
+            args.add(center+radius.blocks());
+        }
+        sql.append(" AND ((").append(alias).append(".x-?)*(").append(alias).append(".x-?)+(")
+            .append(alias).append(".y-?)*(").append(alias).append(".y-?)+(")
+            .append(alias).append(".z-?)*(").append(alias).append(".z-?))<=?");
+        args.addAll(List.of(radius.x(),radius.x(),radius.y(),radius.y(),radius.z(),radius.z(),radius.blocks()*radius.blocks()));
     }
 
     private static void add(StringBuilder sql,List<Object> args,String expression,Object value) {
