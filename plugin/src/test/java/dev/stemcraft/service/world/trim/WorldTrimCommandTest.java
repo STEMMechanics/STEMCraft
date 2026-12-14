@@ -47,6 +47,7 @@ class WorldTrimCommandTest {
             bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
             f.command().execute(ctx);
             verify(ctx).info("survival edit tracking: on (default).");
+            verify(f.tracker()).status("survival");
             verifyNoMoreInteractions(f.tracker());
             verify(f.worlds(), never()).unloadWorld(anyString(), anyBoolean());
         }
@@ -90,8 +91,8 @@ class WorldTrimCommandTest {
         var lines = org.mockito.ArgumentCaptor.forClass(net.kyori.adventure.text.Component.class);
         verify(player, times(4)).sendMessage(lines.capture());
         var rows = lines.getAllValues();
-        assertEquals("/world tracking enable hub", rows.get(1).children().get(2).clickEvent().value());
-        assertEquals("/world tracking disable survival", rows.get(2).children().get(2).clickEvent().value());
+        assertEquals(net.kyori.adventure.text.event.ClickEvent.runCommand("/world tracking enable hub"), rows.get(1).children().get(2).clickEvent());
+        assertEquals(net.kyori.adventure.text.event.ClickEvent.runCommand("/world tracking disable survival"), rows.get(2).children().get(2).clickEvent());
     }
 
     @Test void emptyPreviewIsOneLineAndDoesNotChangeWorldFiles() throws Exception {
