@@ -118,3 +118,12 @@ the database update, `/world audit recovery-preview world:<name>` can finish
 the record without moving any items. The player must be online, with menus
 closed, and their inventory and all chest positions must match the saved
 result. A rollback interrupted before a result was verified stays locked.
+
+A recently killed, eligible tamed wolf or cat can be restored to its
+original owner even when the killer was another player. The command
+requires the original tame state and uncollected rewards to be verifiable;
+custom data, armour or an owner change during spawn causes refusal.
+
+For a supported FAWE block entity, the recovery preview can also finish
+the audit of a saved result after an interruption. It rechecks the exact
+saved tile data before unlocking. It does not apply the block data again.

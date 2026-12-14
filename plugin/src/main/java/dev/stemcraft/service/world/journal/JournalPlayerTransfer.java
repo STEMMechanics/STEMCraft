@@ -9,6 +9,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
 
@@ -24,10 +25,11 @@ final class JournalPlayerTransfer {
     private static final int MAX_SNAPSHOT = 128*1024;
     private static final String OFFHAND_SNAPSHOT = "v2:";
 
-    enum Side { PLAYER, CHEST, HOTBAR_SWAP, OFFHAND_SWAP, CURSOR_CLOSE, COLLECT_CLOSE, DOUBLE_PLAYER, DOUBLE_CHEST }
+    enum Side { PLAYER, CHEST, HOTBAR_SWAP, OFFHAND_SWAP, CURSOR_CLOSE, COLLECT_CLOSE, DOUBLE_PLAYER, DOUBLE_CHEST, DRAG_DEPOSIT }
 
     /** Storage only; never writes cursor, equipment, offhand, or the full player file. */
     record Snapshot(String playerStorage, String chestStorage) {}
+    record DragProof(String chestStorage,String cursorStorage) {}
 
     record ChestHalf(Cell cell,String blockData) {}
     record PhysicalChest(Cell cell,String blockData,String before,String after) {}
@@ -88,9 +90,11 @@ final class JournalPlayerTransfer {
             if (swap) index=index*9+hotbar;
         } else if (cursorPick) {
             var clicked=event.getCurrentItem();
-            if (event.getClickedInventory()!=event.getView().getTopInventory() || index<0 || index>=27
-                || empty(clicked) || clicked.getAmount()>clicked.getMaxStackSize()) return Optional.empty();
-            source=Side.CURSOR_CLOSE;
+            boolean fromPlayer=event.getClickedInventory() instanceof PlayerInventory;
+            if ((!fromPlayer && event.getClickedInventory()!=event.getView().getTopInventory())
+                || index<0 || index>=(fromPlayer ? 36 : 27) || empty(clicked) || clicked.getAmount()>clicked.getMaxStackSize())
+                return Optional.empty();
+            source=fromPlayer ? Side.DRAG_DEPOSIT : Side.CURSOR_CLOSE;
         } else {
             source=event.getClickedInventory() instanceof PlayerInventory ? Side.PLAYER
                 : event.getClickedInventory()==event.getView().getTopInventory() ? Side.CHEST : null;
@@ -150,17 +154,59 @@ final class JournalPlayerTransfer {
     }
 
     private static boolean cursorSource(Side side) {
-        return side==Side.CURSOR_CLOSE || side==Side.COLLECT_CLOSE;
+        return side==Side.CURSOR_CLOSE || side==Side.COLLECT_CLOSE || side==Side.DRAG_DEPOSIT;
     }
 
     static Pending collecting(Pending pending) {
         return new Pending(pending.session(),pending.cell(),pending.chestData(),Side.COLLECT_CLOSE,pending.sourceSlot(),pending.before());
     }
 
+    static boolean dragPickedStorageMatches(Pending pending) {
+        if (pending.source()!=Side.DRAG_DEPOSIT || !sameSession(pending.session())) return false;
+        var prior=decodePlayer(pending.before().playerStorage(),false);
+        prior[pending.sourceSlot()]=null;
+        return encodePlayer(prior,false).equals(encodePlayer(pending.session(),false));
+    }
+
+    static Optional<DragProof> planDrag(Pending pending,InventoryDragEvent event) {
+        var player=pending.session();
+        if (!dragPickedStorageMatches(pending) || player.getGameMode()!=GameMode.SURVIVAL
+            || event.isCancelled() || event.getRawSlots().size()<2 || event.getRawSlots().size()>27
+            || !event.getRawSlots().equals(event.getNewItems().keySet())
+            || event.getRawSlots().stream().anyMatch(slot -> slot<0 || slot>=27)) return Optional.empty();
+        var tile=chest(player.getWorld(),pending.cell(),pending.chestData());
+        var start=decodePlayer(pending.before().playerStorage(),false)[pending.sourceSlot()];
+        if (tile==null || !onlyViewer(tile,player) || empty(start)
+            || !Objects.equals(start,event.getOldCursor())
+            || !pending.before().chestStorage().equals(encode(tile.getBlockInventory().getContents())))
+            return Optional.empty();
+        var before=decode(pending.before().chestStorage(),27);
+        var expected=before.clone();
+        event.getNewItems().forEach((slot,item) -> expected[slot]=item == null ? null : item.clone());
+        var carried=event.getCursor();
+        int credit=dragCredit(start,before,expected,ItemStack::isSimilar,JournalPlayerTransfer::amount);
+        if (credit<=0 || amount(start)-credit!=amount(carried) || !empty(carried) && !start.isSimilar(carried)) return Optional.empty();
+        // Paper publishes old cursor custody separately and installs the proposed remainder
+        // before firing InventoryDragEvent, but writes its destination slots afterwards.
+        String remainder=encode(new ItemStack[]{carried});
+        if (!remainder.equals(encode(new ItemStack[]{player.getItemOnCursor()}))) return Optional.empty();
+        return Optional.of(new DragProof(encode(expected),remainder));
+    }
+
+    static boolean verifyDragAtClose(Pending pending,DragProof proof) {
+        if (proof==null || !dragPickedStorageMatches(pending) || pending.session().getGameMode()!=GameMode.SURVIVAL)
+            return false;
+        var tile=chest(pending.session().getWorld(),pending.cell(),pending.chestData());
+        return tile!=null && onlyViewer(tile,pending.session())
+            && proof.chestStorage().equals(encode(tile.getBlockInventory().getContents()))
+            && proof.cursorStorage().equals(encode(new ItemStack[]{pending.session().getItemOnCursor()}));
+    }
+
     /** Snapshot where the stock client close event still has custody of the carried stack. */
     static boolean verifyCursorAtClose(Pending pending) {
         var player=pending.session();
-        if (!cursorSource(pending.source()) || !sameSession(player) || player.getGameMode()!=GameMode.SURVIVAL
+        if (!cursorSource(pending.source()) || pending.source()==Side.DRAG_DEPOSIT
+            || !sameSession(player) || player.getGameMode()!=GameMode.SURVIVAL
             || !cursorStorageUnchanged(pending)) return false;
         var chest=chest(player.getWorld(),pending.cell(),pending.chestData());
         var original=decode(pending.before().chestStorage(),27);
@@ -229,14 +275,15 @@ final class JournalPlayerTransfer {
                 durable.finish(id,transfer);
                 return;
             }
-            Side debit=transfer.source()==Side.PLAYER ? Side.CHEST : Side.PLAYER;
+            boolean playerOriginallyDebited=transfer.source()==Side.PLAYER || transfer.source()==Side.DRAG_DEPOSIT;
+            Side debit=playerOriginallyDebited ? Side.CHEST : Side.PLAYER;
             write(debit,transfer.before(),originalSession,chest);
             Snapshot afterDebit=debit==Side.PLAYER
                 ? new Snapshot(transfer.before().playerStorage(),transfer.after().chestStorage())
                 : new Snapshot(transfer.after().playerStorage(),transfer.before().chestStorage());
             if (!afterDebit.equals(snapshot(originalSession,chest,transfer.source())))
                 throw new IllegalStateException("Transfer debit did not settle.");
-            write(transfer.source(),transfer.before(),originalSession,chest);
+            write(playerOriginallyDebited ? Side.PLAYER : Side.CHEST,transfer.before(),originalSession,chest);
             if (!transfer.before().equals(snapshot(originalSession,chest,transfer.source())))
                 throw new IllegalStateException("Transfer did not settle.");
             durable.finish(id,transfer);
@@ -369,6 +416,10 @@ final class JournalPlayerTransfer {
             return source==Side.DOUBLE_PLAYER ? movement(p,q,c,d,slot,ItemStack::isSimilar,JournalPlayerTransfer::amount)
                 : movement(c,d,p,q,slot,ItemStack::isSimilar,JournalPlayerTransfer::amount);
         }
+        if (source==Side.DRAG_DEPOSIT)
+            return exactDragDeposit(decodePlayer(before.playerStorage(),false),decodePlayer(after.playerStorage(),false),
+                decode(before.chestStorage(),27),decode(after.chestStorage(),27),slot,
+                ItemStack::isSimilar,JournalPlayerTransfer::amount);
         if (source==Side.COLLECT_CLOSE)
             return exactCollectedTransfer(decode(before.chestStorage(),27),decode(after.chestStorage(),27),
                 decodePlayer(before.playerStorage(),false),decodePlayer(after.playerStorage(),false),
@@ -416,6 +467,43 @@ final class JournalPlayerTransfer {
         for (int i=0;i<player.length;i++) if (i!=playerSlot && !Objects.equals(player[i],afterPlayer[i])) return false;
         for (int i=0;i<chest.length;i++) if (i!=container && !Objects.equals(chest[i],afterChest[i])) return false;
         return true;
+    }
+
+    static <T> int dragCredit(T family,T[] chest,T[] afterChest,Similar<T> similar,Amount<T> amount) {
+        if (chest.length!=27 || afterChest.length!=27 || amount.of(family)<=0) return -1;
+        int count=0,slots=0;
+        for (int i=0;i<chest.length;i++) {
+            if (Objects.equals(chest[i],afterChest[i])) continue;
+            int old=amount.of(chest[i]),now=amount.of(afterChest[i]);
+            if (now<=old || !similar.test(family,afterChest[i])
+                || old>0 && !similar.test(chest[i],afterChest[i])) return -1;
+            count=Math.addExact(count,now-old);
+            slots++;
+        }
+        return slots>=2 && count<=amount.of(family) ? count : -1;
+    }
+
+    static <T> boolean exactDragDeposit(T[] player,T[] afterPlayer,T[] chest,T[] afterChest,int source,
+                                         Similar<T> similar,Amount<T> amount) {
+        if (player.length!=36 || afterPlayer.length!=36 || source<0 || source>=36) return false;
+        var family=player[source];
+        int credit=dragCredit(family,chest,afterChest,similar,amount);
+        if (credit<=0) return false;
+        int remainder=amount.of(family)-credit,returned=0;
+        for (int i=0;i<player.length;i++) {
+            T next=afterPlayer[i];
+            if (i==source) {
+                if (amount.of(next)>0) {
+                    if (amount.of(next)!=remainder || !similar.test(family,next)) return false;
+                    returned++;
+                }
+                continue;
+            }
+            if (Objects.equals(player[i],next)) continue;
+            if (amount.of(player[i])!=0 || amount.of(next)<=0 || amount.of(next)!=remainder || !similar.test(family,next)) return false;
+            returned++;
+        }
+        return returned==(remainder>0 ? 1 : 0);
     }
 
     /** At least two chest slots lose only the clicked stack's exact family. */

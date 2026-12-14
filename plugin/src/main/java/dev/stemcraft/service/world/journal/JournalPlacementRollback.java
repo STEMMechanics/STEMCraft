@@ -244,7 +244,9 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
         if (!JournalBlockPair.complete(plan.changes()))
             throw new IllegalArgumentException("Both matching halves of a door or bed must be present in the same rollback.");
         var access = new JournalPlacementRollback(world);
-        var persistence = new JournalRollbackIntents(api, world.getUID(), (connection, committed) -> {
+        JournalRollbackExecutor.Journal persistence = JournalTileSettlement.supported(plan)
+            ? new JournalTileSettlement(api,store,world,actor,playerId,gameMode)
+            : new JournalRollbackIntents(api, world.getUID(), (connection, committed) -> {
             var changes = committed.changes().stream().map(change -> {
                 var cell = change.cell();
                 var before=JournalInventoryState.decode(change.expected());

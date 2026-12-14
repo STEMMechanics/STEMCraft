@@ -7,6 +7,7 @@ import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryCloseEvent;
+import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.inventory.InventoryView;
 
 import java.util.HashMap;
@@ -27,7 +28,12 @@ final class JournalInventoryTransfers {
     private final Map<Long,Verified> verified=new HashMap<>();
 
     record CursorWitness(JournalPlayerTransfer.Pending start,InventoryView view,long expires,
-                                 BooleanSupplier healthy,Runnable flush,boolean closing) {}
+                         BooleanSupplier healthy,Runnable flush,boolean closing,JournalPlayerTransfer.DragProof dragProof) {
+        CursorWitness(JournalPlayerTransfer.Pending start,InventoryView view,long expires,
+                      BooleanSupplier healthy,Runnable flush,boolean closing) {
+            this(start,view,expires,healthy,flush,closing,null);
+        }
+    }
 
     record Verified(long operation,long expires,Player session,JournalPlayerTransfer.Transfer material) {}
 
@@ -63,7 +69,7 @@ final class JournalInventoryTransfers {
         if (!isolated || !healthy.getAsBoolean() || pending.size()+cursor.size()>=MAX_CANDIDATES) return;
         try {
             JournalPlayerTransfer.begin(event).ifPresent(start -> {
-                if (start.source()==JournalPlayerTransfer.Side.CURSOR_CLOSE)
+                if (start.source()==JournalPlayerTransfer.Side.CURSOR_CLOSE || start.source()==JournalPlayerTransfer.Side.DRAG_DEPOSIT)
                     cursor.put(player.getUniqueId(),new CursorWitness(start,event.getView(),
                         System.currentTimeMillis()+CURSOR_CLOSE_WINDOW,healthy,flush,false));
                 else stage(start,healthy,flush);
@@ -90,6 +96,24 @@ final class JournalInventoryTransfers {
         });
     }
 
+    CursorWitness beforeDrag(InventoryDragEvent event) {
+        if (!(event.getWhoClicked() instanceof Player player) || event.isCancelled()) return null;
+        var open=cursor.get(player.getUniqueId());
+        if (open==null || open.start().source()!=JournalPlayerTransfer.Side.DRAG_DEPOSIT
+            || open.dragProof()!=null || open.closing() || event.getView()!=open.view()
+            || open.expires()<System.currentTimeMillis() || !open.healthy().getAsBoolean()) return null;
+        try {
+            return JournalPlayerTransfer.planDrag(open.start(),event)
+                .map(proof -> new CursorWitness(open.start(),open.view(),open.expires(),open.healthy(),open.flush(),false,proof))
+                .orElse(null);
+        } catch (RuntimeException unsafe) { return null; }
+    }
+
+    void retainDrag(Player player,CursorWitness proof) {
+        if (proof!=null && proof.healthy().getAsBoolean() && pending.size()+cursor.size()<MAX_CANDIDATES)
+            cursor.put(player.getUniqueId(),proof);
+    }
+
     void close(InventoryCloseEvent event) {
         if (!(event.getPlayer() instanceof Player player)) return;
         var id=player.getUniqueId();
@@ -98,8 +122,11 @@ final class JournalInventoryTransfers {
             || event.getReason()!=InventoryCloseEvent.Reason.PLAYER
             || open.view()!=event.getView() || !open.healthy().getAsBoolean()) return;
         try {
-            if (!JournalPlayerTransfer.verifyCursorAtClose(open.start())) return;
-            var closing=new CursorWitness(open.start(),open.view(),open.expires(),open.healthy(),open.flush(),true);
+            boolean verified=open.start().source()==JournalPlayerTransfer.Side.DRAG_DEPOSIT
+                ? JournalPlayerTransfer.verifyDragAtClose(open.start(),open.dragProof())
+                : JournalPlayerTransfer.verifyCursorAtClose(open.start());
+            if (!verified) return;
+            var closing=new CursorWitness(open.start(),open.view(),open.expires(),open.healthy(),open.flush(),true,open.dragProof());
             cursor.put(id,closing);
             api.tasks().runLater(1,() -> {
                 if (cursor.get(id)!=closing) return;
@@ -108,7 +135,7 @@ final class JournalInventoryTransfers {
                 closing.flush().run();
                 if (!closing.healthy().getAsBoolean()) return;
                 try {
-                    JournalPlayerTransfer.finishCursor(closing.start()).ifPresent(transfer -> accept(player,transfer));
+                    settledCursor(closing).ifPresent(transfer -> accept(player,transfer));
                 } catch (RuntimeException error) {
                     api.messages().warn("Closed-cursor transfer could not be verified; no rollback capability was issued.",error);
                 }
@@ -116,6 +143,12 @@ final class JournalInventoryTransfers {
         } catch (RuntimeException error) {
             api.messages().warn("Cursor close was not verified; no rollback capability was issued.",error);
         }
+    }
+
+    private static java.util.Optional<JournalPlayerTransfer.Transfer> settledCursor(CursorWitness closing) {
+        var finalTransfer=JournalPlayerTransfer.finishCursor(closing.start());
+        return closing.dragProof()==null ? finalTransfer
+            : finalTransfer.filter(move -> move.after().chestStorage().equals(closing.dragProof().chestStorage()));
     }
 
     // Keep the live witness in this JVM only; the persistent row is lookup data after restart.
@@ -139,9 +172,13 @@ final class JournalInventoryTransfers {
         try {
             var id=player.getUniqueId();
             var witness=cursor.get(id);
-            if (witness!=null && ((!witness.closing() && !JournalPlayerTransfer.cursorStorageUnchanged(witness.start()))
-                || (witness.closing() && JournalPlayerTransfer.finishCursor(witness.start()).isEmpty())))
-                cursor.remove(id);
+            if (witness!=null) {
+                boolean unchanged=witness.closing() ? settledCursor(witness).isPresent()
+                    : witness.start().source()==JournalPlayerTransfer.Side.DRAG_DEPOSIT
+                        ? JournalPlayerTransfer.dragPickedStorageMatches(witness.start())
+                        : JournalPlayerTransfer.cursorStorageUnchanged(witness.start());
+                if (!unchanged) cursor.remove(id);
+            }
             verified.values().removeIf(e -> e.material().player().equals(id)
                 && !JournalPlayerTransfer.playerStorageMatches(e.material(),player));
         } catch (RuntimeException unsafe) {

@@ -1,0 +1,143 @@
+package dev.stemcraft.service.world.journal;
+
+import dev.stemcraft.api.STEMCraftAPI;
+import dev.stemcraft.integration.worldedit.WorldEditTileSnapshot;
+import org.bukkit.Bukkit;
+import org.bukkit.World;
+
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
+
+import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.Cell;
+import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.Plan;
+
+/** Reconciles a saved supported FAWE block entity rollback without applying its data twice. */
+final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
+    private static final String TABLE="world_journal_recovery_verified_tiles";
+    private static final String ACTION=JournalPlacementRollback.APPLIED_ACTION;
+    record Receipt(UUID intent,UUID world,long time,String actor,UUID player,String mode) {}
+    record Candidate(Receipt receipt,JournalStore.Recovery recovery) {}
+
+    private final STEMCraftAPI api;
+    private final JournalStore store;
+    private final World world;
+    private final String actor;
+    private final UUID player;
+    private final String mode;
+
+    JournalTileSettlement(STEMCraftAPI api,JournalStore store,World world,String actor,UUID player,String mode) {
+        this.api=api; this.store=store; this.world=world; this.actor=actor; this.player=player; this.mode=mode;
+    }
+
+    @Override public void prepare(UUID id,Plan plan) {
+        if (!supported(plan)) throw new IllegalArgumentException("The tile result is not supported.");
+        new JournalRollbackIntents(api,world.getUID(),(c,ignored)->{}).prepare(id,plan);
+    }
+
+    @Override public void finish(UUID id,Plan plan) {
+        world.save(true);
+        var access=new JournalPlacementRollback(world);
+        if (plan.changes().stream().anyMatch(change->!change.replacement().equals(access.read(change.cell()))))
+            throw new IllegalStateException("The saved tile states changed. Recovery stays locked.");
+        var receipt=new Receipt(id,world.getUID(),System.currentTimeMillis(),actor,player,mode);
+        if (!api.database().transaction(c -> {
+            try (var ddl=c.createStatement()) {
+                ddl.execute("CREATE TABLE IF NOT EXISTS "+TABLE+"(intent TEXT PRIMARY KEY,stamp INTEGER NOT NULL,"
+                    +"actor TEXT,actor_uuid TEXT,mode TEXT)");
+            }
+            try (var q=c.prepareStatement("INSERT INTO "+TABLE+" SELECT id,?,?,?,? FROM world_journal_recovery WHERE id=? AND world=?")) {
+                q.setLong(1,receipt.time()); q.setString(2,actor); q.setString(3,player==null?null:player.toString());
+                q.setString(4,mode); q.setString(5,id.toString()); q.setString(6,world.getUID().toString());
+                if (q.executeUpdate()!=1) throw new SQLException("Could not verify the original tile recovery intent.");
+            }
+        })) throw new IllegalStateException("Could not record the saved tile result. Recovery stays locked.");
+        new JournalRollbackIntents(api,world.getUID(),(c,committed)-> {
+            store.append(c,world.getUID(),receipt.time(),actor,player,mode,ACTION,committed.changes().stream().map(change ->
+                change(change.cell().x(),change.cell().y(),change.cell().z(),change.expected(),change.replacement())).toList());
+            deleteReceipt(c,id);
+        }).finish(id,plan);
+    }
+
+    static boolean supported(Plan plan) {
+        return !plan.changes().isEmpty() && plan.changes().size()<=JournalRollbackExecutor.MAX_CHANGES
+            && plan.changes().stream().allMatch(change -> supported(change.expected(),change.replacement()));
+    }
+
+    private static boolean supported(String expected,String result) {
+        var from=JournalInventoryState.decode(expected);
+        var to=JournalInventoryState.decode(result);
+        return from.block().equals(to.block()) && WorldEditTileSnapshot.sameSupportedTile(from.block(),from.items(),to.items());
+    }
+
+    private static JournalStore.Change change(int x,int y,int z,String before,String after) {
+        var from=JournalInventoryState.decode(before); var to=JournalInventoryState.decode(after);
+        return new JournalStore.Change(x,y,z,from.block(),to.block(),from.items(),to.items(),false);
+    }
+
+    static boolean hasReceipt(STEMCraftAPI api,World world) { return receipt(api,world)!=null; }
+
+    private static Receipt receipt(STEMCraftAPI api,World world) {
+        var value=new Receipt[1];
+        if (!api.database().transaction(c -> value[0]=read(c,world.getUID())))
+            throw new IllegalStateException("Could not read the saved tile receipt.");
+        return value[0];
+    }
+
+    static Candidate preview(STEMCraftAPI api,JournalStore store,World world) {
+        var recovery=store.recovery(world.getUID());
+        if (recovery==null || recovery.drops()!=0 || recovery.player()!=null || recovery.plainAfterOperation()!=null
+            || recovery.cells().isEmpty() || recovery.cells().size()>JournalRollbackExecutor.MAX_CHANGES
+            || recovery.cells().stream().anyMatch(row->!supported(row.expected(),row.replacement())))
+            throw new IllegalArgumentException("No supported saved tile rollback. Recovery stays locked.");
+        var receipt=receipt(api,world);
+        if (receipt==null || !receipt.intent().equals(recovery.id()))
+            throw new IllegalArgumentException("This tile rollback has no confirmed saved outcome. Recovery stays locked.");
+        var access=new JournalPlacementRollback(world);
+        if (recovery.cells().stream().anyMatch(row -> !row.replacement().equals(access.read(new Cell(world.getUID(),row.x(),row.y(),row.z())))))
+            throw new IllegalArgumentException("Restored tile data is unavailable or no longer matches the saved outcome.");
+        return new Candidate(receipt,recovery);
+    }
+
+    static void reconcile(STEMCraftAPI api,JournalStore store,World world,Candidate expected,String admin,UUID user,String mode) {
+        if (!Bukkit.isPrimaryThread() || Bukkit.isTickingWorlds() || api.worlds().changes(world).isRecording()
+            || !expected.equals(preview(api,store,world))) throw new IllegalArgumentException("The tile recovery preview became stale.");
+        var r=expected.receipt();
+        if (!api.database().transaction(c -> {
+            if (!Objects.equals(r,read(c,world.getUID()))) throw new SQLException("The saved tile receipt changed.");
+            store.append(c,r.world(),r.time(),r.actor(),r.player(),r.mode(),ACTION,expected.recovery().cells().stream().map(cell ->
+                change(cell.x(),cell.y(),cell.z(),cell.expected(),cell.replacement())).toList());
+            store.append(c,r.world(),System.currentTimeMillis(),admin,user,mode,"journal-tile-reconciled",List.of());
+            deleteReceipt(c,r.intent());
+            try (var cells=c.prepareStatement("DELETE FROM world_journal_recovery_cells WHERE intent=?");
+                 var header=c.prepareStatement("DELETE FROM world_journal_recovery WHERE id=? AND world=?")) {
+                cells.setString(1,r.intent().toString());
+                header.setString(1,r.intent().toString()); header.setString(2,r.world().toString());
+                if (cells.executeUpdate()!=expected.recovery().cells().size() || header.executeUpdate()!=1)
+                    throw new SQLException("The tile recovery record changed.");
+            }
+        })) throw new IllegalStateException("Could not record the recovered tile outcome. Lock stays.");
+    }
+
+    private static void deleteReceipt(Connection c,UUID id) throws SQLException {
+        try (var q=c.prepareStatement("DELETE FROM "+TABLE+" WHERE intent=?")) {
+            q.setString(1,id.toString());
+            if (q.executeUpdate()!=1) throw new SQLException("Missing saved tile receipt.");
+        }
+    }
+
+    private static Receipt read(Connection c,UUID world) throws SQLException {
+        if (!JournalStore.hasTable(c,TABLE)) return null;
+        try (var q=c.prepareStatement("SELECT s.intent,s.stamp,s.actor,s.actor_uuid,s.mode FROM "+TABLE
+            +" s JOIN world_journal_recovery r ON r.id=s.intent WHERE r.world=?")) {
+            q.setString(1,world.toString());
+            try(var row=q.executeQuery()) {
+                if (!row.next()) return null;
+                return new Receipt(UUID.fromString(row.getString(1)),world,row.getLong(2),row.getString(3),
+                    row.getString(4)==null?null:UUID.fromString(row.getString(4)),row.getString(5));
+            }
+        }
+    }
+}

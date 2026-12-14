@@ -19,6 +19,7 @@ final class JournalPistonRollback implements JournalRollbackExecutor.WorldAccess
     static final String PULL="piston-retract";
     static final int MAX_PAYLOAD=12;
     static final int MAX_WRITES=MAX_PAYLOAD*2;
+    static final int MAX_FOOTPRINT_ROWS=MAX_WRITES+1;
     private static final Pattern BASE=Pattern.compile("minecraft:piston\\[extended=false,facing=(up|down|north|south|east|west)\\]");
     private static final Pattern STICKY_REST=Pattern.compile(
         "minecraft:sticky_piston\\[extended=false,facing=(up|down|north|south|east|west)\\]");
@@ -43,7 +44,7 @@ final class JournalPistonRollback implements JournalRollbackExecutor.WorldAccess
         if (!extending) return stickyGeometry(world,rows);
         var bases=rows.stream().filter(c -> BASE.matcher(c.before()).matches()
             && c.after().equals(c.before().replace("extended=false","extended=true"))).toList();
-        if (bases.size()!=1 || rows.size()<3 || rows.size()>MAX_WRITES+1
+        if (bases.size()!=1 || rows.size()<3 || rows.size()>MAX_FOOTPRINT_ROWS
             || rows.stream().anyMatch(c -> c.beforeItems()!=null || c.afterItems()!=null)) throw unsupported();
         var base=bases.getFirst();
         Cell origin=cell(world,base);
@@ -93,7 +94,7 @@ final class JournalPistonRollback implements JournalRollbackExecutor.WorldAccess
     }
 
     private static Geometry stickyGeometry(UUID world,List<JournalStore.Change> rows) {
-        if (rows.size()<3 || rows.size()>MAX_WRITES+1
+        if (rows.size()<3 || rows.size()>MAX_FOOTPRINT_ROWS
             || rows.stream().anyMatch(c -> c.beforeItems()!=null || c.afterItems()!=null)) throw unsupported();
         var bases=rows.stream().filter(c -> STICKY_REST.matcher(c.after()).matches()).toList();
         if (bases.size()!=1) throw unsupported();

@@ -1,16 +1,23 @@
 package dev.stemcraft.service.world.journal;
 
+import io.papermc.paper.entity.CollarColorable;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
+import org.bukkit.DyeColor;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.World;
+import org.bukkit.entity.Cat;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntitySnapshot;
 import org.bukkit.entity.ExperienceOrb;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Mob;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.Sittable;
+import org.bukkit.entity.Tameable;
+import org.bukkit.entity.Wolf;
 import org.bukkit.entity.Zombie;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
@@ -30,10 +37,12 @@ import java.util.UUID;
 final class JournalMobDeath {
     private static final NamespacedKey LOOT=new NamespacedKey("stemcraft","journal_mob_loot");
     private static final int LIMIT=128, TTL=2400, MAX_LOOT=16;
-    private record Alive(EntitySnapshot snapshot,Location at,int tick,UUID killer,String damageType,List<String> gear) {}
+    private record Alive(EntitySnapshot snapshot,Location at,int tick,UUID killer,String damageType,List<String> gear,Pet pet) {}
+    record Pet(UUID owner,DyeColor collar,boolean sitting,Component name,NamespacedKey variant,
+               NamespacedKey sound,boolean ai,double health) {}
     record Loot(UUID entity,String item) {}
     record Orb(UUID entity,int value,int count) {}
-    record Ready(UUID mob,EntitySnapshot snapshot,Location at,List<Loot> loot,List<Orb> orbs) {}
+    record Ready(UUID mob,EntitySnapshot snapshot,Location at,List<Loot> loot,List<Orb> orbs,Pet pet) {}
     private record Mark(UUID mob,String bytes) {}
     private static final class Death {
         final Alive alive;
@@ -57,6 +66,11 @@ final class JournalMobDeath {
             || event.getFinalDamage()<mob.getHealth() || mob.getHealth()<=0
             || !(event.getDamageSource().getCausingEntity() instanceof Player killer)) return;
         try {
+            Pet pet=null;
+            if (mob instanceof Wolf || mob instanceof Cat) {
+                pet=petState(mob);
+                if (pet==null) return;
+            }
             List<String> gear=eligibleGear(mob);
             if (gear==null) return;
             snapshots.values().removeIf(a -> a.tick()!=tick);
@@ -65,7 +79,7 @@ final class JournalMobDeath {
             String data=snapshot==null ? null : snapshot.getAsString();
             if (data!=null && !data.isEmpty() && data.length()<=8192)
                 snapshots.put(id,new Alive(snapshot,mob.getLocation(),tick,killer.getUniqueId(),
-                    event.getDamageSource().getDamageType().getKey().toString(),gear));
+                    event.getDamageSource().getDamageType().getKey().toString(),gear,pet));
         } catch (RuntimeException | LinkageError unsupported) {
             // Leave the death searchable, but do not infer an inventory or snapshot.
         }
@@ -75,11 +89,11 @@ final class JournalMobDeath {
     private static List<String> eligibleGear(Mob mob) {
         boolean hostile=switch(mob.getType()) {
             case ZOMBIE,HUSK,SKELETON,STRAY -> true;
-            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM -> false;
+            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM,WOLF,CAT -> false;
             default -> { yield false; }
         };
         if (!hostile && switch(mob.getType()) {
-            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM -> false;
+            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM,WOLF,CAT -> false;
             default -> true;
         }) return null;
         if (mob.isInsideVehicle() || !mob.getPassengers().isEmpty() || mob.isLeashed()
@@ -98,6 +112,25 @@ final class JournalMobDeath {
             gear.add(bytes(item));
         }
         return List.copyOf(gear);
+    }
+
+    /** Verify pet identity independently of the opaque snapshot before any loot can be reclaimed. */
+    static Pet petState(Mob mob) {
+        if (!(mob instanceof Tameable tame) || !tame.isTamed() || !tame.isAdult()
+            || tame.getOwnerUniqueId()==null || tame.getTarget()!=null
+            || !(mob instanceof CollarColorable collar) || !(mob instanceof Sittable sittable)) return null;
+        NamespacedKey variant;
+        NamespacedKey sound;
+        if (mob instanceof Wolf wolf && !wolf.isAngry()) {
+            variant=wolf.getVariant().getKey();
+            sound=wolf.getSoundVariant().getKey();
+        } else if (mob instanceof Cat cat && !cat.isLyingDown() && !cat.isHeadUp()) {
+            variant=cat.getCatType().getKey();
+            sound=cat.getSoundVariant().getKey();
+        } else return null;
+        if (!variant.getNamespace().equals("minecraft") || !sound.getNamespace().equals("minecraft")) return null;
+        return new Pet(tame.getOwnerUniqueId(),collar.getCollarColor(),sittable.isSitting(),mob.customName(),
+            variant,sound,mob.hasAI(),mob.getHealth());
     }
 
     private static boolean allowedGear(EquipmentSlot slot,Material material) {
@@ -210,6 +243,8 @@ final class JournalMobDeath {
             || candidate.getUniqueId().equals(proof.mob()) || candidate.collidesAt(location)
             || !candidate.getType().getKey().toString().equals(kind) || mob.getHealth()<=0)
             throw new IllegalArgumentException("The original spot is obstructed or the mob snapshot cannot be restored.");
+        if (!samePet(proof,mob))
+            throw new IllegalArgumentException("The pet snapshot did not preserve its verified owner, collar and state.");
         if (verifiedEntities(world,proof)==null) throw new IllegalArgumentException("The original loot or spawn spot changed.");
         UUID replacement=candidate.getUniqueId();
         var id=UUID.randomUUID();
@@ -244,9 +279,9 @@ final class JournalMobDeath {
             throw new IllegalStateException("The mob could not be spawned. No loot was changed. Review /world audit recovery.");
         }
         var originals=verifiedEntities(world,proof);
-        if (originals==null) {
+        if (originals==null || !samePet(proof,mob)) {
             candidate.remove();
-            throw new IllegalStateException("The loot changed during spawn. The recovery record remains; no loot was changed.");
+            throw new IllegalStateException("The loot or pet changed during spawn. The recovery record remains; no loot was changed.");
         }
         for (var original:originals) {
             original.remove();
@@ -254,12 +289,21 @@ final class JournalMobDeath {
                 throw new IllegalStateException("Could not reclaim original mob loot. Review the recovery record.");
         }
         world.save(true);
-        if (!candidate.isValid() || candidate.isDead() || !world.equals(candidate.getWorld())
+        if (!candidate.isValid() || candidate.isDead() || !world.equals(candidate.getWorld()) || !samePet(proof,mob)
             || originals.stream().anyMatch(original -> original.isValid() && !original.isDead()))
             throw new IllegalStateException("The mob or loot changed while saving. Recovery stays locked.");
         result[0]=receipt(id,world,proof,replacement,JournalMobSettlement.State.SAVED,operation,kind,admin,player,mode);
         JournalMobSettlement.attest(api,result[0]);
         durable.finish(id,empty);
+    }
+
+    private static boolean samePet(Ready proof,Mob mob) {
+        if (proof.pet()==null) return true;
+        try {
+            return proof.pet().equals(petState(mob)) && List.of().equals(eligibleGear(mob));
+        } catch (RuntimeException | LinkageError unsupported) {
+            return false;
+        }
     }
 
     private static JournalMobSettlement.Receipt receipt(UUID id,World world,Ready proof,UUID replacement,
@@ -276,7 +320,7 @@ final class JournalMobDeath {
             || !world.equals(d.alive.at().getWorld()) || d.loot.size()!=d.itemCount
             || d.orbs.stream().mapToInt(o -> o.count()*o.value()).sum()!=d.xp || Bukkit.getEntity(row.entity())!=null)
             return null;
-        var result=new Ready(row.entity(),d.alive.snapshot(),d.alive.at().clone(),List.copyOf(d.loot),List.copyOf(d.orbs));
+        var result=new Ready(row.entity(),d.alive.snapshot(),d.alive.at().clone(),List.copyOf(d.loot),List.copyOf(d.orbs),d.alive.pet());
         return verifiedEntities(world,result)==null ? null : result;
     }
 
