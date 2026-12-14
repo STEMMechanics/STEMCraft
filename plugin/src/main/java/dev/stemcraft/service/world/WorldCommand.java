@@ -116,6 +116,7 @@ public class WorldCommand {
                 .tabCompletion("audit", "rollback")
                 .tabCompletion("audit", "undo")
                 .tabCompletion("audit", "water")
+                .tabCompletion("audit", "basin")
                 .tabCompletion("audit", "fire")
                 .tabCompletion("audit", "vines")
                 .tabCompletion("audit", "inventory")

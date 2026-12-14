@@ -1,0 +1,49 @@
+package dev.stemcraft.service.world.journal;
+
+import org.junit.jupiter.api.Test;
+import java.util.List;
+import java.util.UUID;
+import static org.junit.jupiter.api.Assertions.*;
+import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.*;
+
+class JournalWaterBasinTest {
+    private static final UUID WORLD=UUID.randomUUID(), A=UUID.randomUUID(), B=UUID.randomUUID();
+    private static final String AIR="minecraft:air";
+    private static final List<Cell> CHANNEL=java.util.stream.IntStream.rangeClosed(4,8)
+        .mapToObj(x -> new Cell(WORLD,x,60,1)).toList();
+
+    @Test void removingOneSourceLeavesTheOtherSourcesNativeLevels() {
+        var plan=JournalWaterBasin.prove(CHANNEL,root(4),root(8),c -> rows(c.x()),c -> water(level(c.x())));
+        assertEquals(List.of(new Change(CHANNEL.get(0),water(0),water(4)),
+            new Change(CHANNEL.get(1),water(1),water(3))),plan.changes());
+        assertEquals(List.of(4L,5L,6L,7L,8L),plan.appliedEditIds());
+        var inverse=JournalWaterBasin.prove(CHANNEL.reversed(),root(8),root(4),c -> rows(c.x()),c -> water(level(c.x())));
+        assertEquals(List.of(new Change(CHANNEL.get(4),water(0),water(4)),
+            new Change(CHANNEL.get(3),water(1),water(3))),inverse.changes());
+    }
+
+    @Test void rejectsGapsPreExistingWaterAndUnobservedSources() {
+        assertThrows(IllegalArgumentException.class,() -> JournalWaterBasin.prove(CHANNEL,root(4),root(8),
+            c -> c.x()==6 ? List.of() : rows(c.x()),c -> water(level(c.x()))));
+        assertThrows(IllegalArgumentException.class,() -> JournalWaterBasin.prove(CHANNEL,root(4),root(8),
+            c -> c.x()==6 ? List.of(row(6,water(3),water(2),"flow",null)) : rows(c.x()),c -> water(level(c.x()))));
+        assertThrows(IllegalArgumentException.class,() -> JournalWaterBasin.prove(CHANNEL,root(4),root(8),
+            c -> rows(c.x()),c -> c.x()==6 ? water(0) : water(level(c.x()))));
+    }
+
+    @Test void refusesLaterNonWaterOrBucketChangesEvenWhenTheVisibleStateMatches() {
+        assertThrows(IllegalArgumentException.class,() -> JournalWaterBasin.prove(CHANNEL,root(4),root(8),
+            c -> c.x()==5 ? List.of(row(5,AIR,water(1),"place",null)) : rows(c.x()),c -> water(level(c.x()))));
+    }
+
+    private static int level(int x) { return Math.min(x-4,8-x); }
+    private static String water(int level) { return "minecraft:water[level="+level+"]"; }
+    private static List<JournalStore.Entry> rows(int x) {
+        return List.of(x==4 || x==8 ? root(x) : row(x,AIR,water(level(x)),"flow",null));
+    }
+    private static JournalStore.Entry root(int x) { return row(x,AIR,water(0),"bucket-empty",x==4 ? A : B); }
+    private static JournalStore.Entry row(int x,String before,String after,String action,UUID cause) {
+        return new JournalStore.Entry(x,x,WORLD,x,"Tester","SURVIVAL",action,
+            new JournalStore.Change(x,60,1,before,after,null,null,true),cause);
+    }
+}

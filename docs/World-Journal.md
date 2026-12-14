@@ -62,6 +62,12 @@ A piston stroke is journaled as one audit operation after its base, head, moved 
 Use an operation number marked `[water chain]` in the audit log with `/world audit water operation:<number> [world:<name>]`, then review and confirm it as usual. The preview includes the bucket source, observed spread and level changes linked to it, only when the entire affected area can be returned to its original dry state. It refuses mixed or pre-existing water, unattached damage, later edits, unloaded edges, past recording sessions and spills over 256 positions. It can restore a plain floor torch or supported single-block flower. Crops, special block data and multi-block plants stay unsupported. With block drops enabled, the original drop must still exist without merging, pickup or alteration, and the proof is valid for up to four minutes in the same recording session. It does not refill the bucket or support lava. The same external editor safeguards apply.
 
 
+### Roll back one source in a confined two-source basin
+
+Use `/world audit basin operation:<number> [world:<name>]` with the bucket operation for the source to remove, or use **Basin** on that operation's audit page. Preview first, then confirm while both placements are recent (within two minutes of capture). It keeps the other bucket source and sets only the water levels influenced by the source being removed.
+
+This supports one straight, single-block-wide channel, with two recorded bucket sources at opposite ends 3–7 blocks apart, an unchanged solid floor and walls, and air directly above. The journal verifies that each wet cell started dry and that the live levels match both sources. It does not reconstruct open or branching floods, waterfalls, extra sources, washouts, or waterlogged blocks. Breaching a wall or losing history invalidates the confirmation.
+
 ### Roll back a verified vine, fire, or falling-block incident
 
 Use an operation number from audit lookup. Preview first, then run `/world audit confirm world:<name>` within five minutes if apply is enabled.

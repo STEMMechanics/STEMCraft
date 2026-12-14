@@ -61,3 +61,9 @@ from the plugin source sets and are not production plugins.
 - To compare a normal flower washout, add `-Dstem.parity.washed=POPPY`
   to each flood fixture. The fixture plants it on dirt and reports the
   original drop separately from the post-rollback block state.
+
+- `StemcraftBasinReference` compares the two-source rollback with
+  `-Dstem.parity.basin-mode=native-single` and also tests a wall breach
+  with `-Dstem.parity.basin-mode=unsafe-boundary`. The matching
+  `CoreProtectMixedBasinReference` records both source placements before
+  the water meets and reports the exact remaining field after rollback.

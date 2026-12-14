@@ -87,6 +87,8 @@ public final class WorldJournal {
     private final Map<ApprovalKey,ApprovedInventory> inventoryApprovals=new HashMap<>();
     private record ApprovedWater(UUID id,UUID cause,long expires,JournalWaterRollback.Candidate candidate) {}
     private final Map<ApprovalKey,ApprovedWater> waterApprovals=new HashMap<>();
+    private record ApprovedBasin(UUID id,long expires,JournalWaterBasin.Candidate candidate) {}
+    private final Map<ApprovalKey,ApprovedBasin> basinApprovals=new HashMap<>();
     private record ApprovedPiston(UUID id,long operation,long expires,JournalPistonRollback.Candidate candidate) {}
     private final Map<ApprovalKey,ApprovedPiston> pistonApprovals=new HashMap<>();
     private record ApprovedIncident(UUID id,JournalIncidentOrigins.Kind kind,UUID cause,long expires,JournalRollbackPlanner.Plan plan) {}
@@ -322,6 +324,7 @@ public final class WorldJournal {
         observedWorldNames.clear();
         worldOverrides.clear();
         waterApprovals.clear();
+        basinApprovals.clear();
         pistonApprovals.clear();
         waterOrigins.clear();
         waterDrops.clear();
@@ -480,6 +483,7 @@ public final class WorldJournal {
         var id=world.getUID();
         approvals.keySet().removeIf(key -> key.world().equals(id));
         waterApprovals.keySet().removeIf(key -> key.world().equals(id));
+        basinApprovals.keySet().removeIf(key -> key.world().equals(id));
         pistonApprovals.keySet().removeIf(key -> key.world().equals(id));
         incidentApprovals.keySet().removeIf(key -> key.world().equals(id));
         purgeApprovals.keySet().removeIf(key -> key.world().equals(id));
@@ -799,6 +803,7 @@ public final class WorldJournal {
                     else if (pistonApprovals.containsKey(key)) confirmPiston(ctx,world,player);
                     else if (incidentApprovals.containsKey(key)) confirmIncident(ctx,world,player);
                     else if (waterApprovals.containsKey(key)) confirmWater(ctx,world,player);
+                    else if (basinApprovals.containsKey(key)) confirmBasin(ctx,world,player);
                     else confirm(ctx,world,player);
                 }
                 return;
@@ -830,6 +835,13 @@ public final class WorldJournal {
                 if (!options.isEmpty() || raw==null || !raw.matches("[1-9][0-9]{0,17}"))
                     throw new IllegalArgumentException("Use /world audit piston operation:<number> [world:<name>].");
                 previewPiston(ctx,world,player,Long.parseLong(raw));
+                return;
+            }
+            if (!record && action.equals("basin")) {
+                String raw=options.remove("operation");
+                if (!options.isEmpty() || raw==null || !raw.matches("[1-9][0-9]{0,17}"))
+                    throw new IllegalArgumentException("Use /world audit basin operation:<number> [world:<name>].");
+                previewBasin(ctx,world,player,Long.parseLong(raw));
                 return;
             }
             if (!record && action.equals("water")) {
@@ -1108,6 +1120,9 @@ public final class WorldJournal {
                 if (path!=null)
                     line=line.append(Component.space()).append(auditLink("[Preview]",ChatMenuStyle.ACTION_WARNING,
                         "/world audit "+path+exact,"Review rollback; does not change blocks"));
+                if (canPreview && links && operation!=null && row.incidentId()!=null && "bucket-empty".equals(row.action()))
+                    line=line.append(Component.space()).append(auditLink("[Basin]",ChatMenuStyle.ACTION_WARNING,
+                        "/world audit basin"+exact,"Preview removing one source from a verified straight basin"));
                 lines.add(line);
                 if (operation!=null)
                     lines.add(ChatMenuUtil.text(shortData(c.before())+" → "+shortData(c.after()),ChatMenuStyle.MUTED));
@@ -1157,6 +1172,8 @@ public final class WorldJournal {
         if (piston!=null) return piston.id().toString();
         var incident=incidentApprovals.get(key);
         if (incident!=null) return incident.id().toString();
+        var basin=basinApprovals.get(key);
+        if (basin!=null) return basin.id().toString();
         var water=waterApprovals.get(key);
         if (water!=null) return water.id().toString();
         var regular=approvals.get(key);
@@ -1181,6 +1198,7 @@ public final class WorldJournal {
         var key=approvalKey(player,world);
         approvals.remove(key);
         waterApprovals.remove(key);
+        basinApprovals.remove(key);
         incidentApprovals.remove(key);
         pistonApprovals.remove(key);
         inventoryApprovals.remove(key);
@@ -1261,6 +1279,7 @@ public final class WorldJournal {
         var key=approvalKey(player,world);
         approvals.remove(key);
         waterApprovals.remove(key);
+        basinApprovals.remove(key);
         incidentApprovals.remove(key);
         pistonApprovals.remove(key);
         inventoryApprovals.remove(key);
@@ -1299,10 +1318,58 @@ public final class WorldJournal {
         ctx.info("Restored "+current.candidate().plan().changes().size()+" positions from the piston move.");
     }
 
+    private void requireBasinRollback(CommandContext ctx,World world) {
+        if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback")
+            || failed || !matches(world) || pistonApplyBlocked(world))
+            throw new IllegalArgumentException("Basin rollback requires permission, settled blocks and healthy recording.");
+        requireExternalApply(world);
+    }
+
+    private void previewBasin(CommandContext ctx,World world,Player player,long operation) {
+        var key=approvalKey(player,world);
+        approvals.remove(key);
+        waterApprovals.remove(key);
+        basinApprovals.remove(key);
+        incidentApprovals.remove(key);
+        pistonApprovals.remove(key);
+        inventoryApprovals.remove(key);
+        requireBasinRollback(ctx,world);
+        long now=System.currentTimeMillis();
+        var candidate=new JournalWaterBasin(world).plan(store,operation,captureSince(world),now);
+        basinApprovals.values().removeIf(approval -> approval.expires()<now);
+        if (basinApprovals.size()>=32) throw new IllegalStateException("Too many open basin previews.");
+        UUID id=UUID.randomUUID();
+        basinApprovals.put(key,new ApprovedBasin(id,now+120_000,candidate));
+        var other=candidate.other();
+        ctx.info("Basin preview: remove source #"+operation+", keep source #"+candidate.preserved()+" at "
+            +other.x()+","+other.y()+","+other.z()+". Adjust "+candidate.plan().changes().size()+" water positions.");
+        String command="/world audit confirm world:"+world.getName()+" preview:"+id;
+        if (player!=null && linkable(world))
+            player.sendMessage(auditLink("[Confirm]",ChatMenuStyle.ACTION_DELETE,command,"Apply while both bucket placements are recent"));
+        else ctx.info("Confirm now while both bucket placements are recent: /world audit confirm world:"+world.getName());
+    }
+
+    private void confirmBasin(CommandContext ctx,World world,Player player) {
+        var saved=basinApprovals.remove(approvalKey(player,world));
+        requireBasinRollback(ctx,world);
+        long now=System.currentTimeMillis();
+        if (saved==null || saved.expires()<now)
+            throw new IllegalArgumentException("There is no current basin preview for you in this world.");
+        var access=new JournalWaterBasin(world);
+        var current=access.plan(store,saved.candidate().removed(),captureSince(world),now);
+        if (!saved.candidate().equals(current))
+            throw new IllegalArgumentException("The basin or its history changed. Review a fresh preview.");
+        requireBasinRollback(ctx,world);
+        access.apply(api,store,current,ctx.getSenderName(),player==null ? null : player.getUniqueId(),
+            player==null ? null : player.getGameMode().name());
+        ctx.info("Removed one bucket source; the other source and its water remain.");
+    }
+
     private void previewWater(CommandContext ctx,World world,Player player,long operation) {
         var key=approvalKey(player,world);
         approvals.remove(key);
         waterApprovals.remove(key);
+        basinApprovals.remove(key);
         incidentApprovals.remove(key);
         pistonApprovals.remove(key);
         inventoryApprovals.remove(key);
@@ -1400,6 +1467,7 @@ public final class WorldJournal {
         var key=approvalKey(player,world);
         approvals.remove(key);
         waterApprovals.remove(key);
+        basinApprovals.remove(key);
         incidentApprovals.remove(key);
         pistonApprovals.remove(key);
         inventoryApprovals.remove(key);
@@ -1482,6 +1550,7 @@ public final class WorldJournal {
         var key=approvalKey(player,world);
         approvals.remove(key);
         waterApprovals.remove(key);
+        basinApprovals.remove(key);
         incidentApprovals.remove(key);
         pistonApprovals.remove(key);
         inventoryApprovals.values().removeIf(approval -> approval.expires()<System.currentTimeMillis());
