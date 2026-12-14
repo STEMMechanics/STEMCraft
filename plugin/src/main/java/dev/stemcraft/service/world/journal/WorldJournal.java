@@ -1411,6 +1411,7 @@ public final class WorldJournal {
             ctx.info(proof.inventory() ? "Both containers match the saved result. Finish the audit without moving items."
                 : proof.door() ? "Both door positions match the saved result. Finish the audit without changing blocks."
                 : proof.chestShell() ? "The empty chest matches the saved result. Finish the audit without changing the chest."
+                : proof.falling() ? "Both falling-block positions match. Finish the audit without changing blocks."
                 : "The tiles match the saved result. Finish the audit without changing blocks.");
             label="[Finish recovery]";
             hover="Record the saved tile restoration and release the recovery lock";
@@ -1459,6 +1460,7 @@ public final class WorldJournal {
             ctx.info(saved.tile().inventory() ? "Container recovery recorded. Lock cleared; no items moved."
                 : saved.tile().door() ? "Door recovery recorded. Lock cleared; no blocks changed."
                 : saved.tile().chestShell() ? "Empty chest recovery recorded. Lock cleared; no items moved."
+                : saved.tile().falling() ? "Falling-block recovery recorded. Lock cleared; no blocks changed."
                 : "Tile recovery recorded. Lock cleared; no blocks changed.");
             return;
         }

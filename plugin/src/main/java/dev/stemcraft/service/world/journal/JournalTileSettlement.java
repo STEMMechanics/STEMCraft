@@ -15,16 +15,17 @@ import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.Cell;
 import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.Change;
 import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.Plan;
 
-/** Reconciles a saved supported block entity or standalone structure rollback without applying its data twice. */
+/** Reconciles a saved supported block entity or bounded nonplain block rollback without applying its data twice. */
 final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
     private static final String TABLE="world_journal_recovery_verified_tiles";
     private static final String ACTION=JournalPlacementRollback.APPLIED_ACTION;
     record Receipt(UUID intent,UUID world,long time,String actor,UUID player,String mode) {}
-    enum Kind { TILE, CONTAINER, DOOR, CHEST_SHELL }
+    enum Kind { TILE, CONTAINER, DOOR, CHEST_SHELL, FALLING }
     record Candidate(Receipt receipt,JournalStore.Recovery recovery,Kind kind) {
         boolean inventory() { return kind==Kind.CONTAINER; }
         boolean door() { return kind==Kind.DOOR; }
         boolean chestShell() { return kind==Kind.CHEST_SHELL; }
+        boolean falling() { return kind==Kind.FALLING; }
     }
 
     private final STEMCraftAPI api;
@@ -76,7 +77,14 @@ final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
         if (pairedContainers(changes)) return Kind.CONTAINER;
         if (pairedDoors(changes)) return Kind.DOOR;
         if (changes.size()==1 && JournalEmptyChest.restoration(changes.getFirst())) return Kind.CHEST_SHELL;
+        if (fallingPair(changes)) return Kind.FALLING;
         return null;
+    }
+
+    private static boolean fallingPair(List<Change> changes) {
+        if (changes.size()!=2 || changes.stream().anyMatch(c -> !JournalFallingBlocks.transition(c.expected(),c.replacement())))
+            return false;
+        return JournalFallingBlocks.order(changes).isPresent();
     }
 
     private static boolean pairedDoors(List<Change> changes) {
@@ -113,6 +121,13 @@ final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
         for (var change:changes) {
             var cell=change.cell();
             if (!change.replacement().equals(access.read(cell))) return false;
+            if (kind==Kind.FALLING && JournalFallingBlocks.supported(change.replacement())) {
+                int y=cell.y()-1;
+                if (y<world.getMinHeight()) return false;
+                var floor=world.getBlockAt(cell.x(),y,cell.z());
+                if (!floor.getType().isSolid() || !JournalPlacementRollback.isPlain(floor.getBlockData().getAsString()))
+                    return false;
+            }
             if (kind==Kind.CHEST_SHELL) {
                 var state=world.getBlockAt(cell.x(),cell.y(),cell.z()).getState();
                 if (!JournalEmptyChest.ordinary(state) || !(state instanceof org.bukkit.block.Chest chest)
@@ -145,7 +160,7 @@ final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
             new Change(new Cell(world.getUID(),row.x(),row.y(),row.z()),row.expected(),row.replacement())).toList();
         var kind=kind(changes);
         if (kind==null)
-            throw new IllegalArgumentException("The recovery does not describe a verified tile, container pair, door or empty chest.");
+            throw new IllegalArgumentException("The recovery does not describe a verified tile or supported block pair.");
         var receipt=receipt(api,world);
         if (receipt==null || !receipt.intent().equals(recovery.id()))
             throw new IllegalArgumentException("This tile rollback has no confirmed saved outcome. Recovery stays locked.");
@@ -167,6 +182,7 @@ final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
                 case CONTAINER -> "journal-container-reconciled";
                 case DOOR -> "journal-door-reconciled";
                 case CHEST_SHELL -> "journal-chest-shell-reconciled";
+                case FALLING -> "journal-falling-reconciled";
             },List.of());
             deleteReceipt(c,r.intent());
             try (var cells=c.prepareStatement("DELETE FROM world_journal_recovery_cells WHERE intent=?");

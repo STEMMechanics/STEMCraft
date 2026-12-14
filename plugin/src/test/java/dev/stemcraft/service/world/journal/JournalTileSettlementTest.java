@@ -32,6 +32,17 @@ class JournalTileSettlementTest {
             new Change(new Cell(WORLD,5,64,4),AIR,"minecraft:stone"))));
     }
 
+    @Test void onlyExactTwoPositionFallingPairsCanBeReconciled() {
+        var origin=new Cell(WORLD,4,68,4);
+        var landed=new Change(LOWER,"minecraft:gravel",AIR);
+        var restore=new Change(origin,AIR,"minecraft:gravel");
+        assertTrue(JournalTileSettlement.supported(plan(landed,restore)));
+        assertFalse(JournalTileSettlement.supported(plan(landed)));
+        assertFalse(JournalTileSettlement.supported(plan(landed,new Change(origin,AIR,"minecraft:sand"))));
+        assertFalse(JournalTileSettlement.supported(plan(landed,new Change(new Cell(WORLD,5,68,4),AIR,"minecraft:gravel"))));
+        assertFalse(JournalTileSettlement.supported(plan(landed,restore,new Change(UPPER,AIR,"minecraft:stone"))));
+    }
+
     @Test void bedsDoNotUseDoorReceipts() {
         var foot="minecraft:red_bed[facing=west,occupied=false,part=foot]";
         assertFalse(JournalTileSettlement.supported(plan(new Change(LOWER,AIR,foot),
