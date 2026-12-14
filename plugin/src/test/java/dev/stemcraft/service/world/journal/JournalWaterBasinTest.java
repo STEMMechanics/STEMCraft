@@ -57,6 +57,16 @@ class JournalWaterBasinTest {
             c -> c.x()==5 ? List.of(row(5,AIR,water(1),"place",null)) : rows(c.x()),c -> water(level(c.x()))));
     }
 
+    @Test void vanillaSourceConversionCanRefillTheSelectedCell() {
+        var middle=CHANNEL.get(2);
+        var horizontal=List.of(CHANNEL.get(1),CHANNEL.get(3));
+        assertTrue(JournalWaterBasin.regenerates(middle,horizontal,true));
+        assertTrue(JournalWaterBasin.regenerates(middle,horizontal,null));
+        assertFalse(JournalWaterBasin.regenerates(middle,horizontal,false));
+        assertFalse(JournalWaterBasin.regenerates(middle,List.of(horizontal.getFirst(),horizontal.getFirst()),true));
+        assertFalse(JournalWaterBasin.regenerates(middle,List.of(horizontal.getFirst(),new Cell(WORLD,7,61,1)),true));
+    }
+
     private static int level(int x) { return Math.min(x-4,8-x); }
     private static String water(int level) { return "minecraft:water[level="+level+"]"; }
     private static List<JournalStore.Entry> rows(int x) {

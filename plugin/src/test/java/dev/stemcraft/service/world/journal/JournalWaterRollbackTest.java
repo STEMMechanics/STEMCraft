@@ -16,6 +16,17 @@ class JournalWaterRollbackTest {
         LEVEL2="minecraft:water[level=2]",LEVEL3="minecraft:water[level=3]";
     private static final Cell ROOT=new Cell(WORLD,5,65,6),FLOW=new Cell(WORLD,6,65,6);
 
+    @Test void onlyTheSameSlabShapeCanBeDrained() {
+        String dry="minecraft:oak_slab[type=top,waterlogged=false]";
+        String wet="minecraft:oak_slab[type=top,waterlogged=true]";
+        assertTrue(JournalWaterRollback.drySlab(dry));
+        assertTrue(JournalWaterRollback.wetSlab(wet));
+        assertTrue(JournalWaterRollback.drainedSlab(wet,dry));
+        assertFalse(JournalWaterRollback.drainedSlab(wet,dry.replace("top","bottom")));
+        assertFalse(JournalWaterRollback.wetSlab(wet.replace("top","double")));
+        assertFalse(JournalWaterRollback.wetSlab("minecraft:chest[facing=north,type=single,waterlogged=true]"));
+    }
+
     @Test void onlyStatelessSupportedWashoutsCanRecreateAOneItemBlock() {
         assertTrue(JournalWaterRollback.washable("minecraft:torch"));
         assertTrue(JournalWaterRollback.washable("minecraft:poppy"));

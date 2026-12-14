@@ -93,7 +93,7 @@ Use `/world audit entities` to find a logged death. If **Restore** appears,
 it opens a preview; the console equivalent is
 `/world audit entity-revive operation:<id> world:<name>`. The command
 requires audit management and rollback permissions. It can restore some
-recent passive mobs while their original drops and experience are still
+recent passive and hostile mobs while their original drops and experience are still
 present and unchanged. If anyone collected the loot, it will not restore
 the mob or remove items from any player's inventory.
 

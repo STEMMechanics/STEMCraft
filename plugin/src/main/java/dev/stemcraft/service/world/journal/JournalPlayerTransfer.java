@@ -24,7 +24,7 @@ final class JournalPlayerTransfer {
     private static final int MAX_SNAPSHOT = 128*1024;
     private static final String OFFHAND_SNAPSHOT = "v2:";
 
-    enum Side { PLAYER, CHEST, HOTBAR_SWAP, OFFHAND_SWAP, CURSOR_CLOSE }
+    enum Side { PLAYER, CHEST, HOTBAR_SWAP, OFFHAND_SWAP, CURSOR_CLOSE, COLLECT_CLOSE }
 
     /** Storage only; never writes cursor, equipment, offhand, or the full player file. */
     record Snapshot(String playerStorage, String chestStorage) {}
@@ -94,33 +94,47 @@ final class JournalPlayerTransfer {
         return sameSession(pending.session()) && pending.before().playerStorage().equals(encodePlayer(pending.session(),false));
     }
 
+    private static boolean cursorSource(Side side) {
+        return side==Side.CURSOR_CLOSE || side==Side.COLLECT_CLOSE;
+    }
+
+    static Pending collecting(Pending pending) {
+        return new Pending(pending.session(),pending.cell(),pending.chestData(),Side.COLLECT_CLOSE,pending.sourceSlot(),pending.before());
+    }
+
     /** Snapshot where the stock client close event still has custody of the carried stack. */
     static boolean verifyCursorAtClose(Pending pending) {
         var player=pending.session();
-        if (pending.source()!=Side.CURSOR_CLOSE || !sameSession(player) || player.getGameMode()!=GameMode.SURVIVAL
+        if (!cursorSource(pending.source()) || !sameSession(player) || player.getGameMode()!=GameMode.SURVIVAL
             || !cursorStorageUnchanged(pending)) return false;
         var chest=chest(player.getWorld(),pending.cell(),pending.chestData());
         var original=decode(pending.before().chestStorage(),27);
         int slot=pending.sourceSlot();
-        if (chest==null || slot<0 || slot>=27 || !onlyViewer(chest,player)
-            || empty(original[slot]) || !Objects.equals(original[slot],player.getItemOnCursor())) return false;
+        if (chest==null || slot<0 || slot>=27 || !onlyViewer(chest,player) || empty(original[slot])) return false;
+        if (pending.source()==Side.COLLECT_CLOSE) {
+            var carried=player.getItemOnCursor();
+            if (empty(carried) || carried.getAmount()>carried.getMaxStackSize() || !original[slot].isSimilar(carried)) return false;
+            return collectedAmount(original,decode(encode(chest.getBlockInventory().getContents()),27),slot,ItemStack::isSimilar,
+                JournalPlayerTransfer::amount)==carried.getAmount();
+        }
+        if (!Objects.equals(original[slot],player.getItemOnCursor())) return false;
         original[slot]=null;
         return encode(original).equals(encode(chest.getBlockInventory().getContents()));
     }
 
-    /** Following the same close, record only a whole stack that landed in one empty main slot. */
+    /** Following the same close, record only the exact proved chest debit received by main storage. */
     static Optional<Transfer> finishCursor(Pending pending) {
         var player=pending.session();
-        if (pending.source()!=Side.CURSOR_CLOSE || !Bukkit.isPrimaryThread() || !sameSession(player)
+        if (!cursorSource(pending.source()) || !Bukkit.isPrimaryThread() || !sameSession(player)
             || player.getGameMode()!=GameMode.SURVIVAL || !empty(player.getItemOnCursor())
             || player.getOpenInventory().getTopInventory().getType()!=org.bukkit.event.inventory.InventoryType.CRAFTING)
             return Optional.empty();
         var chest=chest(player.getWorld(),pending.cell(),pending.chestData());
         if (chest==null || !chest.getInventory().getViewers().isEmpty()) return Optional.empty();
         var after=snapshot(player,chest,Side.CURSOR_CLOSE);
-        if (!validMovement(pending.before(),after,Side.CURSOR_CLOSE,pending.sourceSlot())) return Optional.empty();
+        if (!validMovement(pending.before(),after,pending.source(),pending.sourceSlot())) return Optional.empty();
         return Optional.of(new Transfer(player.getUniqueId(),pending.cell(),pending.chestData(),
-            Side.CURSOR_CLOSE,pending.sourceSlot(),pending.before(),after));
+            pending.source(),pending.sourceSlot(),pending.before(),after));
     }
 
     /** The caller must additionally prove this is the latest known edit at BOTH endpoints. */
@@ -250,6 +264,10 @@ final class JournalPlayerTransfer {
     }
 
     static boolean validMovement(Snapshot before,Snapshot after,Side source,int slot) {
+        if (source==Side.COLLECT_CLOSE)
+            return exactCollectedTransfer(decode(before.chestStorage(),27),decode(after.chestStorage(),27),
+                decodePlayer(before.playerStorage(),false),decodePlayer(after.playerStorage(),false),
+                slot,ItemStack::isSimilar,JournalPlayerTransfer::amount);
         if (source==Side.CURSOR_CLOSE)
             return exactCursorClose(decode(before.chestStorage(),27),decode(after.chestStorage(),27),
                 decodePlayer(before.playerStorage(),false),decodePlayer(after.playerStorage(),false),
@@ -293,6 +311,39 @@ final class JournalPlayerTransfer {
         for (int i=0;i<player.length;i++) if (i!=playerSlot && !Objects.equals(player[i],afterPlayer[i])) return false;
         for (int i=0;i<chest.length;i++) if (i!=container && !Objects.equals(chest[i],afterChest[i])) return false;
         return true;
+    }
+
+    /** At least two chest slots lose only the clicked stack's exact family. */
+    static <T> int collectedAmount(T[] chest,T[] afterChest,int slot,Similar<T> similar,Amount<T> amount) {
+        if (slot<0 || slot>=27 || chest.length!=27 || afterChest.length!=27
+            || amount.of(chest[slot])<=0 || amount.of(afterChest[slot])!=0) return -1;
+        T family=chest[slot];
+        int count=0,slots=0;
+        for (int i=0;i<chest.length;i++) {
+            if (Objects.equals(chest[i],afterChest[i])) continue;
+            int prior=amount.of(chest[i]),next=amount.of(afterChest[i]);
+            if (prior<=next || !similar.test(family,chest[i])
+                || next>0 && !similar.test(chest[i],afterChest[i])) return -1;
+            count=Math.addExact(count,prior-next);
+            slots++;
+        }
+        return slots>=2 ? count : -1;
+    }
+
+    static <T> boolean exactCollectedTransfer(T[] chest,T[] afterChest,T[] player,T[] afterPlayer,int slot,
+                                               Similar<T> similar,Amount<T> amount) {
+        if (player.length!=36 || afterPlayer.length!=36) return false;
+        int collected=collectedAmount(chest,afterChest,slot,similar,amount);
+        if (collected<=0) return false;
+        int received=0;
+        for (int i=0;i<player.length;i++) {
+            if (Objects.equals(player[i],afterPlayer[i])) continue;
+            int prior=amount.of(player[i]),next=amount.of(afterPlayer[i]);
+            if (next<=prior || !similar.test(chest[slot],afterPlayer[i])
+                || prior>0 && !similar.test(player[i],afterPlayer[i])) return false;
+            received=Math.addExact(received,next-prior);
+        }
+        return received==collected;
     }
 
     static <T> boolean exactCursorClose(T[] chest,T[] afterChest,T[] player,T[] afterPlayer,int slot,Amount<T> amount) {

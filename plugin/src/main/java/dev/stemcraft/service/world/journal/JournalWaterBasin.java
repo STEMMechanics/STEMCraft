@@ -52,6 +52,9 @@ final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
         }
         if (roots.size()<2 || roots.size()>MAX_ROOTS || roots.stream().noneMatch(row -> row.id()==removed.id())
             || roots.stream().map(JournalStore.Entry::incidentId).distinct().count()!=roots.size()) throw unsupported();
+        var preserved=roots.stream().filter(row -> row.id()!=removed.id()).map(JournalWaterBasin::cell).toList();
+        if (regenerates(cell(removed),preserved,world.getGameRuleValue(org.bukkit.GameRules.WATER_SOURCE_CONVERSION)))
+            throw new IllegalArgumentException("Two remaining sources can recreate that source. No basin changes applied.");
         long first=roots.stream().mapToLong(JournalStore.Entry::time).min().orElseThrow();
         if (roots.stream().anyMatch(row -> row.time()>now)) throw unsupported();
         if (footprint.boundary().stream().anyMatch(c ->
@@ -60,6 +63,13 @@ final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
             .filter(row -> row.time()>=first).toList(),footprint.inside()::get);
         return new Candidate(operation,roots.stream().filter(row -> row.id()!=removed.id())
             .map(row -> new Source(row.operation(),cell(row))).sorted(Comparator.comparingLong(Source::operation)).toList(),candidate);
+    }
+
+    static boolean regenerates(Cell selected,List<Cell> preserved,Boolean conversion) {
+        return !Boolean.FALSE.equals(conversion) && preserved.stream().distinct()
+            .filter(source -> source.world().equals(selected.world()) && source.y()==selected.y()
+                && Math.abs((long)source.x()-selected.x())+Math.abs((long)source.z()-selected.z())==1)
+            .limit(2).count()==2;
     }
 
     private static Footprint discover(Cell origin,Function<Cell,String> read) {

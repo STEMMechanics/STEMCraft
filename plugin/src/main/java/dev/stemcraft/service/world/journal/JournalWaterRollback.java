@@ -31,6 +31,7 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
         "minecraft:orange_tulip","minecraft:white_tulip","minecraft:pink_tulip","minecraft:oxeye_daisy",
         "minecraft:cornflower","minecraft:lily_of_the_valley");
     private static final Pattern WATER = Pattern.compile("minecraft:water\\[level=([0-9]|1[0-5])\\]");
+    private static final Pattern SLAB=Pattern.compile("minecraft:[a-z0-9_]+_slab\\[type=(top|bottom),waterlogged=(true|false)\\]");
     private static final int[][] NEIGHBORS={{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
     private final World world;
 
@@ -40,17 +41,17 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
                      Function<Cell,String> live) {
         if (chain.isEmpty() || chain.stream().anyMatch(row -> !id.equals(row.incidentId())))
             throw new IllegalArgumentException("The journal has no complete history for this spill.");
-        long buckets=chain.stream().filter(row -> "bucket-empty".equals(row.action())
-            && air(row.change().before()) && level(row.change().after())==0).count();
+        long buckets=chain.stream().filter(JournalWaterRollback::bucketRoot).count();
         if (buckets!=1) throw new IllegalArgumentException("Expected one directly observed bucket source.");
         var ids=new java.util.HashSet<Long>();
         var cells=new java.util.HashMap<Cell,String>();
         for (var row:chain) {
             var change=row.change();
             boolean washout=wasWashed(row.action());
-            if ((washout ? !row.change().reversible() || !washable(change.before()) || level(change.after())<0
+            boolean slab="bucket-empty".equals(row.action()) && drainedSlab(change.after(),change.before());
+            if ((!slab && ((washout ? !row.change().reversible() || !washable(change.before()) || level(change.after())<0
                 : !(air(change.before()) || level(change.before())>=0))
-                || !(air(change.after()) || level(change.after())>=0)
+                || !(air(change.after()) || level(change.after())>=0)))
                 || change.beforeItems()!=null || change.afterItems()!=null)
                 throw new IllegalArgumentException("This spill includes changes other than water and empty space.");
             ids.add(row.id());
@@ -67,10 +68,27 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
         }).toList();
         var result=JournalRollbackPlanner.plan(history,ids,cells);
         if (!result.skippedOperations().isEmpty() || result.changes().stream()
-            .anyMatch(change -> (!air(change.replacement()) && !washable(change.replacement())) || level(change.expected())<0))
+            .anyMatch(change -> !drainedSlab(change.expected(),change.replacement())
+                && ((!air(change.replacement()) && !washable(change.replacement())) || level(change.expected())<0)))
             throw new IllegalArgumentException("The spill overlaps older water, later edits, or an unverified position.");
         return new Plan(result.changes().stream().sorted(Comparator.comparingInt((Change c) -> washable(c.replacement()) ? 16 : level(c.expected()))).toList(),
             result.appliedEditIds(),result.skippedOperations());
+    }
+
+    private static boolean bucketRoot(JournalStore.Entry row) {
+        var c=row.change();
+        return "bucket-empty".equals(row.action()) &&
+            (air(c.before()) && level(c.after())==0 || drainedSlab(c.after(),c.before()));
+    }
+
+    static boolean drySlab(String data) {
+        return data!=null && data.endsWith("waterlogged=false]") && SLAB.matcher(data).matches();
+    }
+    static boolean wetSlab(String data) {
+        return data!=null && data.endsWith("waterlogged=true]") && SLAB.matcher(data).matches();
+    }
+    static boolean drainedSlab(String wet,String dry) {
+        return wetSlab(wet) && wet.replace("waterlogged=true","waterlogged=false").equals(dry);
     }
 
     static boolean air(String data) {
@@ -120,14 +138,17 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
 
     @Override public boolean canWrite(Change change) {
         Block target=block(change.cell());
-        if (target==null || level(change.expected())<0) return false;
+        if (target==null) return false;
+        if (drainedSlab(change.expected(),change.replacement())) return target.getBlockData().getAsString().equals(change.expected());
+        if (level(change.expected())<0) return false;
         if (air(change.replacement())) return true;
         return washable(change.replacement()) && supportedWashout(target,change.replacement());
     }
 
     @Override public void write(Cell cell,String replacement) {
         Block block=block(cell);
-        if (block==null || !(air(replacement) || washable(replacement) && supportedWashout(block,replacement)))
+        if (block==null || !(air(replacement) || washable(replacement) && supportedWashout(block,replacement)
+            || drainedSlab(block.getBlockData().getAsString(),replacement)))
             throw new IllegalStateException("Water rollback position became unsafe.");
         block.setBlockData(Bukkit.createBlockData(replacement),false);
     }

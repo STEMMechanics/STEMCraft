@@ -4,6 +4,8 @@ import dev.stemcraft.api.STEMCraftAPI;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryAction;
+import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.inventory.InventoryView;
 
@@ -25,7 +27,7 @@ final class JournalInventoryTransfers {
     private final Map<UUID,CursorWitness> cursor=new HashMap<>();
     private final Map<Long,Verified> verified=new HashMap<>();
 
-    private record CursorWitness(JournalPlayerTransfer.Pending start,InventoryView view,long expires,
+    record CursorWitness(JournalPlayerTransfer.Pending start,InventoryView view,long expires,
                                  BooleanSupplier healthy,Runnable flush,boolean closing) {}
 
     record Verified(long operation,long expires,Player session,JournalPlayerTransfer.Transfer material) {}
@@ -35,10 +37,30 @@ final class JournalInventoryTransfers {
         this.store=store;
     }
 
-    void click(InventoryClickEvent event,boolean isolated,BooleanSupplier healthy,Runnable flush) {
+    /** Preserve only the proven witness for this one immediately following stock collection click. */
+    CursorWitness beforeCollection(InventoryClickEvent event) {
+        if (!(event.getWhoClicked() instanceof Player player) || event.isCancelled()
+            || event.getAction()!=InventoryAction.COLLECT_TO_CURSOR || event.getClick()!=ClickType.DOUBLE_CLICK
+            || event.getRawSlot()<0 || event.getRawSlot()>=27
+            || event.getClickedInventory()!=event.getView().getTopInventory()) return null;
+        var witness=cursor.get(player.getUniqueId());
+        if (witness==null || witness.start().source()!=JournalPlayerTransfer.Side.CURSOR_CLOSE
+            || witness.closing() || witness.view()!=event.getView() || witness.expires()<System.currentTimeMillis()
+            || !witness.healthy().getAsBoolean()) return null;
+        try {
+            return JournalPlayerTransfer.verifyCursorAtClose(witness.start()) ? witness : null;
+        } catch (RuntimeException unsafe) { return null; }
+    }
+
+    void click(InventoryClickEvent event,boolean isolated,BooleanSupplier healthy,Runnable flush,CursorWitness collection) {
         if (!(event.getWhoClicked() instanceof Player player)) return;
         playerChanged(player.getUniqueId());
         cursor.values().removeIf(witness -> witness.expires()<System.currentTimeMillis());
+        if (collection!=null && healthy.getAsBoolean() && pending.size()+cursor.size()<MAX_CANDIDATES) {
+            cursor.put(player.getUniqueId(),new CursorWitness(JournalPlayerTransfer.collecting(collection.start()),
+                collection.view(),collection.expires(),healthy,flush,false));
+            return;
+        }
         if (!isolated || !healthy.getAsBoolean() || pending.size()+cursor.size()>=MAX_CANDIDATES) return;
         try {
             JournalPlayerTransfer.begin(event).ifPresent(start -> {

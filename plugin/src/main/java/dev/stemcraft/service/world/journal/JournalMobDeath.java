@@ -2,6 +2,7 @@ package dev.stemcraft.service.world.journal;
 
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.entity.Entity;
@@ -10,6 +11,9 @@ import org.bukkit.entity.ExperienceOrb;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Mob;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.Zombie;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.entity.ItemSpawnEvent;
@@ -26,7 +30,7 @@ import java.util.UUID;
 final class JournalMobDeath {
     private static final NamespacedKey LOOT=new NamespacedKey("stemcraft","journal_mob_loot");
     private static final int LIMIT=128, TTL=2400, MAX_LOOT=16;
-    private record Alive(EntitySnapshot snapshot,Location at,int tick,UUID killer,String damageType) {}
+    private record Alive(EntitySnapshot snapshot,Location at,int tick,UUID killer,String damageType,List<String> gear) {}
     record Loot(UUID entity,String item) {}
     record Orb(UUID entity,int value,int count) {}
     record Ready(UUID mob,EntitySnapshot snapshot,Location at,List<Loot> loot,List<Orb> orbs) {}
@@ -50,36 +54,75 @@ final class JournalMobDeath {
         UUID id=event.getEntity().getUniqueId();
         snapshots.remove(id);
         if (!(event.getEntity() instanceof Mob mob)
-            || !plainMob(mob) || event.getFinalDamage()<mob.getHealth() || mob.getHealth()<=0
+            || event.getFinalDamage()<mob.getHealth() || mob.getHealth()<=0
             || !(event.getDamageSource().getCausingEntity() instanceof Player killer)) return;
-        snapshots.values().removeIf(a -> a.tick()!=tick);
-        if (snapshots.size()>=LIMIT) return;
-        EntitySnapshot snapshot=mob.createSnapshot();
-        if (snapshot!=null && snapshot.getAsString().length()<=8192)
-            snapshots.put(id,new Alive(snapshot,mob.getLocation(),tick,killer.getUniqueId(),
-                event.getDamageSource().getDamageType().getKey().toString()));
+        try {
+            List<String> gear=eligibleGear(mob);
+            if (gear==null) return;
+            snapshots.values().removeIf(a -> a.tick()!=tick);
+            if (snapshots.size()>=LIMIT) return;
+            EntitySnapshot snapshot=mob.createSnapshot();
+            String data=snapshot==null ? null : snapshot.getAsString();
+            if (data!=null && !data.isEmpty() && data.length()<=8192)
+                snapshots.put(id,new Alive(snapshot,mob.getLocation(),tick,killer.getUniqueId(),
+                    event.getDamageSource().getDamageType().getKey().toString(),gear));
+        } catch (RuntimeException | LinkageError unsupported) {
+            // Leave the death searchable, but do not infer an inventory or snapshot.
+        }
     }
 
-    // Only ordinary passive mobs with no relationships or plugin-owned state. Other death events are still searchable.
-    private static boolean plainMob(Mob mob) {
-        return switch(mob.getType()) {
-            case COW, PIG, SHEEP, CHICKEN, RABBIT, MOOSHROOM -> eligibleNatural(mob);
+    // Only ordinary mobs with no relationships or plugin-owned state. Other death events remain searchable.
+    private static List<String> eligibleGear(Mob mob) {
+        boolean hostile=switch(mob.getType()) {
+            case ZOMBIE,HUSK,SKELETON,STRAY -> true;
+            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM -> false;
+            default -> { yield false; }
+        };
+        if (!hostile && switch(mob.getType()) {
+            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM -> false;
+            default -> true;
+        }) return null;
+        if (mob.isInsideVehicle() || !mob.getPassengers().isEmpty() || mob.isLeashed()
+            || !mob.getPersistentDataContainer().isEmpty() || !mob.getActivePotionEffects().isEmpty()
+            || !mob.getScoreboardTags().isEmpty()) return null;
+        if (mob instanceof org.bukkit.entity.Steerable ride && ride.hasSaddle()) return null;
+        if (mob instanceof Zombie zombie && (zombie.isBaby() || zombie.isConverting())) return null;
+        if (mob instanceof org.bukkit.entity.Skeleton skeleton && skeleton.isConverting()) return null;
+        var equipment=mob.getEquipment();
+        if (equipment==null) return hostile ? null : List.of();
+        var gear=new ArrayList<String>();
+        for (var slot:EquipmentSlot.values()) {
+            var item=equipment.getItem(slot);
+            if (item==null || item.getType().isAir()) continue;
+            if (!hostile || item.getAmount()!=1 || item.hasItemMeta() || !allowedGear(slot,item.getType())) return null;
+            gear.add(bytes(item));
+        }
+        return List.copyOf(gear);
+    }
+
+    private static boolean allowedGear(EquipmentSlot slot,Material material) {
+        return switch(slot) {
+            case HAND,OFF_HAND -> material==Material.IRON_SWORD || material==Material.IRON_SHOVEL || material==Material.BOW;
+            case HEAD -> material==Material.IRON_HELMET || material==Material.CHAINMAIL_HELMET || material==Material.GOLDEN_HELMET;
+            case CHEST -> material==Material.IRON_CHESTPLATE || material==Material.CHAINMAIL_CHESTPLATE || material==Material.GOLDEN_CHESTPLATE;
+            case LEGS -> material==Material.IRON_LEGGINGS || material==Material.CHAINMAIL_LEGGINGS || material==Material.GOLDEN_LEGGINGS;
+            case FEET -> material==Material.IRON_BOOTS || material==Material.CHAINMAIL_BOOTS || material==Material.GOLDEN_BOOTS;
             default -> false;
         };
     }
 
-    private static boolean eligibleNatural(Mob mob) {
-        if (mob.isInsideVehicle() || !mob.getPassengers().isEmpty() || mob.isLeashed()
-            || !mob.getPersistentDataContainer().isEmpty() || !mob.getActivePotionEffects().isEmpty()
-            || !mob.getScoreboardTags().isEmpty()) return false;
-        if (mob instanceof org.bukkit.entity.Steerable ride && ride.hasSaddle()) return false;
-        var equipment=mob.getEquipment();
-        if (equipment==null) return true;
-        for(var slot:org.bukkit.inventory.EquipmentSlot.values())
-            if (slot!=org.bukkit.inventory.EquipmentSlot.BODY && slot!=org.bukkit.inventory.EquipmentSlot.SADDLE) {
-                var item=equipment.getItem(slot);
-                if (item!=null && !item.getType().isAir()) return false;
-            }
+    /** One originally equipped stack must account for one actual drop; reject edits, absence, and quantity changes. */
+    static boolean gearAccountedFor(List<String> gear,List<ItemStack> drops) {
+        if (gear.isEmpty()) return true;
+        var available=new HashMap<String,Integer>();
+        for (var drop:drops) {
+            if (!drop.getType().isAir() && !drop.hasItemMeta()) available.merge(bytes(drop),1,Integer::sum);
+        }
+        for (String stack:gear) {
+            int count=available.getOrDefault(stack,0);
+            if (count<1) return false;
+            available.put(stack,count-1);
+        }
         return true;
     }
 
@@ -95,7 +138,7 @@ final class JournalMobDeath {
         markers.values().removeIf(mark -> !deaths.containsKey(mark.mob()));
         int count=event.getDrops().size();
         int xp=event.getDroppedExp();
-        if (deaths.size()>=LIMIT || count>MAX_LOOT || xp<0 || xp>32) return;
+        if (deaths.size()>=LIMIT || count>MAX_LOOT || xp<0 || xp>32 || !gearAccountedFor(alive.gear(),event.getDrops())) return;
         var marked=new ArrayList<org.bukkit.inventory.ItemStack>();
         var pending=new HashMap<String,Mark>();
         for (var drop:event.getDrops()) {

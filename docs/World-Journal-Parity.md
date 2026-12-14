@@ -25,17 +25,22 @@ rollback row count is not evidence that the blocks were restored.
 | Two observed buckets overlap in a straight enclosed basin | CoreProtect left the second source in place but left three cells dry at the fixture checkpoint | Basin rollback retained the second source and restored all five water levels to the single-source vanilla result. Opening a wall after preview caused refusal without any rollback writes |
 | Two buckets overlap in a 12-cell branched enclosed pool | A straight basin comparison is listed above; not compared for this branch | Matched all 12 cells against an independent single-source Paper control, including drying the branch tip beyond reach. A breached wall refused at confirmation |
 | Three observed bucket sources in one enclosed pool | Not compared for three sources | Native rollback kept both other sources and matched the exact separate two-source control in all 12 cells |
+| Direct bucket waterlogging of top/bottom oak slabs, with connected channel flow | Not compared with CoreProtect for slabs | Native bucket placement and journal rollback matched vanilla bucket withdrawal for both slab orientations and every observed channel cell |
+| Middle source with two adjacent surviving sources | Not compared with CoreProtect for source conversion | Native Paper recreated the selected source with conversion enabled, so preview refused. With conversion disabled, journal output matched vanilla levels |
 | Other overlapping sources | Not claimed | The isolated-spill command still refuses mixed sources, and basin rollback refuses geometry it cannot prove |
 | Hopper push | Native container command removed destination item without restoring the source in the fixture | Existing verified paired-transfer guard maintains total; no attempt to reproduce item loss |
 | TNT destroys one chest | Block-only restore re-creates an empty shell; follow-up container restore can duplicate contents while original drops remain | Native zero-yield fixture restored the empty 27-slot shell without changing the five original ingots or their drop entity UUID; default-yield TNT remains unsupported |
 | Interrupted plain-block rollback across restart | Not compared; this recovery lock is a standalone journal safeguard | Explicitly cancel a recent proved plain-block intent, restore only the applied cells, flush the world save and audit releasing the lock. Player, tile and drop recovery stays locked |
 | FAWE same-shape plain sign paste | Reference parity not yet assessed for FAWE tiles | Real FAWE 2.16.3 paste on Paper 26.3-273 produced one reversible SQLite row. Audit rollback/confirm restored both plain text faces, dye, glow and wax and recorded completion |
 | One Survival player ↔ chest shift-click | Not compared for player-held inventory; the earlier hopper fixture only covered containers | Real Paper player and chest Inventories with a synthetic accepted click: both directions conserved exact named items through audit preview/confirm. A later edit revoked the witness even when the slot bytes changed back |
+| Shift-click filling two partial stacks and a new slot | Native chest rollback restored 15 named items without debiting the player's existing 140 | Native two-sided rollback conserved the original total and restored exact source/destination slots in both directions |
+| Double-click collection from three slots in one ordinary chest | Not compared for this cursor lifecycle | Native click and normal close restored 12+7+13 named items to the original slots. Collections that also took player stock refused |
 | Survival player ↔ single chest number-key swap | Not compared for this player inventory case | Paper's real packet handler with an embedded player performed a number-key swap; journal preview and confirm restored both named stacks exactly and left an unrelated slot unchanged. Offhand was tested separately below |
 | FAWE same-shape styled literal sign paste | Not compared for styled FAWE tiles | Native FAWE/SQLite preview and confirm restored nested literal text, named and RGB colours, explicit decorations, both faces, dye, glow and wax. Interactive/filter differences and unknown styles remain blocked |
 | Exact hotbar or offhand chest swaps, including an empty slot | Not compared for this player inventory case | Actual native packet handling and SQLite preview/confirm restored five occupied/empty slot variants, preserving exact named items and unrelated slots |
 | Deliberate mob spawn and observed death | CoreProtect includes entity history and some entity restoration | Native Paper entity audit found one egg-reason cow spawn and its later death under the same UUID, ignoring a natural-spawn decoy. See the separate bounded removal command below |
 | One recently killed named red sheep with native loot and XP | Restored its name and colour, but reset health and AI and left original meat, wool and XP untouched | Native Paper restored the original name, colour, pre-hit health and AI, then reclaimed only the original loot and XP. If loot disappeared after preview, the command refused |
+| One adult equipped zombie killed by a player | Not compared for this equipment case | Native Paper restored health, name, AI, speed, and exact sword and helmet, and recovered the original item and XP entities. If the sword disappeared after preview, no mob spawned and remaining loot was untouched |
 | Whole stack picked up from one chest and returned to an empty slot on normal close | Not compared for this specific cursor lifecycle | Actual Paper menu packets and SQLite confirmation restored the exact named stack. Merges, intervening clicks, and plugin-triggered close all remained audit-only |
 
 ## Removing a witnessed mob spawn
@@ -60,9 +65,10 @@ recent player-caused death with exact pre-hit and uncollected loot evidence.
 The Mob audit page links to the preview when one is available. Confirmation
 restores a new entity with the saved state and does not return items to the
 player. The UUID changes. It reclaims the original item and XP entities only;
-picked-up, merged, missing or changed rewards fail closed. Scope is a small
-set of passive mobs without equipment, passengers, effects or plugin data.
-The live test uses an ordinary sheep with a name, colour and AI setting.
+picked-up, merged, missing or changed rewards fail closed. Scope is a small set of passive and hostile mobs without passengers,
+conversions, effects or plugin data. Ordinary hostile gear is allowed only
+when every equipped item was observed as a separately accounted original
+drop. The live fixtures cover a sheep and an equipped adult zombie.
 An unresolved restore keeps the world rollback lock and reports its mob IDs.
 If Paper saved a completed restore, or explicitly rejected a spawn before
 anything was written and the original rewards were verified intact, the

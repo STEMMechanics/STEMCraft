@@ -299,7 +299,7 @@ public final class WorldJournal {
         events.register(PlayerBucketFillEvent.class,e -> observe(e.getPlayer(),"bucket-fill",List.of(e.getBlock().getState())),EventPriority.MONITOR,true);
         events.register(PlayerBucketEmptyEvent.class,e -> {
             Block target=e.getBlock();
-            boolean fresh=target.getType().isAir();
+            boolean fresh=target.getType().isAir() || JournalWaterRollback.drySlab(target.getBlockData().getAsString());
             var actor=waterActor(e.getPlayer());
             var targetCell=waterCell(target);
             waterOrigins.forget(targetCell);
@@ -315,13 +315,14 @@ public final class WorldJournal {
                 if (player!=null) playerTransfers.playerChanged(player.getUniqueId());
                 return;
             }
+            var collection=playerTransfers.beforeCollection(e);
             var states=inventory(e.getView().getTopInventory());
             observe(player,"container-click",states);
             if (player!=null) {
                 World world=player.getWorld();
                 var position=states.size()==1 ? snapshotCell(states.getFirst()) : null;
                 playerTransfers.click(e,position!=null && Integer.valueOf(1).equals(observed.get(position)),
-                    () -> ready && !failed && matches(world),this::flush);
+                    () -> ready && !failed && matches(world),this::flush,collection);
             }
         },EventPriority.MONITOR,false);
         events.register(InventoryCloseEvent.class,playerTransfers::close,EventPriority.MONITOR,true);
@@ -691,9 +692,9 @@ public final class WorldJournal {
         if (!ready || failed || !matches(target.getWorld())) return;
         JournalWaterOrigins.Origin attributed=null;
         long now=System.currentTimeMillis();
-        boolean washesBlock=source.getType()==Material.WATER
-            && JournalWaterRollback.washable(target.getBlockData().getAsString());
-        if (source.getType()==Material.WATER && (target.getType().isAir() || washesBlock)) {
+        boolean fluid=source.getType()==Material.WATER || JournalWaterRollback.wetSlab(source.getBlockData().getAsString());
+        boolean washesBlock=fluid && JournalWaterRollback.washable(target.getBlockData().getAsString());
+        if (fluid && (target.getType().isAir() || washesBlock)) {
             attributed=waterOrigins.flowOrigin(waterCell(source),waterCell(target),now);
         } else {
             waterOrigins.boundary(waterCell(source),waterCell(target),now);
@@ -1965,6 +1966,7 @@ public final class WorldJournal {
             case HOTBAR_SWAP -> "hotbar swap (key "+(move.sourceSlot()%9+1)+", chest slot "+(move.sourceSlot()/9+1)+")";
             case OFFHAND_SWAP -> "offhand swap (chest slot "+(move.sourceSlot()+1)+")";
             case CURSOR_CLOSE -> "whole chest pickup returned on close";
+            case COLLECT_CLOSE -> "multi-slot chest collection returned on close";
             default -> "transfer";
         };
         ctx.info("Inventory preview: reverse one verified "+kind+" between "+checked.session().getName()+" and chest at "
