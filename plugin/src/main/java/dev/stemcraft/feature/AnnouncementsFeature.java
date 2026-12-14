@@ -494,7 +494,7 @@ public class AnnouncementsFeature extends BaseFeature {
         for (String line : definition.lines()) {
             String rendered = render(prefix + line, recipient, workshop, online);
             if (rendered.isBlank()) continue;
-            if (recipient == null) api.messages().broadcast(rendered);
+            if (recipient == null) broadcastToReadyPlayers(rendered);
             else api.messages().send(recipient, rendered);
         }
         if (definition.workshopPromotion() && workshop != null) {
@@ -503,10 +503,21 @@ public class AnnouncementsFeature extends BaseFeature {
         return true;
     }
 
+    private void broadcastToReadyPlayers(String message) {
+        var check = STEMCraft.getPlugin().firstJoin();
+        List<Player> busy = new ArrayList<>();
+        if (check != null) {
+            for (Player player : Bukkit.getOnlinePlayers()) {
+                if (check.hasActiveSession(player.getUniqueId())) busy.add(player);
+            }
+        }
+        api.messages().broadcast(message, busy);
+    }
+
     private void sendWorkshopAccessInstructions(@Nullable WorkshopService service, @NotNull Workshop workshop,
                                                 @Nullable Player recipient, int online) {
         for (String rendered : renderWorkshopAccessInstructions(service, workshop, recipient, online)) {
-            if (recipient == null) api.messages().broadcast(rendered);
+            if (recipient == null) broadcastToReadyPlayers(rendered);
             else api.messages().send(recipient, rendered);
         }
     }
@@ -609,27 +620,35 @@ public class AnnouncementsFeature extends BaseFeature {
         api.events().register(PlayerJoinEvent.class, event -> {
             if (!enabled || !joinEnabled) return;
             Player player = event.getPlayer();
-            PlayerLoginMessageServiceImpl loginMessages = STEMCraft.getPlugin().playerLoginMessages();
-            long loginDelayTicks = loginMessages.open(player, joinDelaySeconds * 20L);
-            loginMessages.queue(
-                player,
-                PlayerLoginMessageServiceImpl.Priority.WELCOME,
-                "welcome",
-                recipient -> {
-                    if (!enabled || !joinEnabled || !recipient.isOnline()) return;
-                    broadcast(new AnnouncementDefinition("join",
-                            recipient.hasPlayedBefore() ? returningJoinMessage : firstTimeJoinMessage,
-                            true, 0L, null, null, "message", WorkshopFilter.NONE, false), recipient);
-                }
-            );
-            scheduleUpcomingWorkshop(player, loginDelayTicks);
-            scheduleActiveWorkshop(player, loginDelayTicks);
+            boolean returning = player.hasPlayedBefore();
+            var check = STEMCraft.getPlugin().firstJoin();
+            if (check != null && check.deferAnnouncements(player, () -> queueJoinMessages(player, returning))) return;
+            queueJoinMessages(player, returning);
         });
         api.events().register(PlayerQuitEvent.class, event -> {
             UUID playerId = event.getPlayer().getUniqueId();
             cancelUpcomingWorkshopJoinTask(playerId);
             cancelActiveWorkshopJoinTask(playerId);
         });
+    }
+
+    private void queueJoinMessages(Player player, boolean returning) {
+        if (!enabled || !joinEnabled || !player.isOnline()) return;
+        PlayerLoginMessageServiceImpl loginMessages = STEMCraft.getPlugin().playerLoginMessages();
+        long loginDelayTicks = loginMessages.open(player, joinDelaySeconds * 20L);
+        loginMessages.queue(
+            player,
+            PlayerLoginMessageServiceImpl.Priority.WELCOME,
+            "welcome",
+            recipient -> {
+                if (!enabled || !joinEnabled || !recipient.isOnline()) return;
+                broadcast(new AnnouncementDefinition("join",
+                        returning ? returningJoinMessage : firstTimeJoinMessage,
+                        true, 0L, null, null, "message", WorkshopFilter.NONE, false), recipient);
+            }
+        );
+        scheduleUpcomingWorkshop(player, loginDelayTicks);
+        scheduleActiveWorkshop(player, loginDelayTicks);
     }
 
     private void cancelJoinTasks() {

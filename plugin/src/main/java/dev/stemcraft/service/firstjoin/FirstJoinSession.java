@@ -1,6 +1,8 @@
 package dev.stemcraft.service.firstjoin;
 
-import org.bukkit.Location;
+import net.kyori.adventure.bossbar.BossBar;
+import net.kyori.adventure.text.Component;
+import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.UUID;
@@ -9,22 +11,50 @@ public final class FirstJoinSession {
     private final UUID playerId;
     private int expectedAnswer;
     private int attemptsRemaining;
-    private long expiresAt;
-    private final Location initialLocation;
+    private final long expiresAt;
+    private final long duration;
+    private final BossBar bar = BossBar.bossBar(Component.empty(), 1f, BossBar.Color.YELLOW, BossBar.Overlay.PROGRESS);
+    private boolean visible;
+    private boolean reminded;
     private String prompt;
+    private Runnable announcements;
 
-    public FirstJoinSession(@NotNull UUID playerId,
-                               int expectedAnswer,
-                               int attemptsRemaining,
-                               long expiresAt,
-                               @NotNull Location initialLocation,
-                               @NotNull String prompt) {
+    FirstJoinSession(UUID playerId, FirstJoinQuestion question, int attempts, long now, long duration) {
         this.playerId = playerId;
-        this.expectedAnswer = expectedAnswer;
-        this.attemptsRemaining = attemptsRemaining;
-        this.expiresAt = expiresAt;
-        this.initialLocation = initialLocation.clone();
-        this.prompt = prompt;
+        this.attemptsRemaining = attempts;
+        this.duration = duration;
+        this.expiresAt = now + duration;
+        setQuestion(question);
+    }
+
+    void updateBar(Player player, Component label, long remainingMillis) {
+        bar.name(label);
+        bar.progress(Math.clamp((float) remainingMillis / duration, 0f, 1f));
+        bar.color(remainingMillis <= 30_000L ? BossBar.Color.RED : BossBar.Color.YELLOW);
+        if (!visible) {
+            player.showBossBar(bar);
+            visible = true;
+        }
+    }
+
+    void hideBar(Player player) {
+        if (visible) player.hideBossBar(bar);
+        visible = false;
+    }
+
+    boolean reminderDue(long remainingMillis) {
+        if (reminded || remainingMillis > Math.min(30_000L, duration / 2)) return false;
+        reminded = true;
+        return true;
+    }
+
+    void deferAnnouncements(Runnable action) {
+        announcements = action;
+    }
+
+    void releaseAnnouncements() {
+        if (announcements != null) announcements.run();
+        announcements = null;
     }
 
     public @NotNull UUID playerId() {
@@ -43,10 +73,6 @@ public final class FirstJoinSession {
         return expiresAt;
     }
 
-    public @NotNull Location initialLocation() {
-        return initialLocation.clone();
-    }
-
     public @NotNull String prompt() {
         return prompt;
     }
@@ -56,24 +82,11 @@ public final class FirstJoinSession {
         this.prompt = question.prompt();
     }
 
-    void updateInitialLocation(@NotNull Location location) {
-        this.initialLocation.setWorld(location.getWorld());
-        this.initialLocation.setX(location.getX());
-        this.initialLocation.setY(location.getY());
-        this.initialLocation.setZ(location.getZ());
-        this.initialLocation.setYaw(location.getYaw());
-        this.initialLocation.setPitch(location.getPitch());
-    }
-
     void decrementAttempts() {
         this.attemptsRemaining = Math.max(0, this.attemptsRemaining - 1);
     }
 
     boolean isExpired(long nowMillis) {
         return nowMillis >= expiresAt;
-    }
-
-    void extendExpiry(long expiresAt) {
-        this.expiresAt = expiresAt;
     }
 }

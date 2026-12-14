@@ -457,6 +457,10 @@ public class CustomPortals extends BaseFeature {
     }
 
     private void handlePlayerMove(@NotNull PlayerMoveEvent event) {
+        // Instant portals bypass PlayerPortalEvent. Let players walk around the hub
+        // without starting travel or recording a destination during verification.
+        var check = STEMCraft.getPlugin().firstJoin();
+        if (check != null && check.hasActiveSession(event.getPlayer().getUniqueId())) return;
         if (survival != null && survival.move(event)) return;
         if (!instantTeleport || event.getTo() == null) {
             return;
@@ -475,6 +479,11 @@ public class CustomPortals extends BaseFeature {
     }
 
     private void handlePortalEvent(@NotNull PlayerPortalEvent event) {
+        var check = STEMCraft.getPlugin().firstJoin();
+        if (check != null && check.hasActiveSession(event.getPlayer().getUniqueId())) {
+            event.setCancelled(true);
+            return;
+        }
         if (survival != null && survival.portal(event)) return;
         if (event.getCause() != org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.NETHER_PORTAL) {
             return;
