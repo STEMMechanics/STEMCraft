@@ -69,7 +69,7 @@ public final class FaweSignIntegration extends JavaPlugin {
         for (var batch:batches) for (var cell:batch.cells())
             if (cell.x()==35 && cell.y()==y && cell.z()==35 && cell.reversible()) row=cell;
         if (row==null && attempts++<15) { later(); return; }
-        if (row==null || !gaps.isEmpty() || WorldEditTileSnapshot.verifyFaweSign(world.getUID(),row).isEmpty())
+        if (row==null || !gaps.isEmpty() || WorldEditTileSnapshot.verifyFaweTile(world.getUID(),row).isEmpty())
             throw new AssertionError("FAWE before/final sign wasn't verified: "+gaps);
         var block=world.getBlockAt(35,y,35);
         var old=WorldEditTileSnapshot.decode(row.beforeMetadata());

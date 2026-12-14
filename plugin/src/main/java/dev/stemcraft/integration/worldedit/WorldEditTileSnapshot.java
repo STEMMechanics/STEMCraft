@@ -8,8 +8,10 @@ import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
 import org.bukkit.DyeColor;
 import org.bukkit.block.BlockState;
+import org.bukkit.block.Banner;
 import org.bukkit.block.Chest;
 import org.bukkit.block.Sign;
+import org.bukkit.block.Skull;
 import org.bukkit.block.TileState;
 import org.bukkit.block.sign.Side;
 import org.bukkit.inventory.ItemStack;
@@ -59,10 +61,9 @@ public final class WorldEditTileSnapshot {
         return capture(world.getBlockAt(x,y,z).getState());
     }
 
-    /** Main-thread proof that the queued final sign actually reached the block. */
-    public static Optional<String> verifyFaweSign(UUID world,WorldEditJournalBridge.Cell cell) {
-        if (!Bukkit.isPrimaryThread() || !cell.before().equals(cell.after()) || !isSign(cell.beforeMetadata())
-            || !isSign(cell.afterMetadata())) return Optional.empty();
+    /** Main-thread proof that the queued final tile actually reached the block. */
+    public static Optional<String> verifyFaweTile(UUID world,WorldEditJournalBridge.Cell cell) {
+        if (!Bukkit.isPrimaryThread() || !cell.before().equals(cell.after()) || !sameSupportedTile(cell.before(),cell.beforeMetadata(),cell.afterMetadata())) return Optional.empty();
         try {
             var actual=at(world,cell.x(),cell.y(),cell.z()).orElse(null);
             if (actual==null || !Arrays.equals(actual.metadata(),cell.afterMetadata())
@@ -80,6 +81,10 @@ public final class WorldEditTileSnapshot {
         if (!tile.getPersistentDataContainer().isEmpty()) return Optional.empty();
         if (tile instanceof Sign sign)
             return signState(sign).map(bytes -> new Sample(block,bytes));
+        if (tile instanceof Banner banner)
+            return BannerSnapshot.capture(banner).map(bytes -> new Sample(block,bytes));
+        if (tile instanceof Skull skull && playerHead(block))
+            return SkullSoundSnapshot.capture(skull).map(bytes -> new Sample(block,bytes));
         if (tile instanceof Chest chest
             && chest.getBlockData() instanceof org.bukkit.block.data.type.Chest shape
             && shape.getType()==org.bukkit.block.data.type.Chest.Type.SINGLE
@@ -93,7 +98,49 @@ public final class WorldEditTileSnapshot {
 
     static boolean candidate(String block) {
         String material=block.split("\\[",2)[0].toLowerCase(Locale.ROOT);
-        return material.endsWith("_sign") || material.equals("minecraft:chest") || material.equals("minecraft:trapped_chest");
+        return supportsSameBlockEdit(block) || material.equals("minecraft:chest") || material.equals("minecraft:trapped_chest");
+    }
+
+    static boolean supportsSameBlockEdit(String block) {
+        String material=block.split("\\[",2)[0];
+        return material.startsWith("minecraft:") && (material.endsWith("_sign") || material.endsWith("_banner") || playerHead(block));
+    }
+
+    private static boolean playerHead(String block) {
+        String material=block.split("\\[",2)[0];
+        return material.equals("minecraft:player_head") || material.equals("minecraft:player_wall_head");
+    }
+
+    public static boolean isTypedTile(byte[] data) {
+        return isSign(data) || BannerSnapshot.isFormat(data) || SkullSoundSnapshot.isFormat(data);
+    }
+
+    public static boolean sameSupportedTile(String block,byte[] before,byte[] after) {
+        if (!supportsSameBlockEdit(block)) return false;
+        String material=block.split("\\[",2)[0];
+        if (playerHead(block)) return SkullSoundSnapshot.isFormat(before) && SkullSoundSnapshot.isFormat(after);
+        return material.endsWith("_banner") ? BannerSnapshot.isFormat(before) && BannerSnapshot.isFormat(after)
+            : isSign(before) && isSign(after);
+    }
+
+    static byte[] readFaweTile(String block,Object tag) throws ReflectiveOperationException {
+        if (playerHead(block)) return FaweSkullSoundSnapshot.read(tag);
+        return block.split("\\[",2)[0].endsWith("_banner") ? FaweBannerSnapshot.read(tag) : FaweSignSnapshot.read(tag);
+    }
+
+    public static Optional<byte[]> typedTileState(BlockState state) {
+        if (state instanceof Sign sign) return signState(sign);
+        if (state instanceof Banner banner) return BannerSnapshot.capture(banner);
+        if (state instanceof Skull skull && playerHead(state.getBlockData().getAsString())) return SkullSoundSnapshot.capture(skull);
+        return Optional.empty();
+    }
+
+    public static void restoreTypedTile(BlockState state,byte[] data) {
+        if (state instanceof Sign sign && isSign(data)) restoreSign(sign,data);
+        else if (state instanceof Banner banner && BannerSnapshot.isFormat(data)) BannerSnapshot.restore(banner,data);
+        else if (state instanceof Skull skull && playerHead(state.getBlockData().getAsString())
+            && SkullSoundSnapshot.isFormat(data)) SkullSoundSnapshot.restore(skull,data);
+        else throw new IllegalStateException("Tile no longer matches the journal snapshot.");
     }
 
     public static Optional<byte[]> signState(Sign sign) {

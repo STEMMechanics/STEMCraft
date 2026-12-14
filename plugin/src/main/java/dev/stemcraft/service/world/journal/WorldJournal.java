@@ -100,7 +100,7 @@ public final class WorldJournal {
     private record ApprovedReclaim(UUID id,long expires,JournalSurvivalBreak.Candidate candidate) {}
     private final Map<ApprovalKey,ApprovedReclaim> reclaimApprovals=new HashMap<>();
     private record ApprovedRecovery(UUID id,long expires,JournalPlainRecovery.Candidate candidate,
-                                    JournalMobSettlement.Receipt mob,JournalDropSettlement.Candidate drop) {}
+                                    JournalMobSettlement.Receipt mob,JournalDropSettlement.Candidate drop,JournalPlayerSettlement.Candidate player) {}
     private final Map<ApprovalKey,ApprovedRecovery> recoveryApprovals=new HashMap<>();
     private record ApprovedPiston(UUID id,long operation,long expires,JournalPistonRollback.Candidate candidate) {}
     private final Map<ApprovalKey,ApprovedPiston> pistonApprovals=new HashMap<>();
@@ -320,8 +320,9 @@ public final class WorldJournal {
             observe(player,"container-click",states);
             if (player!=null) {
                 World world=player.getWorld();
-                var position=states.size()==1 ? snapshotCell(states.getFirst()) : null;
-                playerTransfers.click(e,position!=null && Integer.valueOf(1).equals(observed.get(position)),
+                boolean isolated=!states.isEmpty() && states.size()<=2
+                    && states.stream().allMatch(state -> Integer.valueOf(1).equals(observed.get(snapshotCell(state))));
+                playerTransfers.click(e,isolated,
                     () -> ready && !failed && matches(world),this::flush,collection);
             }
         },EventPriority.MONITOR,false);
@@ -476,10 +477,10 @@ public final class WorldJournal {
                         boolean fenced=batch.world().equals(alreadyFenced);
                         try (var permit=fenced ? null : externalQueue.tryRollback(batch.world())) {
                             var verified=!fenced && permit==null ? java.util.Optional.<String>empty()
-                                : WorldEditTileSnapshot.verifyFaweSign(batch.world(),cell);
+                                : WorldEditTileSnapshot.verifyFaweTile(batch.world(),cell);
                             if (verified.isEmpty() || observed.containsKey(new Cell(batch.world(),cell.x(),cell.y(),cell.z()))) {
                                 if (externalGaps.add(batch.world()))
-                                    api.messages().warn("FAWE sign state could not be verified. World audit rollback paused.");
+                                    api.messages().warn("FAWE tile state could not be verified. World audit rollback paused.");
                                 continue;
                             }
                             if (!Arrays.equals(cell.beforeMetadata(),cell.afterMetadata()))
@@ -1330,21 +1331,27 @@ public final class WorldJournal {
         String label, hover;
         if (mob) {
             var receipt=JournalMobSettlement.preview(api,world);
-            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,receipt,null));
+            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,receipt,null,null));
             ctx.info(receipt.state()==JournalMobSettlement.State.SAVED
                 ? "Mob restore saved. Confirm to finish its audit record. No world changes."
                 : "Mob spawn cancelled. Confirm to record the cancellation. No world changes.");
             label="[Finish recovery]";
             hover="Finish the audit record and release the lock without changing the world";
+        } else if (recovery!=null && recovery.player()!=null) {
+            var proof=JournalPlayerSettlement.preview(api,store,world);
+            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,null,null,proof));
+            ctx.info("Player and chest inventories match the saved result. Finish the audit without moving items.");
+            label="[Finish recovery]";
+            hover="Release the saved inventory recovery without changing items";
         } else if (recovery!=null && recovery.drops()>0) {
             var proof=JournalDropSettlement.preview(api,store,world);
-            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,null,proof));
+            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,null,proof,null));
             ctx.info("Block restore and item reclaim saved. Finish the audit without changing the world.");
             label="[Finish recovery]";
             hover="Record the saved world outcome and release the recovery lock";
         } else {
             var candidate=JournalPlainRecovery.preview(store,world);
-            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,candidate,null,null));
+            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,candidate,null,null,null));
             ctx.info("Cancel interrupted rollback "+candidate.record().id()+": restore "+candidate.writes()
                 +" of "+candidate.evidence().size()+" original block positions, then save the world.");
             label="[Cancel interrupted rollback]";
@@ -1373,6 +1380,12 @@ public final class WorldJournal {
             JournalDropSettlement.reconcile(api,store,world,saved.drop(),ctx.getSenderName(),
                 player==null?null:player.getUniqueId(),player==null?null:player.getGameMode().name());
             ctx.info("Item recovery recorded. Lock cleared; no world changes.");
+            return;
+        }
+        if (saved.player()!=null) {
+            JournalPlayerSettlement.reconcile(api,store,world,saved.player(),ctx.getSenderName(),
+                player==null?null:player.getUniqueId(),player==null?null:player.getGameMode().name());
+            ctx.info("Inventory recovery recorded. Lock cleared; no items moved.");
             return;
         }
         JournalPlainRecovery.cancel(api,store,world,saved.candidate(),ctx.getSenderName(),player==null ? null : player.getUniqueId(),
@@ -1413,6 +1426,16 @@ public final class WorldJournal {
         }
         if (recovery.player()!=null)
             ctx.warn("This rollback also touched player "+recovery.player()+". Check both saved inventories before changing either.");
+        if (recovery.player()!=null && ctx.hasPermission("stemcraft.command.world.audit.rollback")) {
+            try {
+                JournalPlayerSettlement.preview(api,store,world);
+                String command="/world audit recovery-preview world:"+world.getName();
+                if (player!=null && linkable(world)) player.sendMessage(auditLink("[Preview recovery]",
+                    ChatMenuStyle.ACTION_WARNING,command,"Review the saved player and chest inventories"));
+                else ctx.info("Preview: "+command);
+                return;
+            } catch (IllegalArgumentException unproved) { ctx.info(unproved.getMessage()); }
+        }
         int before=0,after=0,changed=0,unloaded=0;
         var lines=new ArrayList<Component>();
         for (var cell:recovery.cells()) {
@@ -1989,6 +2012,7 @@ public final class WorldJournal {
             case OFFHAND_SWAP -> "offhand swap (chest slot "+(move.sourceSlot()+1)+")";
             case CURSOR_CLOSE -> "whole chest pickup returned on close";
             case COLLECT_CLOSE -> "multi-slot chest collection returned on close";
+            case DOUBLE_CHEST, DOUBLE_PLAYER -> "transfer involving both halves of a double chest";
             default -> "transfer";
         };
         ctx.info("Inventory preview: reverse one verified "+kind+" between "+checked.session().getName()+" and chest at "

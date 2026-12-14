@@ -9,6 +9,8 @@ import org.bukkit.block.Block;
 import org.bukkit.block.Container;
 import org.bukkit.block.TileState;
 import org.bukkit.block.Sign;
+import org.bukkit.block.Banner;
+import org.bukkit.block.Skull;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.entity.Item;
 import org.bukkit.util.BoundingBox;
@@ -73,7 +75,7 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
         var change = entry.change();
         if (!change.reversible()) return false;
         if (("worldedit".equals(entry.action()) || "fawe".equals(entry.action())) && change.before().equals(change.after())
-            && WorldEditTileSnapshot.isSign(change.beforeItems()) && WorldEditTileSnapshot.isSign(change.afterItems())) return true;
+            && WorldEditTileSnapshot.sameSupportedTile(change.before(),change.beforeItems(),change.afterItems())) return true;
         if ("container-transfer".equals(entry.action()))
             return change.beforeItems()!=null && change.afterItems()!=null && change.before().equals(change.after())
                 && CONTAINERS.contains(material(change.before()));
@@ -111,8 +113,8 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
         Block block = existing(cell);
         if (block == null) return null;
         var state=block.getState();
-        if (state instanceof Sign sign)
-            return WorldEditTileSnapshot.signState(sign).map(bytes -> JournalInventoryState.encode(
+        if (state instanceof Sign || state instanceof Banner || state instanceof Skull)
+            return WorldEditTileSnapshot.typedTileState(state).map(bytes -> JournalInventoryState.encode(
                 state.getBlockData().getAsString(),bytes)).orElse(null);
         if (state instanceof Container container && CONTAINERS.contains(block.getType())) {
             var bytes=ItemStack.serializeItemsAsBytes(container.getSnapshotInventory().getContents());
@@ -131,11 +133,11 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
         if (block == null) return false;
         var replacement=JournalInventoryState.decode(change.replacement());
         if (JournalEmptyChest.restoration(change)) return canRestoreEmptyChest(change,block);
-        if (WorldEditTileSnapshot.isSign(replacement.items())) {
+        if (WorldEditTileSnapshot.isTypedTile(replacement.items())) {
             var expected=JournalInventoryState.decode(change.expected());
-            return block.getState() instanceof Sign sign && WorldEditTileSnapshot.signState(sign).isPresent()
-                && block.getBlockData().getAsString().equals(replacement.block()) && replacement.block().equals(expected.block())
-                && WorldEditTileSnapshot.isSign(expected.items());
+            return block.getBlockData().getAsString().equals(replacement.block()) && replacement.block().equals(expected.block())
+                && WorldEditTileSnapshot.sameSupportedTile(expected.block(),expected.items(),replacement.items())
+                && WorldEditTileSnapshot.typedTileState(block.getState()).isPresent();
         }
         if (replacement.items()!=null)
             return CONTAINERS.contains(block.getType()) && block.getState() instanceof Container container
@@ -199,10 +201,10 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
             block.setBlockData(Bukkit.createBlockData(writable.block()),false);
             return;
         }
-        if (WorldEditTileSnapshot.isSign(writable.items())) {
-            if (!(block.getState() instanceof Sign sign) || !block.getBlockData().getAsString().equals(writable.block()))
-                throw new IllegalStateException("The sign changed.");
-            WorldEditTileSnapshot.restoreSign(sign,writable.items());
+        if (WorldEditTileSnapshot.isTypedTile(writable.items())) {
+            if (!block.getBlockData().getAsString().equals(writable.block()))
+                throw new IllegalStateException("The tile changed.");
+            WorldEditTileSnapshot.restoreTypedTile(block.getState(),writable.items());
         } else if (writable.items()!=null) {
             if (!(block.getState() instanceof Container container) || !CONTAINERS.contains(block.getType())
                 || !container.getInventory().getViewers().isEmpty()

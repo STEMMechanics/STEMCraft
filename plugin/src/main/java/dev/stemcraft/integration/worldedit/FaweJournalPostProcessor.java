@@ -28,11 +28,6 @@ final class FaweJournalPostProcessor {
     private static final String VERIFIED_COPY="com.sk89q.worldedit.bukkit.adapter.impl.fawe.v26_3.PaperweightGetBlocks_Copy";
     private FaweJournalPostProcessor() {}
 
-    private static boolean isSign(String block) {
-        int bracket=block.indexOf('[');
-        return (bracket<0 ? block : block.substring(0,bracket)).endsWith("_sign");
-    }
-
     static boolean install(ClassLoader loader,Extent initial,Consumer<List<Cell>> sink,Consumer<String> gap,
                            Supplier<Runnable> beginWrite)
         throws ReflectiveOperationException {
@@ -119,15 +114,16 @@ final class FaweJournalPostProcessor {
                                 int wx=(chunkX<<4)+x,wz=(chunkZ<<4)+z;
                                 boolean same=oldState.equals(newState);
                                 Cell cell=null;
-                                if (submitted!=null && !tileLimit && verifiedCopy && release!=null && same && isSign(oldState)) {
+                                if (submitted!=null && !tileLimit && verifiedCopy && release!=null && same && WorldEditTileSnapshot.supportsSameBlockEdit(oldState)) {
                                     var originalPosition=BlockVector3.at(wx,y,wz);
                                     Object original=originalTiles.get(originalPosition);
                                     try {
-                                        byte[] oldSign=FaweSignSnapshot.read(original), newSign=FaweSignSnapshot.read(submitted);
+                                        byte[] oldTile=WorldEditTileSnapshot.readFaweTile(oldState,original);
+                                        byte[] newTile=WorldEditTileSnapshot.readFaweTile(newState,submitted);
                                         checkedTiles.add(local);
                                         checkedOriginalTiles.add(originalPosition);
                                         // Preserve even no-op snapshots until the server thread proves the queued final state.
-                                        cell=new Cell(wx,y,wz,oldState,newState,oldSign,newSign,true);
+                                        cell=new Cell(wx,y,wz,oldState,newState,oldTile,newTile,true);
                                     } catch (ReflectiveOperationException | RuntimeException | LinkageError unsupported) {
                                         relevantTile=true;
                                     }

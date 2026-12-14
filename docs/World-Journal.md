@@ -108,3 +108,13 @@ The same recovery command can finish the audit of a saved single-block
 Survival reclaim after a failed audit write. It requires that the restored
 block still matches and that the original item entity is absent. It never
 recreates or reclaims the item again.
+
+A verified transfer can include either one ordinary chest or a native
+double chest shift-click. A double-chest preview includes both physical
+halves and the player; a change to either half invalidates confirmation.
+
+If both restored inventories were saved but the journal could not finish
+the database update, `/world audit recovery-preview world:<name>` can finish
+the record without moving any items. The player must be online, with menus
+closed, and their inventory and all chest positions must match the saved
+result. A rollback interrupted before a result was verified stays locked.

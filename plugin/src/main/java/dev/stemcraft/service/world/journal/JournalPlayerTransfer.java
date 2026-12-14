@@ -24,14 +24,34 @@ final class JournalPlayerTransfer {
     private static final int MAX_SNAPSHOT = 128*1024;
     private static final String OFFHAND_SNAPSHOT = "v2:";
 
-    enum Side { PLAYER, CHEST, HOTBAR_SWAP, OFFHAND_SWAP, CURSOR_CLOSE, COLLECT_CLOSE }
+    enum Side { PLAYER, CHEST, HOTBAR_SWAP, OFFHAND_SWAP, CURSOR_CLOSE, COLLECT_CLOSE, DOUBLE_PLAYER, DOUBLE_CHEST }
 
     /** Storage only; never writes cursor, equipment, offhand, or the full player file. */
     record Snapshot(String playerStorage, String chestStorage) {}
 
-    record Pending(Player session, Cell cell, String chestData, Side source, int sourceSlot, Snapshot before) {}
+    record ChestHalf(Cell cell,String blockData) {}
+    record PhysicalChest(Cell cell,String blockData,String before,String after) {}
 
-    record Transfer(UUID player, Cell cell, String chestData, Side source, int sourceSlot, Snapshot before, Snapshot after) {}
+    record Pending(Player session, Cell cell, String chestData, Side source, int sourceSlot, Snapshot before,ChestHalf companion) {
+        Pending(Player session,Cell cell,String chestData,Side source,int sourceSlot,Snapshot before) {
+            this(session,cell,chestData,source,sourceSlot,before,null);
+        }
+        boolean touches(Cell position) { return cell.equals(position) || companion!=null && companion.cell().equals(position); }
+    }
+
+    record Transfer(UUID player, Cell cell, String chestData, Side source, int sourceSlot, Snapshot before, Snapshot after,
+                    ChestHalf companion) {
+        Transfer(UUID player,Cell cell,String chestData,Side source,int sourceSlot,Snapshot before,Snapshot after) {
+            this(player,cell,chestData,source,sourceSlot,before,after,null);
+        }
+        boolean touches(Cell position) { return cell.equals(position) || companion!=null && companion.cell().equals(position); }
+        java.util.List<PhysicalChest> physicalChests() {
+            if (companion==null) return java.util.List.of(new PhysicalChest(cell,chestData,before.chestStorage(),after.chestStorage()));
+            String[] old=JournalDoubleChest.split(before.chestStorage()), next=JournalDoubleChest.split(after.chestStorage());
+            return java.util.List.of(new PhysicalChest(cell,chestData,old[0],next[0]),
+                new PhysicalChest(companion.cell(),companion.blockData(),old[1],next[1]));
+        }
+    }
 
     interface DurableIntent {
         /** Persist BOTH endpoints and exact expected/replacement snapshots; reject unresolved world intents. */
@@ -48,8 +68,10 @@ final class JournalPlayerTransfer {
         boolean cursorPick=event.getAction()==InventoryAction.PICKUP_ALL && event.getClick()==ClickType.LEFT;
         if (!Bukkit.isPrimaryThread() || event.isCancelled() || (!shift && !swap && !offhand && !cursorPick)
             || !(event.getWhoClicked() instanceof Player player)
-            || player.getGameMode()!=GameMode.SURVIVAL || !empty(event.getCursor())
-            || !(event.getView().getTopInventory().getHolder() instanceof Chest holder)) return Optional.empty();
+            || player.getGameMode()!=GameMode.SURVIVAL || !empty(event.getCursor())) return Optional.empty();
+        var top=event.getView().getTopInventory();
+        if (shift && top.getHolder() instanceof org.bukkit.block.DoubleChest) return beginDouble(event,player);
+        if (!(top.getHolder() instanceof Chest holder)) return Optional.empty();
         var block=holder.getBlock();
         if (block.getWorld()!=player.getWorld() || !(block.getState() instanceof Chest chest)
             || !JournalEmptyChest.ordinary(chest) || !onlyViewer(chest,player)) return Optional.empty();
@@ -78,10 +100,43 @@ final class JournalPlayerTransfer {
         return Optional.of(new Pending(player,pos,block.getBlockData().getAsString(),source,index,snapshot(player,chest,source)));
     }
 
+    private static Optional<Pending> beginDouble(InventoryClickEvent event,Player player) {
+        var top=event.getView().getTopInventory();
+        var pair=JournalDoubleChest.from(top);
+        if (pair==null || !pair.first().getWorld().equals(player.getWorld())
+            || !pair.viewersAre(java.util.Set.of(player))
+            || !new java.util.HashSet<>(top.getViewers()).equals(java.util.Set.of(player))
+            || empty(event.getCurrentItem())) return Optional.empty();
+        Side side=event.getClickedInventory() instanceof PlayerInventory ? Side.DOUBLE_PLAYER
+            : event.getClickedInventory()==top ? Side.DOUBLE_CHEST : null;
+        int slot=event.getSlot();
+        if (side==null || slot<0 || slot>=(side==Side.DOUBLE_PLAYER ? 36 : 54)) return Optional.empty();
+        return Optional.of(new Pending(player,JournalDoubleChest.cell(pair.first()),pair.first().getBlockData().getAsString(),
+            side,slot,doubleSnapshot(player,pair),pair.companion()));
+    }
+
+    static boolean doubleSource(Side side) { return side==Side.DOUBLE_PLAYER || side==Side.DOUBLE_CHEST; }
+
+    private static Snapshot doubleSnapshot(Player player,JournalDoubleChest.Pair pair) {
+        return new Snapshot(encodePlayer(player,false),pair.storage());
+    }
+
     /** Close of the same server tick: the caller must reject overlapping observations at either endpoint. */
     static Optional<Transfer> finish(Pending pending) {
-        if (pending.source()==Side.CURSOR_CLOSE || !Bukkit.isPrimaryThread() || !sameSession(pending.session()))
+        if (cursorSource(pending.source()) || !Bukkit.isPrimaryThread() || !sameSession(pending.session()))
             return Optional.empty();
+        if (doubleSource(pending.source())) {
+            var player=pending.session();
+            var pair=JournalDoubleChest.find(player.getWorld(),pending.cell(),pending.chestData(),pending.companion());
+            var open=JournalDoubleChest.from(player.getOpenInventory().getTopInventory());
+            if (pair==null || open==null || !JournalDoubleChest.cell(open.first()).equals(pending.cell())
+                || !open.companion().equals(pending.companion()) || !pair.viewersAre(java.util.Set.of(player))
+                || !empty(player.getItemOnCursor())) return Optional.empty();
+            var after=doubleSnapshot(player,pair);
+            if (!validMovement(pending.before(),after,pending.source(),pending.sourceSlot())) return Optional.empty();
+            return Optional.of(new Transfer(player.getUniqueId(),pending.cell(),pending.chestData(),
+                pending.source(),pending.sourceSlot(),pending.before(),after,pending.companion()));
+        }
         var chest=chest(pending.session().getWorld(),pending.cell(),pending.chestData());
         if (chest==null || !onlyViewer(chest,pending.session()) || !empty(pending.session().getItemOnCursor())) return Optional.empty();
         var after=snapshot(pending.session(),chest,pending.source());
@@ -142,6 +197,13 @@ final class JournalPlayerTransfer {
         if (!Bukkit.isPrimaryThread() || !sameSession(originalSession)
             || !transfer.player().equals(originalSession.getUniqueId())
             || originalSession.getGameMode()!=GameMode.SURVIVAL || !empty(originalSession.getItemOnCursor())) return false;
+        if (doubleSource(transfer.source())) {
+            var pair=JournalDoubleChest.find(originalSession.getWorld(),transfer.cell(),transfer.chestData(),transfer.companion());
+            return pair!=null && pair.viewersAre(java.util.Set.of())
+                && originalSession.getOpenInventory().getTopInventory().getType()==org.bukkit.event.inventory.InventoryType.CRAFTING
+                && transfer.after().equals(doubleSnapshot(originalSession,pair))
+                && validMovement(transfer.before(),transfer.after(),transfer.source(),transfer.sourceSlot());
+        }
         Chest chest=chest(originalSession.getWorld(),transfer.cell(),transfer.chestData());
         return chest!=null && chest.getInventory().getViewers().isEmpty()
             && originalSession.getOpenInventory().getTopInventory().getType()==org.bukkit.event.inventory.InventoryType.CRAFTING
@@ -156,6 +218,11 @@ final class JournalPlayerTransfer {
         durable.prepare(id,transfer);
         try {
             if (!matchesLive(transfer,originalSession)) throw new IllegalStateException("Transfer changed before write.");
+            if (doubleSource(transfer.source())) {
+                restoreDouble(transfer,originalSession);
+                durable.finish(id,transfer);
+                return;
+            }
             Chest chest=Objects.requireNonNull(chest(originalSession.getWorld(),transfer.cell(),transfer.chestData()));
             if (transfer.source()==Side.HOTBAR_SWAP || transfer.source()==Side.OFFHAND_SWAP) {
                 restoreSwap(transfer,originalSession,chest);
@@ -176,6 +243,32 @@ final class JournalPlayerTransfer {
         } catch (RuntimeException failure) {
             throw new JournalRollbackExecutor.InterruptedRollback(id,failure);
         }
+    }
+
+    private static void restoreDouble(Transfer move,Player player) {
+        var pair=Objects.requireNonNull(JournalDoubleChest.find(player.getWorld(),move.cell(),move.chestData(),move.companion()));
+        String[] old=JournalDoubleChest.split(move.before().chestStorage()), after=JournalDoubleChest.split(move.after().chestStorage());
+        boolean debitPlayer=move.source()==Side.DOUBLE_CHEST;
+        String expectedPlayer=debitPlayer ? move.before().playerStorage() : move.after().playerStorage();
+        if (debitPlayer) {
+            player.getInventory().setStorageContents(decodePlayer(expectedPlayer,false));
+            verifyDoubleStage(move,player,expectedPlayer,after[0],after[1]);
+        }
+        if (!old[0].equals(after[0])) pair.firstSlots().setContents(decode(old[0],27));
+        verifyDoubleStage(move,player,expectedPlayer,old[0],after[1]);
+        if (!old[1].equals(after[1])) pair.secondSlots().setContents(decode(old[1],27));
+        verifyDoubleStage(move,player,expectedPlayer,old[0],old[1]);
+        if (!debitPlayer) {
+            player.getInventory().setStorageContents(decodePlayer(move.before().playerStorage(),false));
+            verifyDoubleStage(move,player,move.before().playerStorage(),old[0],old[1]);
+        }
+    }
+
+    private static void verifyDoubleStage(Transfer move,Player player,String storage,String first,String second) {
+        var pair=JournalDoubleChest.find(player.getWorld(),move.cell(),move.chestData(),move.companion());
+        if (pair==null || !pair.viewersAre(java.util.Set.of()) || !sameSession(player)
+            || !new Snapshot(storage,JournalDoubleChest.join(first,second)).equals(doubleSnapshot(player,pair)))
+            throw new IllegalStateException("The expected paired-chest transfer state did not settle.");
     }
 
     private static void restoreSwap(Transfer transfer,Player player,Chest chest) {
@@ -236,6 +329,12 @@ final class JournalPlayerTransfer {
             && transfer.after().playerStorage().equals(encodePlayer(player,transfer.source()==Side.OFFHAND_SWAP));
     }
 
+    static boolean storageEquals(Player player,String expected) {
+        return sameSession(player) && player.getGameMode()==GameMode.SURVIVAL && empty(player.getItemOnCursor())
+            && player.getOpenInventory().getTopInventory().getType()==org.bukkit.event.inventory.InventoryType.CRAFTING
+            && expected.equals(encodePlayer(player,expected.startsWith(OFFHAND_SNAPSHOT)));
+    }
+
     private static Snapshot snapshot(Player player,Chest chest,Side source) {
         return new Snapshot(encodePlayer(player,source==Side.OFFHAND_SWAP),encode(chest.getBlockInventory().getContents()));
     }
@@ -264,6 +363,12 @@ final class JournalPlayerTransfer {
     }
 
     static boolean validMovement(Snapshot before,Snapshot after,Side source,int slot) {
+        if (doubleSource(source)) {
+            ItemStack[] p=decodePlayer(before.playerStorage(),false),q=decodePlayer(after.playerStorage(),false);
+            ItemStack[] c=JournalDoubleChest.stacks(before.chestStorage()),d=JournalDoubleChest.stacks(after.chestStorage());
+            return source==Side.DOUBLE_PLAYER ? movement(p,q,c,d,slot,ItemStack::isSimilar,JournalPlayerTransfer::amount)
+                : movement(c,d,p,q,slot,ItemStack::isSimilar,JournalPlayerTransfer::amount);
+        }
         if (source==Side.COLLECT_CLOSE)
             return exactCollectedTransfer(decode(before.chestStorage(),27),decode(after.chestStorage(),27),
                 decodePlayer(before.playerStorage(),false),decodePlayer(after.playerStorage(),false),
@@ -381,13 +486,13 @@ final class JournalPlayerTransfer {
     private static boolean empty(ItemStack item) { return item==null || item.getType().isAir() || item.getAmount()<=0; }
     private static int amount(ItemStack item) { return empty(item) ? 0 : item.getAmount(); }
 
-    private static String encode(ItemStack[] items) {
+    static String encode(ItemStack[] items) {
         var bytes=ItemStack.serializeItemsAsBytes(items);
         if (bytes.length>MAX_SNAPSHOT) throw new IllegalArgumentException("Player transfer inventory is too large to journal safely.");
         return java.util.Base64.getEncoder().encodeToString(bytes);
     }
 
-    private static ItemStack[] decode(String encoded,int slots) {
+    static ItemStack[] decode(String encoded,int slots) {
         if (encoded.length()>MAX_SNAPSHOT*4/3+4) throw new IllegalArgumentException("Invalid player transfer snapshot.");
         byte[] bytes=java.util.Base64.getDecoder().decode(encoded);
         ItemStack[] items=ItemStack.deserializeItemsFromBytes(bytes);

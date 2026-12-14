@@ -154,8 +154,7 @@ public final class WorldEditJournalBridge implements AutoCloseable {
                         || !sameBlock(before,beforeTile.block()) || !sameBlock(after,afterTile.block())) {
                         sink.gap(world,"WorldEdit tile change could not be verified in the live world.");
                     } else if (!before.equals(after) || !Arrays.equals(beforeTile.metadata(),afterTile.metadata())) {
-                        boolean safe=beforeTile.block().equals(afterTile.block()) && WorldEditTileSnapshot.isSign(beforeTile.metadata())
-                            && WorldEditTileSnapshot.isSign(afterTile.metadata());
+                        boolean safe=beforeTile.block().equals(afterTile.block()) && WorldEditTileSnapshot.sameSupportedTile(beforeTile.block(),beforeTile.metadata(),afterTile.metadata());
                         change=new Cell(pos.x(),pos.y(),pos.z(),beforeTile.block(),afterTile.block(),beforeTile.metadata(),afterTile.metadata(),safe);
                     } else {
                         // An editor can buffer a tile update beyond this callback. Do not log that as observed.

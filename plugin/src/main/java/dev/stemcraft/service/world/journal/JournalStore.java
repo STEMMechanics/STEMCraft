@@ -135,10 +135,8 @@ final class JournalStore {
     long appendPlayerTransfer(long stamp,String actor,String mode,JournalPlayerTransfer.Transfer move) {
         long[] id=new long[1];
         transaction(c -> {
-            var p=move.cell();
-            var change=new Change(p.x(),p.y(),p.z(),move.chestData(),move.chestData(),
-                decodeStorage(move.before().chestStorage()),decodeStorage(move.after().chestStorage()),false);
-            id[0]=append(c,p.world(),stamp,actor,move.player(),mode,"player-container-transfer",List.of(change));
+            id[0]=append(c,move.cell().world(),stamp,actor,move.player(),mode,"player-container-transfer",
+                playerTransferChanges(move,false));
             try (var row=c.prepareStatement("INSERT INTO world_journal_player_transfers(op,player,source,slot,player_before,player_after) VALUES(?,?,?,?,?,?)")) {
                 row.setLong(1,id[0]);
                 row.setString(2,move.player().toString());
@@ -158,7 +156,7 @@ final class JournalStore {
             try (var q=c.prepareStatement("SELECT t.player,t.source,t.slot,t.player_before,t.player_after,b.x,b.y,b.z,"
                 +"b.before_data,b.before_items,b.after_items FROM world_journal_player_transfers t "
                 +"JOIN world_journal_operations o ON o.id=t.op JOIN world_journal_changes b ON b.op=t.op "
-                +"WHERE o.world=? AND o.id=? AND o.action='player-container-transfer'")) {
+                +"WHERE o.world=? AND o.id=? AND o.action='player-container-transfer' ORDER BY b.id LIMIT 3")) {
                 q.setString(1,world.toString());
                 q.setLong(2,operation);
                 try (var r=q.executeQuery()) {
@@ -172,7 +170,26 @@ final class JournalStore {
                 }
             }
         });
-        return moves.size()==1 ? moves.getFirst() : null;
+        if (moves.isEmpty()) return null;
+        var first=moves.getFirst();
+        if (!JournalPlayerTransfer.doubleSource(first.source())) return moves.size()==1 ? first : null;
+        if (moves.size()!=2) return null;
+        var second=moves.get(1);
+        if (first.cell().equals(second.cell())) return null;
+        return new JournalPlayerTransfer.Transfer(first.player(),first.cell(),first.chestData(),first.source(),first.sourceSlot(),
+            new JournalPlayerTransfer.Snapshot(first.before().playerStorage(),
+                JournalDoubleChest.join(first.before().chestStorage(),second.before().chestStorage())),
+            new JournalPlayerTransfer.Snapshot(first.after().playerStorage(),
+                JournalDoubleChest.join(first.after().chestStorage(),second.after().chestStorage())),
+            new JournalPlayerTransfer.ChestHalf(second.cell(),second.chestData()));
+    }
+
+    static List<Change> playerTransferChanges(JournalPlayerTransfer.Transfer move,boolean rollback) {
+        return move.physicalChests().stream().map(half -> {
+            var p=half.cell();
+            return new Change(p.x(),p.y(),p.z(),half.blockData(),half.blockData(),
+                decodeStorage(rollback ? half.after() : half.before()),decodeStorage(rollback ? half.before() : half.after()),false);
+        }).toList();
     }
 
     void appendEntities(List<JournalEntityAudit.Entry> entities) {

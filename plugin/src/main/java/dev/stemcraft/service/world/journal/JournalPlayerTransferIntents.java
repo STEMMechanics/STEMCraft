@@ -41,13 +41,16 @@ final class JournalPlayerTransferIntents implements JournalPlayerTransfer.Durabl
                 world.setString(2,c.world().toString());
                 world.setLong(3,System.currentTimeMillis());
                 world.executeUpdate();
-                chest.setString(1,intent.toString());
-                chest.setInt(2,c.x());
-                chest.setInt(3,c.y());
-                chest.setInt(4,c.z());
-                chest.setString(5,blockState(transfer.chestData(),transfer.after().chestStorage()));
-                chest.setString(6,blockState(transfer.chestData(),transfer.before().chestStorage()));
-                chest.executeUpdate();
+                for (var half:transfer.physicalChests()) {
+                    var position=half.cell();
+                    chest.setString(1,intent.toString());
+                    chest.setInt(2,position.x());
+                    chest.setInt(3,position.y());
+                    chest.setInt(4,position.z());
+                    chest.setString(5,blockState(half.blockData(),half.after()));
+                    chest.setString(6,blockState(half.blockData(),half.before()));
+                    chest.executeUpdate();
+                }
                 player.setString(1,intent.toString());
                 player.setString(2,transfer.player().toString());
                 player.setString(3,transfer.after().playerStorage());
@@ -66,9 +69,13 @@ final class JournalPlayerTransferIntents implements JournalPlayerTransfer.Durabl
                  var world=connection.prepareStatement("DELETE FROM world_journal_recovery WHERE id=? AND world=?")) {
                 player.setString(1,intent.toString()); player.setString(2,transfer.player().toString());
                 if (player.executeUpdate()!=1) throw new SQLException("Missing player recovery endpoint.");
-                chest.setString(1,intent.toString());
-                chest.setInt(2,transfer.cell().x()); chest.setInt(3,transfer.cell().y()); chest.setInt(4,transfer.cell().z());
-                if (chest.executeUpdate()!=1) throw new SQLException("Missing chest recovery endpoint.");
+                for (var half:transfer.physicalChests()) {
+                    chest.setString(1,intent.toString());
+                    chest.setInt(2,half.cell().x());
+                    chest.setInt(3,half.cell().y());
+                    chest.setInt(4,half.cell().z());
+                    if (chest.executeUpdate()!=1) throw new SQLException("Missing physical chest recovery endpoint.");
+                }
                 world.setString(1,intent.toString()); world.setString(2,transfer.cell().world().toString());
                 if (world.executeUpdate()!=1) throw new SQLException("Missing world recovery fence.");
             }

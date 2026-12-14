@@ -10,7 +10,6 @@ import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.inventory.InventoryView;
 
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -151,9 +150,9 @@ final class JournalInventoryTransfers {
     }
 
     void blockTouched(Cell cell) {
-        pending.values().removeIf(e -> e.cell().equals(cell));
-        cursor.values().removeIf(e -> e.start().cell().equals(cell));
-        verified.values().removeIf(e -> e.material().cell().equals(cell));
+        pending.values().removeIf(e -> e.touches(cell));
+        cursor.values().removeIf(e -> e.start().touches(cell));
+        verified.values().removeIf(e -> e.material().touches(cell));
     }
 
     void clear(World world) {
@@ -171,9 +170,11 @@ final class JournalInventoryTransfers {
             || !link.material().equals(store.playerTransfer(world.getUID(),id))
             || !JournalPlayerTransfer.matchesLive(link.material(),link.session()))
             throw new IllegalArgumentException("That transfer is not current. Keep the same player online, close their chest, and use a recent verified operation.");
-        var cell=link.material().cell();
-        if (!store.find(new JournalStore.Filter(cell.world(),null,null,null,null,cell.x(),cell.y(),cell.z()),id,1).isEmpty())
-            throw new IllegalArgumentException("The chest has newer audit activity. This transfer cannot be safely reversed.");
+        for (var half:link.material().physicalChests()) {
+            var cell=half.cell();
+            if (!store.find(new JournalStore.Filter(cell.world(),null,null,null,null,cell.x(),cell.y(),cell.z()),id,1).isEmpty())
+                throw new IllegalArgumentException("The chest has newer audit activity. This transfer cannot be safely reversed.");
+        }
         return link;
     }
 
@@ -184,17 +185,14 @@ final class JournalInventoryTransfers {
         verified.remove(checked.operation());
         var move=checked.material();
         try {
-            JournalPlayerTransfer.apply(move,checked.session(),new JournalPlayerTransferIntents(api,(connection,intent,transfer)->{
-                var cell=transfer.cell();
-                var from=java.util.Base64.getDecoder().decode(transfer.after().chestStorage());
-                var to=java.util.Base64.getDecoder().decode(transfer.before().chestStorage());
+            JournalPlayerTransfer.apply(move,checked.session(),new JournalPlayerSettlement(api,store,world,checked.session(),operator,
+                operatorId,operatorMode,(connection,intent,transfer)->{
                 store.append(connection,world.getUID(),System.currentTimeMillis(),operator,operatorId,operatorMode,
-                    "player-container-rollback",List.of(new JournalStore.Change(cell.x(),cell.y(),cell.z(),
-                        transfer.chestData(),transfer.chestData(),from,to,false)));
+                    "player-container-rollback",JournalStore.playerTransferChanges(transfer,true));
             }));
         } finally {
             playerChanged(move.player());
-            blockTouched(move.cell());
+            move.physicalChests().forEach(half -> blockTouched(half.cell()));
         }
     }
 }

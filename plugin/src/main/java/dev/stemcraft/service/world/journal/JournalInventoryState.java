@@ -37,7 +37,7 @@ final class JournalInventoryState {
     }
 
     static boolean hasInventory(String value) {
-        return value.indexOf(SEPARATOR) >= 0 && !WorldEditTileSnapshot.isSign(decode(value).items());
+        return value.indexOf(SEPARATOR) >= 0 && !WorldEditTileSnapshot.isTypedTile(decode(value).items());
     }
 
     private static ItemStack[] items(String value) {

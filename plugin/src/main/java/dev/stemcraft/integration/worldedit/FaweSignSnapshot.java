@@ -19,12 +19,14 @@ final class FaweSignSnapshot {
     private FaweSignSnapshot() {}
 
     static byte[] read(Object faweTag) throws ReflectiveOperationException {
-        if (faweTag==null) throw new IllegalArgumentException("A copied sign tag is missing.");
-        // Concrete tag implementations are package-private in FAWE; invoke through the public API.
+        return readTree(linRoot(faweTag));
+    }
+
+    static Object linRoot(Object faweTag) throws ReflectiveOperationException {
+        if (faweTag==null) throw new IllegalArgumentException("A copied tile tag is missing.");
         Class<?> api=Class.forName("com.fastasyncworldedit.core.nbt.FaweCompoundTag",false,faweTag.getClass().getClassLoader());
         if (!api.isInstance(faweTag)) throw new IllegalArgumentException("Not a FAWE tag.");
-        Object root=api.getMethod("linTag").invoke(faweTag);
-        return readTree(root);
+        return api.getMethod("linTag").invoke(faweTag);
     }
 
     static byte[] readTree(Object root) throws ReflectiveOperationException {
@@ -104,20 +106,20 @@ final class FaweSignSnapshot {
         return result.build();
     }
 
-    private static String string(Object tag) throws ReflectiveOperationException {
+    static String string(Object tag) throws ReflectiveOperationException {
         if (!(value(tag,"LinStringTag") instanceof String text) || text.length()>384)
             throw new IllegalArgumentException("Invalid or oversized sign text.");
         return text;
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String,?> compound(Object tag) throws ReflectiveOperationException {
+    static Map<String,?> compound(Object tag) throws ReflectiveOperationException {
         if (!(value(tag,"LinCompoundTag") instanceof Map<?,?> data) || data.size()>10)
             throw new IllegalArgumentException("Unsupported sign tag.");
         return (Map<String,?>) data;
     }
 
-    private static Object value(Object tag,String expected) throws ReflectiveOperationException {
+    static Object value(Object tag,String expected) throws ReflectiveOperationException {
         if (tag==null || !tag.getClass().getSimpleName().equals(expected))
             throw new IllegalArgumentException("Unsupported FAWE sign field type.");
         return tag.getClass().getMethod("value").invoke(tag);
