@@ -23,6 +23,7 @@
     let viewActionSequence = 0;
     let viewActions = new Map();
     let viewDraftDirty = false;
+    let savedSubmitState = null;
     let ruleEditorSequence = 0;
     const ruleEditor = window.STEMCraftRulesEditor({esc, iconSvg, clone, updateMessage, nextId:() => ++ruleEditorSequence});
     let itemDraftTimer = null;
@@ -485,8 +486,7 @@
         cancel.hidden = (!viewDraftDirty && !itemDraftConflict) || pending;
         cancel.onclick = cancelItemEdit;
         banner.hidden = !message && cancel.hidden;
-        const save = q('#item-form button[type="submit"]');
-        if (save && save.form.dataset.saving !== 'true') save.disabled = !viewDraftDirty || status === 'held' || pending || !!itemDraftConflict;
+        updateSaveButtons(q('#item-form'));
     }
 
     function renewActiveItemLease() {
@@ -690,6 +690,7 @@
             if (requestSequence !== viewLoadSequence) return;
             savedViewSignature = viewSignature(data);
             activeData = data;
+            savedSubmitState = JSON.stringify(data.state || {});
             renderModule();
             recoverItemDraft();
             setStatus('Ready');
@@ -1359,7 +1360,7 @@
         return Number.isInteger(columns) ? Math.max(1, Math.min(6, columns)) : 1;
     }
 
-    function fieldInputValue(element) {
+    function fieldInputValue(element, syncRules = true) {
         const type = element.dataset.fieldType || element.type;
         if (type === 'checkbox') return element.checked;
         if (type === 'multiselect') {
@@ -1379,7 +1380,7 @@
         if (type === 'lines') return String(element.value).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
         if (type === 'number' || type === 'range') return element.value === '' ? null : Number(element.value);
         if (type === 'effect-list' || type === 'rule-list') {
-            if (type === 'rule-list') element.ruleSync?.();
+            if (type === 'rule-list' && syncRules) element.ruleSync?.();
             return JSON.parse(element.value || '[]');
         }
         if (type === 'crafting-recipe') return JSON.parse(element.value || '{"mode":"none"}');
@@ -1560,14 +1561,16 @@
             }
             if (inPlaceItemSave && typeof result.revision === 'string') {
                 acceptItemSave(form,result,payload);
-                return;
+                return true;
             }
             if (refresh && action.result?.refresh !== false) {
                 if (inPlaceItemSave) { clearItemDraft(); viewDraftDirty = false; }
                 await openModule(activeId, result.editorQuery || action.result?.query || activeQuery, 'replace');
             }
-            if (result.message) notice(result.message);
+            if (form && isSaveAction(action)) notice(result.message || 'Saved.', 'success');
+            else if (result.message) notice(result.message);
             setStatus('Ready');
+            return true;
         } catch (error) {
             if (sequence !== viewLoadSequence) return;
             if (lease && itemLease === lease && !viewDraftDirty) {
@@ -1609,22 +1612,56 @@
         setStatus('Ready');
     }
 
-    function collectViewFormFields(form) {
+    function collectViewFormFields(form, baseline = form.initialValues, syncRules = true) {
         const entries = [...form.elements].filter(element => element.name && !isDisabled(element) &&
             (element.type !== 'radio' || element.checked)).map(element => {
-                const value = fieldInputValue(element);
+                const value = fieldInputValue(element, syncRules);
                 return {name:element.name, value, group:element.dataset.saveGroup,
-                    changed: form.initialValues?.get(element.name) !== JSON.stringify(value)};
+                    changed: baseline?.get(element.name) !== JSON.stringify(value)};
             });
-        if (!form.initialValues) return Object.fromEntries(entries.map(entry => [entry.name, entry.value]));
+        if (!baseline) return Object.fromEntries(entries.map(entry => [entry.name, entry.value]));
         const changedGroups = new Set(entries.filter(entry => entry.group && entry.changed).map(entry => entry.group));
         return Object.fromEntries(entries.filter(entry => entry.changed || changedGroups.has(entry.group))
             .map(entry => [entry.name, entry.value]));
     }
 
+    function isSaveAction(action) {
+        return action?.type === 'request' &&
+            [action.id, action.endpoint].some(value => /^save(?:$|[-_])/i.test(value || ''));
+    }
+
+    function captureSaveValues(form) {
+        const values = new Map();
+        for (const element of form.elements) {
+            if (!element.name || (element.type === 'radio' && !element.checked)) continue;
+            try { values.set(element.name, JSON.stringify(fieldInputValue(element, false))); }
+            catch { /* Invalid fields can still be submitted for validation. */ }
+        }
+        return values;
+    }
+
+    function hasSaveChanges(form) {
+        if (viewDraftDirty && form.querySelector('[data-rules-error]:not(:disabled)')) return true;
+        if (form.dataset.submitState === 'true' &&
+            savedSubmitState !== JSON.stringify(activeData?.state || {})) return true;
+        const baseline = form.initialValues || form.saveBaseline;
+        if (!baseline) return true;
+        try { return Object.keys(collectViewFormFields(form, baseline, false)).length > 0; }
+        catch { return true; }
+    }
+
+    function updateSaveButtons(form) {
+        if (!form?.saveButtons?.length || form.dataset.saving === 'true') return;
+        const blocked = form.id === 'item-form' && (!viewDraftDirty || itemLeaseState()?.status === 'held' ||
+            acquiringItemLease?.sequence === viewLoadSequence || !!itemDraftConflict);
+        const disabled = blocked || !hasSaveChanges(form);
+        for (const button of form.saveButtons) button.disabled = disabled;
+    }
+
     async function dispatchViewForm(form, action) {
         if (!action || action.type === 'display' || form.dataset.saving === 'true' ||
-            form.querySelector('.advanced-dialog[open]') || !validateVisibleForm(form) ||
+            form.querySelector('.advanced-dialog[open]') ||
+            (isSaveAction(action) && !hasSaveChanges(form)) || !validateVisibleForm(form) ||
             (form.id === 'item-form' && (!viewDraftDirty || itemDraftConflict || itemLeaseState()?.status === 'held'))) return;
         form.dataset.saving = 'true';
         if (form.id === 'item-form') form.inert = true;
@@ -1642,19 +1679,27 @@
             } else {
                 const fields = collectViewFormFields(form);
                 if (form.initialValues && !Object.keys(fields).length) {
-                    notice('No changes to save.');
+                    notice('Already saved.');
                     return;
                 }
                 payload = {...(action.payload || {})};
                 if (form.dataset.payloadField) payload[form.dataset.payloadField] = fields;
                 else Object.assign(payload, fields);
             }
-            await dispatchViewRequest(action, payload, action.result?.refresh !== false, form);
+            const snapshot = isSaveAction(action) ? captureSaveValues(form) : null;
+            const state = form.dataset.submitState === 'true' ? JSON.stringify(activeData?.state || {}) : null;
+            const saved = await dispatchViewRequest(action, payload, action.result?.refresh !== false, form);
+            if (saved && form.isConnected && snapshot && form.id !== 'item-form') {
+                if (form.initialValues) form.initialValues = snapshot;
+                else form.saveBaseline = snapshot;
+                if (state !== null) savedSubmitState = state;
+            }
         } catch (error) { showFormFeedback(form, error.message); }
         finally {
             form.dataset.saving = 'false';
             if (form.id === 'item-form') form.inert = false;
             buttons.forEach(button => button.disabled = false);
+            if (form.isConnected) updateSaveButtons(form);
             renderItemLeaseBanner();
         }
     }
@@ -2018,14 +2063,11 @@
         });
         q('#workspace').querySelectorAll('[data-view-form]').forEach(form => {
             bindFormControls(form);
-            if (form.hasAttribute('data-changed-fields-only')) {
-                form.initialValues = new Map();
-                for (const element of form.elements) {
-                    if (!element.name || (element.type === 'radio' && !element.checked)) continue;
-                    try { form.initialValues.set(element.name, JSON.stringify(fieldInputValue(element))); }
-                    catch { /* An invalid field still gets reported if submitted. */ }
-                }
-            }
+            form.saveButtons = [...form.querySelectorAll('[data-view-form-action]')].filter(button =>
+                isSaveAction(viewActions.get(button.dataset.viewFormAction)));
+            if (form.hasAttribute('data-changed-fields-only')) form.initialValues = captureSaveValues(form);
+            else if (form.saveButtons.length) form.saveBaseline = captureSaveValues(form);
+            updateSaveButtons(form);
             if (form.id === 'item-form' && activeData.writable && activeData.state?.itemDraft &&
                 !form.querySelector('[data-rule-draft-unavailable]')) form.draftBase = captureItemFields(form);
             form.onsubmit = event => {
@@ -2188,6 +2230,7 @@
 
     function markScriptDraft() {
         viewDraftDirty = true;
+        q('#workspace').querySelectorAll('[data-view-form]').forEach(updateSaveButtons);
         const state = itemLeaseState();
         if (!state || !activeData.writable) return;
         scheduleItemDraft();
@@ -2284,6 +2327,7 @@
             }
             savedViewSignature = signature;
             activeData = data;
+            savedSubmitState = JSON.stringify(data.state || {});
             renderModule();
         } catch { /* A brief disconnect must not clear or replace the editor. */ }
         finally { configCheckInFlight = false; }

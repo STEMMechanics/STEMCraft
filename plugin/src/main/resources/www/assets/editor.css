@@ -235,8 +235,9 @@
         .editor-toasts {
             position: fixed;
             z-index: 100;
-            inset-inline-end: max(.85rem, env(safe-area-inset-right));
-            inset-block-end: max(.85rem, env(safe-area-inset-bottom));
+            inset-inline: 0;
+            inset-block-start: max(.85rem, env(safe-area-inset-top));
+            margin-inline: auto;
             width: min(25rem, calc(100% - 1.7rem));
             max-height: 60dvh;
             display: flex;
@@ -247,6 +248,7 @@
             overscroll-behavior: contain;
             pointer-events: none;
         }
+        .editor-toasts:empty { display: none; }
         .editor-toast {
             flex: none;
             pointer-events: auto;
