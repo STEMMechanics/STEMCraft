@@ -54,8 +54,6 @@ world-journal:
   rollback-enabled: true
   # Audit supported WorldEdit writes and compatible FAWE chunk post-processors.
   external-edits: true
-  # Maintenance only: stop new FAWE edits and let its asynchronous writes finish first.
-  allow-rollback-with-fawe: false
   worlds: [survival, 'survival_*']
   retention-months: 4
 

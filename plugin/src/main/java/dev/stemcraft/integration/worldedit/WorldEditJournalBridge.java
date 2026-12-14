@@ -29,6 +29,8 @@ public final class WorldEditJournalBridge implements AutoCloseable {
         /** May be invoked by a FAWE worker; enqueue immutable data only. */
         void batch(Batch batch);
         void gap(UUID world,String reason);
+        /** Acquire before a hooked asynchronous chunk write; completion may be on a different worker. */
+        Runnable beginFaweWrite(UUID world);
     }
     private final Sink sink;
     private final ClassLoader fawe;
@@ -70,7 +72,8 @@ public final class WorldEditJournalBridge implements AutoCloseable {
             try {
                 if (FaweJournalPostProcessor.install(fawe,event.getExtent(),cells -> {
                     if (active) sink.batch(new Batch(world,editActor,System.currentTimeMillis(),"fawe",cells));
-                },reason -> { if (active) sink.gap(world,reason); })) return;
+                },reason -> { if (active) sink.gap(world,reason); },
+                    () -> active ? sink.beginFaweWrite(world) : () -> {})) return;
             } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
                 // An audit extension must not stop FAWE from applying the user's edit.
             }

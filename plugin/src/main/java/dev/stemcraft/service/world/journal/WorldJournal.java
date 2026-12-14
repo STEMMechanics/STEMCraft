@@ -55,9 +55,7 @@ public final class WorldJournal {
     private WorldEditJournalBridge externalBridge;
     private final Set<UUID> externalGaps=new HashSet<>();
     private boolean externalHookFailed;
-    private boolean faweSeen;
     private boolean bridgeTracksFawe;
-    private boolean allowFaweRollback;
     private boolean externalEdits;
     private final Map<UUID,Long> recentFawe=new HashMap<>();
 
@@ -126,7 +124,6 @@ public final class WorldJournal {
         Object configured = config.get("world-journal.worlds");
         Object raw = configured==null ? List.of("survival","survival_*") : configured;
         externalEdits=config.getBoolean("world-journal.external-edits",true);
-        allowFaweRollback=config.getBoolean("world-journal.allow-rollback-with-fawe",false);
         if (!(raw instanceof List<?> names) || names.isEmpty() || names.size()>64
             || names.stream().anyMatch(n -> !(n instanceof String name) || !name.matches("[A-Za-z0-9_*-]{1,64}"))) {
             api.messages().error("Journal disabled: configure world-journal.worlds with exact names or * globs.");
@@ -343,7 +340,6 @@ public final class WorldJournal {
         var fawe=plugins.getPlugin("FastAsyncWorldEdit");
         boolean fast=fawe!=null && fawe.isEnabled();
         boolean installed=fast || plugins.isPluginEnabled("WorldEdit");
-        faweSeen |= fast; // Disabling the plugin is not evidence that pending workers have finished.
         if (installed && externalBridge==null && !externalHookFailed) {
             try {
                 var bridge=new WorldEditJournalBridge(fast ? fawe.getClass().getClassLoader() : null,externalQueue,id -> {
@@ -651,9 +647,14 @@ public final class WorldJournal {
                 var key=approvalKey(player,world);
                 if (preview!=null && !preview.equals(approvalId(key)))
                     throw new IllegalArgumentException("That confirm link is stale. Use the latest preview.");
-                if (incidentApprovals.containsKey(key)) confirmIncident(ctx,world,player);
-                else if (waterApprovals.containsKey(key)) confirmWater(ctx,world,player);
-                else confirm(ctx,world,player);
+                try (var permit=externalQueue.tryRollback(world.getUID())) {
+                    if (permit==null) throw new IllegalArgumentException("FAWE is still writing in this world. Wait and try again.");
+                    // The FAWE hook queues its completed observation before releasing its permit.
+                    flush();
+                    if (incidentApprovals.containsKey(key)) confirmIncident(ctx,world,player);
+                    else if (waterApprovals.containsKey(key)) confirmWater(ctx,world,player);
+                    else confirm(ctx,world,player);
+                }
                 return;
             }
             if (!record && action.equals("water")) {
@@ -1008,8 +1009,7 @@ public final class WorldJournal {
         if ((fast || plugins.isPluginEnabled("WorldEdit")) && (!externalEdits || externalBridge==null
             || (fast && !bridgeTracksFawe)))
             return "The installed editor is not being audited. Check external-edits and restart.";
-        if ((fast || faweSeen) && !allowFaweRollback)
-            return "FAWE may have queued writes. Enable allow-rollback-with-fawe only during quiet maintenance.";
+        if (externalQueue.hasFaweWrites(id)) return "FAWE is still writing in this world.";
         if (externalQueue.hasPending(id)
             || recentFawe.containsKey(id) && System.nanoTime()-recentFawe.get(id)<2_000_000_000L)
             return "External edits are pending or recently observed. Wait, then preview again.";

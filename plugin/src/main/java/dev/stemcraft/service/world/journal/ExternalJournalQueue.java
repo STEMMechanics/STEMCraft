@@ -14,6 +14,11 @@ final class ExternalJournalQueue implements WorldEditJournalBridge.Sink {
     private final ArrayDeque<WorldEditJournalBridge.Batch> queue=new ArrayDeque<>();
     private final Map<UUID,String> gaps=new LinkedHashMap<>();
     private int cells;
+    private final ExternalEditFence fence=new ExternalEditFence();
+
+    @Override public Runnable beginFaweWrite(UUID world) { return fence.beginChunk(world)::close; }
+    ExternalEditFence.Permit tryRollback(UUID world) { return fence.tryRollback(world); }
+    boolean hasFaweWrites(UUID world) { return fence.hasWrites(world); }
 
     @Override public synchronized void batch(WorldEditJournalBridge.Batch batch) {
         if (batch.cells().isEmpty()) return;

@@ -7,10 +7,13 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.ArrayDeque;
+import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Collection;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import dev.stemcraft.integration.worldedit.WorldEditJournalBridge.Cell;
 
 /** Reflective compatibility adapter: no FAWE types in STEMCraft's linkage surface. */
@@ -19,7 +22,8 @@ final class FaweJournalPostProcessor {
     private static final int MAX_CHUNK_CHANGES=32768;
     private FaweJournalPostProcessor() {}
 
-    static boolean install(ClassLoader loader,Extent initial,Consumer<List<Cell>> sink,Consumer<String> gap)
+    static boolean install(ClassLoader loader,Extent initial,Consumer<List<Cell>> sink,Consumer<String> gap,
+                           Supplier<Runnable> beginWrite)
         throws ReflectiveOperationException {
         Class<?> queue=loader.loadClass(Q+"IQueueExtent");
         Extent extent=initial;
@@ -33,8 +37,10 @@ final class FaweJournalPostProcessor {
         Object scope=loader.loadClass("com.fastasyncworldedit.core.extent.processor.ProcessorScope").getField("READING_BLOCKS").get(null);
         int reserved=((Number)loader.loadClass("com.sk89q.worldedit.world.block.BlockTypesCache$ReservedIDs")
             .getField("__RESERVED__").get(null)).intValue();
-        Method install=extent.getClass().getMethod("addPostProcessor",processor);
-        if (install.isDefault() || !install.canAccess(extent)) return false;
+        Method installBefore=extent.getClass().getMethod("addProcessor",processor);
+        Method installAfter=extent.getClass().getMethod("addPostProcessor",processor);
+        if (installBefore.isDefault() || installAfter.isDefault()
+            || !installBefore.canAccess(extent) || !installAfter.canAccess(extent)) return false;
         Method cx=chunk.getMethod("getX"),cz=chunk.getMethod("getZ");
         Method lo=set.getMethod("getMinSectionPosition"),hi=set.getMethod("getMaxSectionPosition");
         Method layer=set.getMethod("loadIfPresent",int.class);
@@ -43,13 +49,36 @@ final class FaweJournalPostProcessor {
         Method tiles=set.getMethod("tiles"),entities=set.getMethod("getEntities"),removed=set.getMethod("getEntityRemoves");
         Method hasBiomes=set.getMethod("hasBiomes");
         Method state=before.getReturnType().getMethod("getAsString");
+        var pending=new IdentityHashMap<Object,ArrayDeque<Runnable>>();
         Object proxy=Proxy.newProxyInstance(loader,new Class<?>[]{processor},(self,method,args) -> {
             switch (method.getName()) {
                 case "getScope": return scope;
-                case "processSet": return args[2];
-                case "postProcess", "postProcessSet":
+                case "processSet": {
+                    if (args[2]==null) return null;
+                    // Do not hold a monitor while waiting for the short, synchronous journal write.
+                    Runnable release;
+                    try { release=beginWrite.get(); }
+                    catch (RuntimeException error) {
+                        gap.accept("FAWE could not acquire its before-write permit.");
+                        throw error;
+                    }
+                    synchronized (pending) {
+                        pending.computeIfAbsent(args[0], ignored -> new ArrayDeque<>()).addLast(release);
+                    }
+                    return args[2];
+                }
+                case "postProcess", "postProcessSet": {
+                    Runnable release;
+                    synchronized (pending) {
+                        var permits=pending.get(args[0]);
+                        release=permits==null ? null : permits.pollFirst();
+                        if (permits!=null && permits.isEmpty()) pending.remove(args[0]);
+                    }
                     try {
+                        if (release==null) gap.accept("FAWE finished a write without the matching before-write callback.");
                         Object changes=args[2];
+                        if (changes==null)
+                            return method.getReturnType()==void.class ? null : CompletableFuture.completedFuture(null);
                         if (!((Map<?,?>)tiles.invoke(changes)).isEmpty() || !((Collection<?>)entities.invoke(changes)).isEmpty()
                             || !((Collection<?>)removed.invoke(changes)).isEmpty() || Boolean.TRUE.equals(hasBiomes.invoke(changes)))
                             gap.accept("FAWE edit included tile NBT, entities or biomes that are not audited.");
@@ -74,14 +103,18 @@ final class FaweJournalPostProcessor {
                         if (!rows.isEmpty()) sink.accept(List.copyOf(rows));
                     } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
                         gap.accept("FAWE chunk could not be audited ("+error.getClass().getSimpleName()+").");
+                    } finally {
+                        if (release!=null) release.run();
                     }
                     return method.getReturnType()==void.class ? null : CompletableFuture.completedFuture(null);
+                }
                 case "toString": return "STEMCraft FAWE journal observer";
                 case "hashCode": return System.identityHashCode(self);
                 case "equals": return self==args[0];
                 default: return InvocationHandler.invokeDefault(self,method,args==null ? new Object[0] : args);
             }
         });
-        return install.invoke(extent,proxy)==extent;
+        // Attach the completion side first. Never acquire a permit if it cannot be released.
+        return installAfter.invoke(extent,proxy)==extent && installBefore.invoke(extent,proxy)==extent;
     }
 }
