@@ -76,7 +76,7 @@ Use `/world audit reclaim operation:<number>` on a recent verified plain-block b
 
 Use `/world audit basin operation:<number> [world:<name>]` with the bucket operation for the source to remove, or use **Basin** on that operation's audit page. Preview first, then confirm while the placements are recent (within two minutes of capture). It keeps the other recorded bucket sources and adjusts or dries only affected water cells.
 
-This supports up to 32 cells in a single-level enclosed pool, including branches, with two to four directly observed bucket sources, an unchanged plain floor and walls, and air directly above. The journal verifies that each wet cell started dry and that the live levels match the recorded sources. It does not reconstruct open terrain, waterfalls, unrecorded or converted sources, washouts, or waterlogged blocks. Breaching a wall or losing history invalidates the confirmation.
+This supports up to 32 cells in a single-level enclosed pool, including branches, with two to four directly observed bucket sources, an unchanged plain floor and walls, and air or a plain full-block roof directly above. The journal verifies that each wet cell started dry and that the live levels match the recorded sources. It does not reconstruct open terrain, waterfalls, unrecorded or converted sources, washouts, or waterlogged blocks. Breaching a wall, water entering through the roof, or losing history invalidates the confirmation.
 
 ### Roll back a verified vine, fire, or falling-block incident
 

@@ -10,6 +10,7 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.entity.Ageable;
 import org.bukkit.entity.Cat;
+import org.bukkit.entity.Creeper;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntitySnapshot;
 import org.bukkit.entity.ExperienceOrb;
@@ -39,14 +40,15 @@ import java.util.UUID;
 final class JournalMobDeath {
     private static final NamespacedKey LOOT=new NamespacedKey("stemcraft","journal_mob_loot");
     private static final int LIMIT=128, TTL=2400, MAX_LOOT=16;
-    private record Alive(EntitySnapshot snapshot,Location at,int tick,UUID killer,String damageType,List<String> gear,Pet pet,Passive passive) {}
+    private record Alive(EntitySnapshot snapshot,Location at,int tick,UUID killer,String damageType,List<String> gear,Pet pet,Passive passive,CreeperState creeper) {}
     record Pet(UUID owner,DyeColor collar,boolean sitting,Component name,NamespacedKey variant,
                NamespacedKey sound,boolean ai,double health) {}
     record Passive(int age,boolean ageLocked,boolean canBreed,Component name,boolean ai,double health,GoatTraits goat) {}
     record GoatTraits(boolean leftHorn,boolean rightHorn,boolean screaming) {}
+    record CreeperState(boolean powered,int maxFuse,int fuse,int radius,Component name,boolean ai,double health) {}
     record Loot(UUID entity,String item) {}
     record Orb(UUID entity,int value,int count) {}
-    record Ready(UUID mob,EntitySnapshot snapshot,Location at,List<Loot> loot,List<Orb> orbs,Pet pet,Passive passive) {}
+    record Ready(UUID mob,EntitySnapshot snapshot,Location at,List<Loot> loot,List<Orb> orbs,Pet pet,Passive passive,CreeperState creeper) {}
     private record Mark(UUID mob,String bytes) {}
     private static final class Death {
         final Alive alive;
@@ -75,6 +77,11 @@ final class JournalMobDeath {
                 pet=petState(mob);
                 if (pet==null) return;
             }
+            CreeperState creeper=null;
+            if (mob instanceof Creeper c) {
+                creeper=creeperState(c);
+                if (creeper==null) return;
+            }
             boolean ordinaryPassive=ordinaryPassive(mob);
             Passive passive=ordinaryPassive ? passiveState(mob) : null;
             if (ordinaryPassive && passive==null) return;
@@ -86,7 +93,7 @@ final class JournalMobDeath {
             String data=snapshot==null ? null : snapshot.getAsString();
             if (data!=null && !data.isEmpty() && data.length()<=8192)
                 snapshots.put(id,new Alive(snapshot,mob.getLocation(),tick,killer.getUniqueId(),
-                    event.getDamageSource().getDamageType().getKey().toString(),gear,pet,passive));
+                    event.getDamageSource().getDamageType().getKey().toString(),gear,pet,passive,creeper));
         } catch (RuntimeException | LinkageError unsupported) {
             // Leave the death searchable, but do not infer an inventory or snapshot.
         }
@@ -96,11 +103,11 @@ final class JournalMobDeath {
     private static List<String> eligibleGear(Mob mob) {
         boolean hostile=switch(mob.getType()) {
             case ZOMBIE,HUSK,SKELETON,STRAY -> true;
-            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM,GOAT,WOLF,CAT -> false;
+            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM,GOAT,WOLF,CAT,CREEPER -> false;
             default -> { yield false; }
         };
         if (!hostile && switch(mob.getType()) {
-            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM,GOAT,WOLF,CAT -> false;
+            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM,GOAT,WOLF,CAT,CREEPER -> false;
             default -> true;
         }) return null;
         if (mob.isInsideVehicle() || !mob.getPassengers().isEmpty() || mob.isLeashed()
@@ -156,6 +163,14 @@ final class JournalMobDeath {
             traits=new GoatTraits(goat.hasLeftHorn(),goat.hasRightHorn(),goat.isScreaming());
         }
         return new Passive(ageable.getAge(),ageable.getAgeLock(),ageable.canBreed(),mob.customName(),mob.hasAI(),mob.getHealth(),traits);
+    }
+
+    /** Recreate no pending fuse or custom blast configuration, and separately attest the charge bit. */
+    static CreeperState creeperState(Creeper creeper) {
+        int max=creeper.getMaxFuseTicks(), fuse=creeper.getFuseTicks(), radius=creeper.getExplosionRadius();
+        if (creeper.isIgnited() || creeper.getIgniter()!=null || creeper.getTarget()!=null
+            || fuse!=0 || max!=30 || radius!=3) return null;
+        return new CreeperState(creeper.isPowered(),max,fuse,radius,creeper.customName(),creeper.hasAI(),creeper.getHealth());
     }
 
     private static boolean allowedGear(EquipmentSlot slot,Material material) {
@@ -272,6 +287,8 @@ final class JournalMobDeath {
             throw new IllegalArgumentException("The pet snapshot did not preserve its verified owner, collar and state.");
         if (!samePassive(proof,mob))
             throw new IllegalArgumentException("The passive mob snapshot did not preserve its verified age and state.");
+        if (!sameCreeper(proof,mob))
+            throw new IllegalArgumentException("The creeper snapshot did not preserve its verified charge or idle fuse.");
         if (verifiedEntities(world,proof)==null) throw new IllegalArgumentException("The original loot or spawn spot changed.");
         UUID replacement=candidate.getUniqueId();
         var id=UUID.randomUUID();
@@ -314,13 +331,17 @@ final class JournalMobDeath {
             candidate.remove();
             throw new IllegalStateException("The passive mob changed during spawn. The recovery record remains; no loot was changed.");
         }
+        if (!sameCreeper(proof,mob)) {
+            candidate.remove();
+            throw new IllegalStateException("The creeper changed during spawn. The recovery record remains; no loot was changed.");
+        }
         for (var original:originals) {
             original.remove();
             if (original.isValid() && !original.isDead())
                 throw new IllegalStateException("Could not reclaim original mob loot. Review the recovery record.");
         }
         world.save(true);
-        if (!candidate.isValid() || candidate.isDead() || !world.equals(candidate.getWorld()) || !samePet(proof,mob) || !samePassive(proof,mob)
+        if (!candidate.isValid() || candidate.isDead() || !world.equals(candidate.getWorld()) || !samePet(proof,mob) || !samePassive(proof,mob) || !sameCreeper(proof,mob)
             || originals.stream().anyMatch(original -> original.isValid() && !original.isDead()))
             throw new IllegalStateException("The mob or loot changed while saving. Recovery stays locked.");
         result[0]=receipt(id,world,proof,replacement,JournalMobSettlement.State.SAVED,operation,kind,admin,player,mode);
@@ -346,6 +367,16 @@ final class JournalMobDeath {
         }
     }
 
+    private static boolean sameCreeper(Ready proof,Mob mob) {
+        if (proof.creeper()==null) return true;
+        try {
+            return mob instanceof Creeper creeper && proof.creeper().equals(creeperState(creeper))
+                && List.of().equals(eligibleGear(mob));
+        } catch (RuntimeException | LinkageError unsupported) {
+            return false;
+        }
+    }
+
     private static JournalMobSettlement.Receipt receipt(UUID id,World world,Ready proof,UUID replacement,
         JournalMobSettlement.State state,long operation,String kind,String actor,UUID player,String mode) {
         var at=proof.at();
@@ -360,7 +391,7 @@ final class JournalMobDeath {
             || !world.equals(d.alive.at().getWorld()) || d.loot.size()!=d.itemCount
             || d.orbs.stream().mapToInt(o -> o.count()*o.value()).sum()!=d.xp || Bukkit.getEntity(row.entity())!=null)
             return null;
-        var result=new Ready(row.entity(),d.alive.snapshot(),d.alive.at().clone(),List.copyOf(d.loot),List.copyOf(d.orbs),d.alive.pet(),d.alive.passive());
+        var result=new Ready(row.entity(),d.alive.snapshot(),d.alive.at().clone(),List.copyOf(d.loot),List.copyOf(d.orbs),d.alive.pet(),d.alive.passive(),d.alive.creeper());
         return verifiedEntities(world,result)==null ? null : result;
     }
 

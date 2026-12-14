@@ -84,7 +84,10 @@ final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
             Cell point=queue.removeFirst();
             var floor=offset(point,0,-1,0);
             var ceiling=offset(point,0,1,0);
-            if (!wall(read.apply(floor)) || !JournalWaterRollback.air(read.apply(ceiling))) throw unsupported();
+            String roof=read.apply(ceiling);
+            // A full, stable roof bounds the same one-layer hydraulic field as a solid side wall.
+            // Partial blocks, waterlogged blocks and water above are not evidence of closure.
+            if (!wall(read.apply(floor)) || !(JournalWaterRollback.air(roof) || wall(roof))) throw unsupported();
             boundary.add(floor);
             boundary.add(ceiling);
             for (var dir:DIRECTIONS) {
