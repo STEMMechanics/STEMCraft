@@ -19,3 +19,10 @@ Both commands preview first. With `world-journal.rollback-enabled: true`, an aut
 
 
 The full list of expected and replacement states is committed to the journal database before touching the world. If anything interrupts the operation, the reference and unfinished states are kept in `world_journal_recovery` and `world_journal_recovery_cells`; further rollback against that world is blocked. Stop and inspect a backed-up copy of both the world and database before manual recovery. The system never auto-reapplies or clears an interrupted plan.
+
+
+### Optional WorldEdit / FAWE observer
+
+When `external-edits: true` (the default for an enabled journal), standard WorldEdit writes are captured through its edit-session extent. Compatible FAWE queues are observed by a read-only chunk post-processor using its old-state copy and committed block set, without Bukkit world lookups on worker threads. Each FAWE chunk is recorded as a group; it is not a server-wide atomic transaction for a whole edit session. A player is recorded only when the editing API supplies one. FAWE worker observations leave game mode unset rather than guess.
+
+External captures record ordinary block states. Biome/entity writes, arbitrary tile NBT (including inventory edits done by an editor), edit paths that bypass the exposed hooks, and incompatible FAWE builds are unsupported. Known gaps or queue overflow produce a visible journal warning; external observations do not modify or cancel the underlying edit. Rollback apply is disabled when either editor is enabled because queued writes may not yet be in the journal; preview remains available.

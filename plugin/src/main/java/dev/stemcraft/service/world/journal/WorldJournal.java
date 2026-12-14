@@ -2,6 +2,7 @@ package dev.stemcraft.service.world.journal;
 
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.command.CommandContext;
+import dev.stemcraft.integration.worldedit.WorldEditJournalBridge;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.World;
@@ -28,12 +29,19 @@ import java.util.regex.Pattern;
 
 /** Observes successful Paper events; does not infer an actor for environmental damage. */
 public final class WorldJournal {
+    private static final String EXTERNAL_TASK = "world-journal-external";
     private static final String MAINTENANCE = "world-journal-maintenance";
     private static final int QUERY_LIMIT = 15;
     private static final int ROLLBACK_PREVIEW_LIMIT = 500;
     private static final int MAX_CELLS_PER_TICK = 4000;
     private final STEMCraftAPI api;
     private final JournalStore store;
+    private final ExternalJournalQueue externalQueue=new ExternalJournalQueue();
+    private WorldEditJournalBridge externalBridge;
+    private final Set<UUID> externalGaps=new HashSet<>();
+    private boolean externalHookFailed;
+    private boolean hasExternalEditor;
+
     private List<Pattern> worlds = List.of();
     private int retentionMonths;
     private boolean ready;
@@ -115,17 +123,30 @@ public final class WorldJournal {
         events.register(InventoryPickupItemEvent.class,e ->
             observe(null,"container-pickup",inventory(e.getInventory())),EventPriority.MONITOR,true);
         api.tasks().repeating(MAINTENANCE,1200,20L*60*60,this::prune);
+        if (config.getBoolean("world-journal.external-edits",true)) {
+            updateExternal();
+            api.tasks().repeating(EXTERNAL_TASK,1,1,this::updateExternal);
+        }
     }
 
     public void stop() {
+        if (externalBridge!=null) {
+            externalBridge.close();
+            externalBridge=null;
+        }
         if (ready) flush();
         ready=false;
+        api.tasks().cancel(EXTERNAL_TASK);
         approvals.clear();
         api.tasks().cancel(MAINTENANCE);
     }
     public void flush() {
         queued=false;
-        if (pending.isEmpty()) return;
+        var outside=externalQueue.drain();
+        var gaps=externalQueue.drainGaps();
+        for (var gap:gaps.entrySet()) if (externalGaps.add(gap.getKey()))
+            api.messages().warn("Journal external edit coverage is incomplete in world " + gap.getKey() + ": " + gap.getValue());
+        if (pending.isEmpty() && outside.isEmpty()) return;
         try {
             List<JournalStore.PendingOperation> operations = new ArrayList<>();
             var shadow = new HashMap<Cell,Snapshot>();
@@ -153,12 +174,48 @@ public final class WorldJournal {
                 if (!changes.isEmpty()) operations.add(new JournalStore.PendingOperation(event.snapshots().getFirst().cell().world(),
                     event.time(),event.actor(),event.actorId(),event.mode(),event.action(),changes));
             }
-            store.appendBatch(operations.reversed());
+            var ordered=new ArrayList<>(operations.reversed());
+            for (var batch:outside) {
+                var actor=batch.actor();
+                ordered.add(new JournalStore.PendingOperation(batch.world(),batch.time(),
+                    actor==null ? null : actor.name(),actor==null ? null : actor.id(),
+                    actor==null ? null : actor.gameMode(),batch.source(),
+                    batch.cells().stream().map(c -> new JournalStore.Change(c.x(),c.y(),c.z(),
+                        c.before(),c.after(),null,null,false)).toList()));
+            }
+            ordered.sort(Comparator.comparingLong(JournalStore.PendingOperation::time));
+            store.appendBatch(ordered);
         } catch (RuntimeException e) {
             failure("Journal capture failed. History has a gap; do not use it as complete evidence.",e);
         } finally {
             pending.clear(); observed.clear(); queuedCells=0;
         }
+    }
+    private void updateExternal() {
+        var plugins=Bukkit.getPluginManager();
+        var fawe=plugins.getPlugin("FastAsyncWorldEdit");
+        boolean fast=fawe!=null && fawe.isEnabled();
+        boolean installed=fast || plugins.isPluginEnabled("WorldEdit");
+        hasExternalEditor |= installed; // An editor may still have queued writes after a disable.
+        if (installed && externalBridge==null && !externalHookFailed) {
+            try {
+                var bridge=new WorldEditJournalBridge(fast ? fawe.getClass().getClassLoader() : null,externalQueue,id -> {
+                    Player player=Bukkit.getPlayer(id);
+                    return player==null ? null : player.getGameMode().name();
+                });
+                bridge.start();
+                externalBridge=bridge;
+            } catch (RuntimeException | LinkageError error) {
+                externalHookFailed=true;
+                api.messages().error("Journal external edit observer could not start.",error);
+            }
+        }
+        if (externalBridge!=null) {
+            var targets=new HashMap<String,UUID>();
+            for (World world:Bukkit.getWorlds()) if (matches(world)) targets.put(world.getName(),world.getUID());
+            externalBridge.updateTargets(targets);
+        }
+        if (!queued) flush();
     }
     private void prune() {
         if (failed) return;
@@ -311,7 +368,8 @@ public final class WorldJournal {
             var rows=store.find(new JournalStore.Filter(world.getUID(),from,to,actor,mode,
                 block==null ? null : block.getX(),block==null ? null : block.getY(),block==null ? null : block.getZ(),
                 source,operation),0,QUERY_LIMIT+1);
-            ctx.info("World journal: " + world.getName() + (failed ? " (capture paused; history incomplete)" : ""));
+            ctx.info("World journal: " + world.getName() + (failed ? " (capture paused; history incomplete)"
+                : externalHookFailed || externalGaps.contains(world.getUID()) ? " (external edit coverage incomplete)" : ""));
             if (rows.isEmpty()) ctx.info("No matching recorded changes. Unlogged edits cannot be identified.");
             for (var row: rows.stream().limit(QUERY_LIMIT).toList()) {
                 var c=row.change();
@@ -340,7 +398,12 @@ public final class WorldJournal {
         var plan=plan(world,filter,after);
         ctx.info("Journal preview: " + plan.changes().size() + " block positions to restore; " + plan.skippedOperations().size()
             + " operations skipped because the state could not be safely changed.");
-        if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback") || since < captureStarted || (strict && !plan.skippedOperations().isEmpty())
+        if (externalApplyBlocked(world)) {
+            ctx.info("Preview only: an external editor is enabled or its journal coverage is unverified.");
+            return;
+        }
+        if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback") || since < captureStarted
+            || (strict && !plan.skippedOperations().isEmpty())
             || plan.changes().isEmpty() || plan.changes().size()>JournalRollbackExecutor.MAX_CHANGES) {
             ctx.info("Preview only: apply is disabled, has no safe changes, exceeds the batch limit, "
                 + "or goes back before continuous capture began.");
@@ -366,6 +429,12 @@ public final class WorldJournal {
         }
     }
 
+    private boolean externalApplyBlocked(World world) {
+        return externalHookFailed || externalGaps.contains(world.getUID()) || hasExternalEditor
+            || Bukkit.getPluginManager().isPluginEnabled("WorldEdit")
+            || Bukkit.getPluginManager().isPluginEnabled("FastAsyncWorldEdit");
+    }
+
     private void confirm(CommandContext ctx,World world,Player player) {
         var saved=approvals.remove(approvalKey(player,world));
         if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback") || saved==null || saved.expires()<System.currentTimeMillis())
@@ -373,6 +442,8 @@ public final class WorldJournal {
         var live=plan(world,saved.filter(),saved.after());
         if (!saved.plan().equals(live) || (saved.strict() && !live.skippedOperations().isEmpty()))
             throw new IllegalArgumentException("The journal or current blocks changed. Review a fresh preview.");
+        if (externalApplyBlocked(world))
+            throw new IllegalArgumentException("Apply is disabled while an external editor is enabled or its coverage is unverified.");
         JournalPlacementRollback.apply(api,store,world,live,ctx.getSenderName(),player==null ? null : player.getUniqueId(),
             player==null ? null : player.getGameMode().name());
         ctx.info("Restored " + live.changes().size() + " block positions. The journal saved this rollback.");
