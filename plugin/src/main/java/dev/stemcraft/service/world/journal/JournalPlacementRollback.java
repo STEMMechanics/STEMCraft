@@ -247,7 +247,7 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
             }).toList();
             store.append(connection, world.getUID(), System.currentTimeMillis(), actor, playerId, gameMode,
                 APPLIED_ACTION, changes);
-        });
+        },JournalPlainRecovery.ordinary(plan));
         JournalRollbackExecutor.apply(UUID.randomUUID(), plan, access, persistence);
     }
 }

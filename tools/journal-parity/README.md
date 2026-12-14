@@ -67,3 +67,10 @@ from the plugin source sets and are not production plugins.
   with `-Dstem.parity.basin-mode=unsafe-boundary`. The matching
   `CoreProtectMixedBasinReference` records both source placements before
   the water meets and reports the exact remaining field after rollback.
+
+- `StemcraftRestartRecoveryReference` uses one disposable world and
+  file-backed SQLite across three separate Paper launches: set
+  `-Dstem.parity.recovery-stage=prepare`, then `repair`, then `inspect`.
+  The first stage saves only one intended block write to simulate a
+  partial rollback. The last stage checks that world and audit state
+  survive another restart. It does not simulate an OS crash.

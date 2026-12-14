@@ -89,6 +89,8 @@ public final class WorldJournal {
     private final Map<ApprovalKey,ApprovedWater> waterApprovals=new HashMap<>();
     private record ApprovedBasin(UUID id,long expires,JournalWaterBasin.Candidate candidate) {}
     private final Map<ApprovalKey,ApprovedBasin> basinApprovals=new HashMap<>();
+    private record ApprovedRecovery(UUID id,long expires,JournalPlainRecovery.Candidate candidate) {}
+    private final Map<ApprovalKey,ApprovedRecovery> recoveryApprovals=new HashMap<>();
     private record ApprovedPiston(UUID id,long operation,long expires,JournalPistonRollback.Candidate candidate) {}
     private final Map<ApprovalKey,ApprovedPiston> pistonApprovals=new HashMap<>();
     private record ApprovedIncident(UUID id,JournalIncidentOrigins.Kind kind,UUID cause,long expires,JournalRollbackPlanner.Plan plan) {}
@@ -325,6 +327,7 @@ public final class WorldJournal {
         worldOverrides.clear();
         waterApprovals.clear();
         basinApprovals.clear();
+        recoveryApprovals.clear();
         pistonApprovals.clear();
         waterOrigins.clear();
         waterDrops.clear();
@@ -484,6 +487,7 @@ public final class WorldJournal {
         approvals.keySet().removeIf(key -> key.world().equals(id));
         waterApprovals.keySet().removeIf(key -> key.world().equals(id));
         basinApprovals.keySet().removeIf(key -> key.world().equals(id));
+        recoveryApprovals.keySet().removeIf(key -> key.world().equals(id));
         pistonApprovals.keySet().removeIf(key -> key.world().equals(id));
         incidentApprovals.keySet().removeIf(key -> key.world().equals(id));
         purgeApprovals.keySet().removeIf(key -> key.world().equals(id));
@@ -789,6 +793,21 @@ public final class WorldJournal {
                 showRecovery(ctx,player,world,recoveryPage==null ? 1 : recoveryPage);
                 return;
             }
+            if (!record && action.equals("recovery-preview")) {
+                if (!options.isEmpty()) throw new IllegalArgumentException("Use /world audit recovery-preview [world:<name>].");
+                previewRecovery(ctx,player,world);
+                return;
+            }
+            if (!record && action.equals("recovery-confirm")) {
+                String token=options.remove("preview");
+                if (!options.isEmpty() || token==null) throw new IllegalArgumentException("Review a recovery preview first.");
+                try (var permit=externalQueue.tryRollback(world.getUID())) {
+                    if (permit==null) throw new IllegalArgumentException("FAWE is still writing in this world. Wait and try again.");
+                    flush();
+                    confirmRecovery(ctx,player,world,token);
+                }
+                return;
+            }
             if (!record && action.equals("confirm")) {
                 String preview=options.remove("preview");
                 if (!options.isEmpty()) throw new IllegalArgumentException("Use /world audit confirm [world:<name>].");
@@ -1041,6 +1060,44 @@ public final class WorldJournal {
             +(saved.disable() ? ". Auditing is off." : "."));
     }
 
+    private void requireRecoveryPermission(CommandContext ctx,World world) {
+        if (!ctx.hasPermission(MANAGE_PERMISSION) || !ctx.hasPermission("stemcraft.command.world.audit.rollback")
+            || !rollbackEnabled || failed || !matches(world) || pistonApplyBlocked(world))
+            throw new IllegalArgumentException("Recovery needs audit management permission, enabled rollback and healthy capture.");
+        requireExternalApply(world);
+    }
+
+    private void previewRecovery(CommandContext ctx,Player player,World world) {
+        var key=approvalKey(player,world);
+        recoveryApprovals.remove(key);
+        requireRecoveryPermission(ctx,world);
+        var candidate=JournalPlainRecovery.preview(store,world);
+        long now=System.currentTimeMillis();
+        recoveryApprovals.values().removeIf(approval -> approval.expires()<now);
+        if (recoveryApprovals.size()>=32) throw new IllegalStateException("Too many open recovery previews.");
+        var id=UUID.randomUUID();
+        recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,candidate));
+        ctx.info("Cancel interrupted rollback "+candidate.record().id()+": restore "+candidate.writes()
+            +" of "+candidate.evidence().size()+" original block positions, then save the world.");
+        String command="/world audit recovery-confirm world:"+world.getName()+" preview:"+id;
+        if (player!=null && linkable(world))
+            player.sendMessage(auditLink("[Cancel interrupted rollback]",ChatMenuStyle.ACTION_WARNING,command,
+                "Restore the original plain blocks and release the recovery lock"));
+        else ctx.info("Confirm within five minutes: "+command);
+    }
+
+    private void confirmRecovery(CommandContext ctx,Player player,World world,String token) {
+        var key=approvalKey(player,world);
+        var saved=recoveryApprovals.get(key);
+        if (saved==null || !saved.id().toString().equals(token) || saved.expires()<System.currentTimeMillis())
+            throw new IllegalArgumentException("That recovery preview is stale. Preview again.");
+        requireRecoveryPermission(ctx,world);
+        recoveryApprovals.remove(key);
+        JournalPlainRecovery.cancel(api,store,world,saved.candidate(),ctx.getSenderName(),player==null ? null : player.getUniqueId(),
+            player==null ? null : player.getGameMode().name());
+        ctx.info("Cancelled the interrupted rollback. Original blocks saved; the recovery lock is clear.");
+    }
+
     private void showRecovery(CommandContext ctx,Player player,World world,int page) {
         if (!ctx.hasPermission(MANAGE_PERMISSION))
             throw new IllegalArgumentException("You cannot inspect rollback recovery records.");
@@ -1075,6 +1132,12 @@ public final class WorldJournal {
                 page,lines.size(),(start,count,isPlayer) -> lines.subList(start,start+count),"No recorded block positions.");
         }
         ctx.info("Read-only. The lock stays in place; verify separately saved items and block metadata before repairing.");
+        if (recovery.plainAfterOperation()!=null && ctx.hasPermission("stemcraft.command.world.audit.rollback")) {
+            String command="/world audit recovery-preview world:"+world.getName();
+            if (player!=null && linkable(world)) player.sendMessage(auditLink("[Preview cancellation]",
+                ChatMenuStyle.ACTION_WARNING,command,"Review restoring original plain blocks without changing the world"));
+            else ctx.info("Preview cancellation: "+command);
+        }
     }
 
     private void showCaptureStatus(CommandContext ctx,Player player,String world) {

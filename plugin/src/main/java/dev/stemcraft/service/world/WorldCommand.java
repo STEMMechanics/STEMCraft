@@ -112,6 +112,7 @@ public class WorldCommand {
                 .tabCompletion("audit", "purge", "before:30d", "{trim-world}")
                 .tabCompletion("audit", "confirm")
                 .tabCompletion("audit", "recovery", "{trim-world}")
+                .tabCompletion("audit", "recovery-preview", "{trim-world}")
                 .tabCompletion("audit", "inspect")
                 .tabCompletion("audit", "rollback")
                 .tabCompletion("audit", "undo")

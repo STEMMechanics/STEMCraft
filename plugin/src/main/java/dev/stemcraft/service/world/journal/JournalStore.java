@@ -301,7 +301,7 @@ final class JournalStore {
     }
 
     record RecoveryCell(int x,int y,int z,String expected,String replacement) {}
-    record Recovery(UUID id,long time,List<RecoveryCell> cells,int drops,UUID player) {}
+    record Recovery(UUID id,long time,List<RecoveryCell> cells,int drops,UUID player,Long plainAfterOperation) {}
 
     /** Read interruption evidence without adopting a disk state or modifying the recovery lock. */
     Recovery recovery(UUID world) {
@@ -339,9 +339,37 @@ final class JournalStore {
                 q.setString(1,id.toString());
                 try (var rows=q.executeQuery()) { if (rows.next()) player=UUID.fromString(rows.getString(1)); }
             }
-            result[0]=new Recovery(id,stamp,List.copyOf(cells),drops,player);
+            Long plain=null;
+            if (hasTable(c,"world_journal_recovery_plain")) try (var q=c.prepareStatement(
+                "SELECT last_operation FROM world_journal_recovery_plain WHERE intent=?")) {
+                q.setString(1,id.toString());
+                try (var rows=q.executeQuery()) { if (rows.next()) plain=rows.getLong(1); }
+            }
+            result[0]=new Recovery(id,stamp,List.copyOf(cells),drops,player,plain);
         });
         return result[0];
+    }
+
+    /** Completion and clearing the matching unfinished intent are committed together. */
+    void resolvePlainRecovery(UUID world,Recovery recovery,String actor,UUID actorId,String mode,List<Change> evidence) {
+        transaction(c -> {
+            try (var q=c.prepareStatement("SELECT 1 FROM world_journal_recovery r "
+                +"JOIN world_journal_recovery_plain p ON r.id=p.intent "
+                +"WHERE r.id=? AND r.world=? AND p.last_operation=?")) {
+                q.setString(1,recovery.id().toString()); q.setString(2,world.toString());
+                q.setLong(3,recovery.plainAfterOperation());
+                try (var rows=q.executeQuery()) { if (!rows.next()) throw new SQLException("Recovery witness changed."); }
+            }
+            append(c,world,System.currentTimeMillis(),actor,actorId,mode,"journal-recovery-cancel",evidence);
+            JournalRollbackIntents.deletePlainMarker(c,recovery.id());
+            try (var cells=c.prepareStatement("DELETE FROM world_journal_recovery_cells WHERE intent=?");
+                 var header=c.prepareStatement("DELETE FROM world_journal_recovery WHERE id=? AND world=?")) {
+                cells.setString(1,recovery.id().toString());
+                if (cells.executeUpdate()!=recovery.cells().size()) throw new SQLException("Recovery cells changed.");
+                header.setString(1,recovery.id().toString()); header.setString(2,world.toString());
+                if (header.executeUpdate()!=1) throw new SQLException("Recovery lock changed.");
+            }
+        });
     }
 
     private static boolean hasTable(java.sql.Connection c,String table) throws SQLException {
