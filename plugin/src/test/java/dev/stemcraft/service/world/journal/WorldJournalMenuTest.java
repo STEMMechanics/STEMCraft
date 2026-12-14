@@ -54,8 +54,8 @@ class WorldJournalMenuTest {
             var config=mock(ConfigFile.class);
             when(api.config()).thenReturn(configs);
             when(configs.load("config.yml")).thenReturn(config);
-            when(config.getBoolean("world-journal.enabled",false)).thenReturn(true);
-            when(config.getBoolean("world-journal.rollback-enabled",false)).thenReturn(true);
+            when(config.getBoolean("world-journal.enabled",true)).thenReturn(true);
+            when(config.getBoolean("world-journal.rollback-enabled",true)).thenReturn(true);
             when(config.get("world-journal.worlds")).thenReturn(List.of("survival"));
             var database=mock(DatabaseService.class);
             when(api.database()).thenReturn(database);

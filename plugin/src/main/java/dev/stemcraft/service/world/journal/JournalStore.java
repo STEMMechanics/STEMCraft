@@ -6,6 +6,8 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -56,6 +58,8 @@ final class JournalStore {
                 s.execute("CREATE INDEX IF NOT EXISTS world_journal_water_chain ON world_journal_water_causes(cause,op)");
                 s.execute("CREATE INDEX IF NOT EXISTS world_journal_op ON world_journal_changes(op)");
                 s.execute("CREATE INDEX IF NOT EXISTS world_journal_position ON world_journal_changes(x,y,z,op)");
+                s.execute("CREATE TABLE IF NOT EXISTS world_journal_recovery(id TEXT PRIMARY KEY, world TEXT NOT NULL UNIQUE, stamp INTEGER NOT NULL)");
+                s.execute("CREATE TABLE IF NOT EXISTS world_journal_world_overrides(world TEXT NOT NULL PRIMARY KEY COLLATE BINARY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))");
                 s.execute("CREATE TABLE IF NOT EXISTS world_journal_checkpoints(world TEXT NOT NULL, name TEXT NOT NULL, op INTEGER NOT NULL, stamp INTEGER NOT NULL, PRIMARY KEY(world,name))");
             }
         });
@@ -162,6 +166,130 @@ final class JournalStore {
             }
         });
         return List.copyOf(entries);
+    }
+
+    /** Runtime overrides are deliberately separate from event retention and preserve exact world names. */
+    Map<String,Boolean> worldOverrides() {
+        Map<String,Boolean> overrides=new LinkedHashMap<>();
+        transaction(c -> {
+            try (var query=c.prepareStatement("SELECT world,enabled FROM world_journal_world_overrides");
+                 var rows=query.executeQuery()) {
+                while (rows.next()) overrides.put(rows.getString(1),rows.getBoolean(2));
+            }
+        });
+        return Map.copyOf(overrides);
+    }
+
+    void setWorldOverride(String world,boolean enabled) {
+        validateWorldName(world);
+        transaction(c -> setWorldOverride(c,world,enabled));
+    }
+
+    private static void validateWorldName(String name) {
+        if (name==null || name.isBlank() || name.length()>256 || name.indexOf(0)>=0)
+            throw new IllegalArgumentException("Invalid world name.");
+    }
+
+    private static void setWorldOverride(java.sql.Connection c,String world,boolean enabled) throws SQLException {
+        try (var query=c.prepareStatement("INSERT INTO world_journal_world_overrides(world,enabled) VALUES(?,?) ON CONFLICT(world) DO UPDATE SET enabled=excluded.enabled")) {
+            query.setString(1,world);
+            query.setBoolean(2,enabled);
+            query.executeUpdate();
+        }
+    }
+
+    record PurgePlan(UUID world,Long before,long maxOperation,long operations,long rows,List<Checkpoint> invalidatedCheckpoints) {
+        PurgePlan { invalidatedCheckpoints=List.copyOf(invalidatedCheckpoints); }
+        int checkpoints() { return invalidatedCheckpoints.size(); }
+    }
+
+    PurgePlan previewPurge(UUID world,Long before) {
+        PurgePlan[] result={null};
+        transaction(c -> {
+            if (!hasRecovery(c,world)) result[0]=describePurge(c,world,before);
+        });
+        if (result[0]==null) throw new IllegalStateException("Resolve this world's unfinished rollback before purging.");
+        return result[0];
+    }
+
+    void purge(UUID world,PurgePlan plan,String disableWorld) {
+        if (!world.equals(plan.world())) throw new IllegalArgumentException("The purge preview belongs to another world.");
+        if (disableWorld!=null) validateWorldName(disableWorld);
+        String[] blocked={null};
+        transaction(c -> {
+            if (hasRecovery(c,world)) {
+                blocked[0]="Resolve this world's unfinished rollback before purging.";
+                return;
+            }
+            var current=describePurge(c,world,plan.before());
+            if (!plan.equals(current)) {
+                blocked[0]="The records or checkpoints changed. Preview the purge again.";
+                return;
+            }
+            if (current.operations()>0) {
+                String scope="SELECT id FROM world_journal_operations WHERE world=? AND id<=?"
+                    + (plan.before()==null ? "" : " AND stamp<?");
+                List<Object> arguments=new ArrayList<>(List.of(world.toString(),plan.maxOperation()));
+                if (plan.before()!=null) arguments.add(plan.before());
+                executeDelete(c,"DELETE FROM world_journal_water_causes WHERE op IN ("+scope+")",arguments);
+                long changes=executeDelete(c,"DELETE FROM world_journal_changes WHERE op IN ("+scope+")",arguments);
+                long operations=executeDelete(c,"DELETE FROM world_journal_operations WHERE id IN ("+scope+")",arguments);
+                if (changes!=plan.rows() || operations!=plan.operations())
+                    throw new SQLException("Purge did not delete the exact previewed records.");
+            }
+            if (plan.checkpoints()>0) {
+                long checkpoints=plan.before()==null
+                    ? executeDelete(c,"DELETE FROM world_journal_checkpoints WHERE world=?",List.of(world.toString()))
+                    : executeDelete(c,"DELETE FROM world_journal_checkpoints WHERE world=? AND op<?",
+                        List.of(world.toString(),plan.maxOperation()));
+                if (checkpoints!=plan.checkpoints()) throw new SQLException("Purge did not delete the exact previewed checkpoints.");
+            }
+            if (disableWorld!=null) setWorldOverride(c,disableWorld,false);
+        });
+        if (blocked[0]!=null) throw new IllegalStateException(blocked[0]);
+    }
+
+    private static boolean hasRecovery(java.sql.Connection c,UUID world) throws SQLException {
+        try (var q=c.prepareStatement("SELECT 1 FROM world_journal_recovery WHERE world=?")) {
+            q.setString(1,world.toString());
+            try (var r=q.executeQuery()) { return r.next(); }
+        }
+    }
+
+    private static PurgePlan describePurge(java.sql.Connection c,UUID world,Long before) throws SQLException {
+        String scope="world=?" + (before==null ? "" : " AND stamp<?");
+        List<Object> args=before==null ? List.of(world.toString()) : List.of(world.toString(),before);
+        long maximum,operations,changes;
+        try (var q=c.prepareStatement("SELECT COALESCE(MAX(id),0),COUNT(*) FROM world_journal_operations WHERE "+scope)) {
+            bind(q,args);
+            try (var r=q.executeQuery()) {
+                if (!r.next()) throw new SQLException("Purge preview query returned no results.");
+                maximum=r.getLong(1); operations=r.getLong(2);
+            }
+        }
+        try (var q=c.prepareStatement("SELECT COUNT(*) FROM world_journal_changes WHERE op IN (SELECT id FROM world_journal_operations WHERE "+scope+")")) {
+            bind(q,args);
+            try (var r=q.executeQuery()) {
+                if (!r.next()) throw new SQLException("Purge change count returned no results.");
+                changes=r.getLong(1);
+            }
+        }
+        var checkpoints=new ArrayList<Checkpoint>();
+        String checkpointScope=before==null ? "world=?" : "world=? AND op<?";
+        try (var q=c.prepareStatement("SELECT name,op,stamp FROM world_journal_checkpoints WHERE "+checkpointScope+" ORDER BY name")) {
+            bind(q,before==null ? List.of(world.toString()) : List.of(world.toString(),maximum));
+            try (var r=q.executeQuery()) {
+                while (r.next()) checkpoints.add(new Checkpoint(r.getString(1),r.getLong(2),r.getLong(3)));
+            }
+        }
+        return new PurgePlan(world,before,maximum,operations,changes,checkpoints);
+    }
+
+    private static long executeDelete(java.sql.Connection c,String sql,List<?> values) throws SQLException {
+        try (var q=c.prepareStatement(sql)) {
+            bind(q,values);
+            return q.executeLargeUpdate();
+        }
     }
 
     void checkpoint(UUID world, String name, long time) {

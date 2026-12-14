@@ -55,13 +55,23 @@ public final class WorldJournal {
     private WorldEditJournalBridge externalBridge;
     private final Set<UUID> externalGaps=new HashSet<>();
     private boolean externalHookFailed;
-    private boolean hasExternalEditor;
+    private boolean faweSeen;
+    private boolean bridgeTracksFawe;
+    private boolean allowFaweRollback;
+    private boolean externalEdits;
+    private final Map<UUID,Long> recentFawe=new HashMap<>();
 
     private List<Pattern> worlds = List.of();
     private int retentionMonths;
     private boolean ready;
     private boolean rollbackEnabled;
     private long captureStarted;
+    private final Map<String,Boolean> worldOverrides=new HashMap<>();
+    private final Map<String,Long> captureBoundaries=new HashMap<>();
+    private final Map<UUID,String> observedWorldNames=new HashMap<>();
+    private static final String MANAGE_PERMISSION="stemcraft.command.world.audit.manage";
+    private record PurgeApproval(UUID id,JournalStore.PurgePlan plan,boolean disable,long expires) {}
+    private final Map<ApprovalKey,PurgeApproval> purgeApprovals=new HashMap<>();
     private record ApprovalKey(String subject,UUID world) {}
     private record ApprovedRollback(UUID id,JournalStore.Filter filter,long after,boolean strict,long expires,
                                     JournalRollbackPlanner.Plan plan) {}
@@ -100,7 +110,8 @@ public final class WorldJournal {
         store=new JournalStore(api);
         fallingBlocks=new JournalFallingBlocks(world -> ready && !failed && matches(world),operation -> {
             flush();
-            if (ready && !failed) {
+            World world=Bukkit.getWorld(operation.world());
+            if (ready && !failed && world!=null && matches(world) && operation.time()>=captureSince(world)) {
                 try { store.appendBatch(List.of(operation)); }
                 catch (RuntimeException error) { failure("Could not persist a falling-block observation.",error); }
             }
@@ -110,9 +121,12 @@ public final class WorldJournal {
 
     public void start() {
         var config = api.config().load("config.yml");
-        if (config == null || !config.getBoolean("world-journal.enabled",false)) return;
+        if (config == null || !config.getBoolean("world-journal.enabled",true)) return;
         retentionMonths = Math.clamp(config.getInt("world-journal.retention-months",4),1,120);
-        Object raw = config.get("world-journal.worlds");
+        Object configured = config.get("world-journal.worlds");
+        Object raw = configured==null ? List.of("survival","survival_*") : configured;
+        externalEdits=config.getBoolean("world-journal.external-edits",true);
+        allowFaweRollback=config.getBoolean("world-journal.allow-rollback-with-fawe",false);
         if (!(raw instanceof List<?> names) || names.isEmpty() || names.size()>64
             || names.stream().anyMatch(n -> !(n instanceof String name) || !name.matches("[A-Za-z0-9_*-]{1,64}"))) {
             api.messages().error("Journal disabled: configure world-journal.worlds with exact names or * globs.");
@@ -122,8 +136,11 @@ public final class WorldJournal {
             .map(Pattern::quote).toList())).map(Pattern::compile).toList();
         try {
             store.start();
+            worldOverrides.clear();
+            worldOverrides.putAll(store.worldOverrides());
+            captureBoundaries.clear();
             captureStarted = System.currentTimeMillis();
-            rollbackEnabled = config.getBoolean("world-journal.rollback-enabled",false);
+            rollbackEnabled = config.getBoolean("world-journal.rollback-enabled",true);
             ready = true;
         } catch (IllegalStateException e) {
             api.messages().error("Journal could not start.",e);
@@ -233,7 +250,7 @@ public final class WorldJournal {
         events.register(InventoryPickupItemEvent.class,e ->
             observe(null,"container-pickup",inventory(e.getInventory())),EventPriority.MONITOR,true);
         api.tasks().repeating(MAINTENANCE,1200,20L*60*60,this::prune);
-        if (config.getBoolean("world-journal.external-edits",true)) {
+        if (externalEdits) {
             updateExternal();
             api.tasks().repeating(EXTERNAL_TASK,1,1,this::updateExternal);
         }
@@ -248,6 +265,10 @@ public final class WorldJournal {
         ready=false;
         api.tasks().cancel(EXTERNAL_TASK);
         approvals.clear();
+        purgeApprovals.clear();
+        captureBoundaries.clear();
+        observedWorldNames.clear();
+        worldOverrides.clear();
         waterApprovals.clear();
         waterOrigins.clear();
         incidentApprovals.clear();
@@ -291,12 +312,17 @@ public final class WorldJournal {
             }
             var ordered=new ArrayList<>(operations.reversed());
             for (var batch:outside) {
+                var target=Bukkit.getWorld(batch.world());
+                String name=target==null ? observedWorldNames.get(batch.world()) : target.getName();
+                if (name!=null && (!tracks(name) || batch.time()<captureBoundaries.getOrDefault(name,captureStarted)))
+                    continue;
                 for (var block:batch.cells()) {
                     waterOrigins.forget(new JournalWaterOrigins.Cell(batch.world(),block.x(),block.y(),block.z()));
                     var position=new JournalRollbackPlanner.Cell(batch.world(),block.x(),block.y(),block.z());
                     incidentOrigins.invalidate(position,null);
                     fallingBlocks.invalidate(position);
                 }
+                if (batch.source().equals("fawe")) recentFawe.put(batch.world(),System.nanoTime());
                 var actor=batch.actor();
                 ordered.add(new JournalStore.PendingOperation(batch.world(),batch.time(),
                     actor==null ? null : actor.name(),actor==null ? null : actor.id(),
@@ -317,7 +343,7 @@ public final class WorldJournal {
         var fawe=plugins.getPlugin("FastAsyncWorldEdit");
         boolean fast=fawe!=null && fawe.isEnabled();
         boolean installed=fast || plugins.isPluginEnabled("WorldEdit");
-        hasExternalEditor |= installed; // An editor may still have queued writes after a disable.
+        faweSeen |= fast; // Disabling the plugin is not evidence that pending workers have finished.
         if (installed && externalBridge==null && !externalHookFailed) {
             try {
                 var bridge=new WorldEditJournalBridge(fast ? fawe.getClass().getClassLoader() : null,externalQueue,id -> {
@@ -326,16 +352,13 @@ public final class WorldJournal {
                 });
                 bridge.start();
                 externalBridge=bridge;
+                bridgeTracksFawe=fast;
             } catch (RuntimeException | LinkageError error) {
                 externalHookFailed=true;
                 api.messages().error("Journal external edit observer could not start.",error);
             }
         }
-        if (externalBridge!=null) {
-            var targets=new HashMap<String,UUID>();
-            for (World world:Bukkit.getWorlds()) if (matches(world)) targets.put(world.getName(),world.getUID());
-            externalBridge.updateTargets(targets);
-        }
+        refreshExternalTargets();
         if (!queued) flush();
     }
     private void prune() {
@@ -347,7 +370,45 @@ public final class WorldJournal {
         failed=true;
         api.messages().error(detail,e);
     }
-    private boolean matches(World world) { return worlds.stream().anyMatch(p -> p.matcher(world.getName()).matches()); }
+    private void refreshExternalTargets() {
+        if (externalBridge==null) return;
+        var targets=new HashMap<String,UUID>();
+        for (World world:Bukkit.getWorlds()) if (matches(world)) {
+            targets.put(world.getName(),world.getUID());
+            observedWorldNames.put(world.getUID(),world.getName());
+        }
+        externalBridge.updateTargets(targets);
+    }
+
+    private boolean tracks(String name) {
+        var override=worldOverrides.get(name);
+        return override!=null ? override : worlds.stream().anyMatch(p -> p.matcher(name).matches());
+    }
+
+    private boolean matches(World world) { return tracks(world.getName()); }
+
+    private long captureSince(World world) { return captureBoundaries.getOrDefault(world.getName(),captureStarted); }
+
+    private void invalidateWorld(World world) {
+        var id=world.getUID();
+        approvals.keySet().removeIf(key -> key.world().equals(id));
+        waterApprovals.keySet().removeIf(key -> key.world().equals(id));
+        incidentApprovals.keySet().removeIf(key -> key.world().equals(id));
+        purgeApprovals.keySet().removeIf(key -> key.world().equals(id));
+        waterOrigins.forgetWorld(id);
+        incidentOrigins.forgetWorld(id);
+        fallingBlocks.forgetWorld(id);
+        pistonStrokes.removeIf(piston -> piston.stroke.world().equals(id));
+    }
+
+    private void switchCapture(String world,World loaded,boolean enabled) {
+        if (tracks(world)!=enabled) {
+            captureBoundaries.put(world,System.currentTimeMillis()+1);
+            if (loaded!=null) invalidateWorld(loaded);
+        }
+        worldOverrides.put(world,enabled);
+        refreshExternalTargets();
+    }
     private void block(String action,Block block) { observe(null,action,List.of(block.getState())); }
     private void piston(boolean extending,Block piston,List<Block> moved) {
         if (!ready || failed || !matches(piston.getWorld())) return;
@@ -382,6 +443,7 @@ public final class WorldJournal {
         }
     }
     private void settlePiston(PendingPiston pending,int ticks) {
+        if (!pistonStrokes.contains(pending)) return;
         if (!ready || failed) { pistonStrokes.remove(pending); return; }
         UUID id=pending.stroke.world();
         try {
@@ -561,8 +623,15 @@ public final class WorldJournal {
             String action=ctx.getArg(1,record ? "" : "lookup").toLowerCase(Locale.ROOT);
             var options=new LinkedHashMap<String,String>();
             String checkpoint=null;
+            boolean purgeOnDisable=false, purgeAll=false;
             for (int i=2;i<ctx.numArgs();i++) {
                 String arg=ctx.getArg(i,"");
+                if (!record && action.equals("disable") && arg.equals("-d") && !purgeOnDisable) {
+                    purgeOnDisable=true; continue;
+                }
+                if (!record && action.equals("purge") && arg.equalsIgnoreCase("all") && !purgeAll) {
+                    purgeAll=true; continue;
+                }
                 int split=arg.indexOf(':');
                 if (record && checkpoint==null && arg.matches("[A-Za-z0-9_-]{1,32}")) { checkpoint=arg; continue; }
                 if (split<=0 || split==arg.length()-1 || options.putIfAbsent(arg.substring(0,split),arg.substring(split+1))!=null)
@@ -571,6 +640,10 @@ public final class WorldJournal {
             var player=ctx.getSender() instanceof Player p ? p : null;
             var worldName=options.remove("world");
             World world=worldName!=null ? Bukkit.getWorld(worldName) : player==null ? null : player.getWorld();
+            if (!record && List.of("status","enable","disable","purge","purge-confirm").contains(action)) {
+                administer(ctx,player,world,worldName,action,options,purgeOnDisable,purgeAll);
+                return;
+            }
             if (world==null) throw new IllegalArgumentException("Specify a loaded world using world:<name>.");
             if (!record && action.equals("confirm")) {
                 String preview=options.remove("preview");
@@ -603,12 +676,12 @@ public final class WorldJournal {
                 if (!options.isEmpty() || raw==null || !raw.matches("[1-9][0-9]{0,17}"))
                     throw new IllegalArgumentException("Use /world audit falling operation:<number> [world:<name>].");
                 long operation=Long.parseLong(raw);
-                var filter=new JournalStore.Filter(world.getUID(),captureStarted,null,null,null,null,null,null,
+                var filter=new JournalStore.Filter(world.getUID(),captureSince(world),null,null,null,null,null,null,
                     JournalFallingBlocks.ACTION,operation);
                 var rows=store.find(filter,0,3);
                 if (rows.size()!=2)
                     throw new IllegalArgumentException("That operation is not a complete falling-block move in this capture session.");
-                preview(ctx,world,player,filter,0,captureStarted,true);
+                preview(ctx,world,player,filter,0,captureSince(world),true);
                 return;
             }
             if (record) {
@@ -701,8 +774,98 @@ public final class WorldJournal {
         }
     }
 
+    private void administer(CommandContext ctx,Player player,World world,String worldName,String action,
+                            Map<String,String> options,boolean purgeOnDisable,boolean purgeAll) {
+        String name=world==null ? worldName : world.getName();
+        if (name==null || !name.matches("[A-Za-z0-9_-]{1,64}")
+            || world==null && !api.worlds().listWorlds().contains(name))
+            throw new IllegalArgumentException("Choose a known world with world:<name>.");
+        if (action.equals("status")) {
+            if (!options.isEmpty()) throw new IllegalArgumentException("Status only takes world:<name>.");
+            showCaptureStatus(ctx,player,name);
+            return;
+        }
+        if (!ctx.hasPermission(MANAGE_PERMISSION)) throw new IllegalArgumentException("You cannot manage audit recording or history.");
+        if (failed) throw new IllegalArgumentException("Audit storage is paused. Resolve the error before making changes.");
+        if (action.equals("purge-confirm")) {
+            String token=options.remove("preview");
+            if (world==null || !options.isEmpty() || token==null)
+                throw new IllegalArgumentException("Review a purge preview before confirming it.");
+            confirmPurge(ctx,player,world,token);
+            return;
+        }
+        if (action.equals("purge") || purgeOnDisable) {
+            String cutoff=options.remove("before");
+            if (world==null || !options.isEmpty() || action.equals("purge") && (purgeAll==(cutoff!=null))
+                || purgeOnDisable && cutoff!=null)
+                throw new IllegalArgumentException("Use purge all or purge before:<time> in a loaded world.");
+            Long before=cutoff==null ? null : time(cutoff);
+            if (before!=null && before>=System.currentTimeMillis())
+                throw new IllegalArgumentException("The cutoff must be in the past.");
+            previewPurge(ctx,player,world,before,purgeOnDisable);
+            return;
+        }
+        if (!options.isEmpty()) throw new IllegalArgumentException("Use enable or disable [world:<name>].");
+        boolean enabled=action.equals("enable");
+        store.setWorldOverride(name,enabled);
+        switchCapture(name,world,enabled);
+        if (world!=null) purgeApprovals.keySet().removeIf(key -> key.world().equals(world.getUID()));
+        showCaptureStatus(ctx,player,name);
+    }
+
+    private void previewPurge(CommandContext ctx,Player player,World world,Long before,boolean disable) {
+        var key=approvalKey(player,world);
+        purgeApprovals.remove(key);
+        var plan=store.previewPurge(world.getUID(),before);
+        if (plan.operations()==0 && plan.checkpoints()==0 && !disable) {
+            ctx.info("No matching audit history to delete in "+world.getName()+".");
+            return;
+        }
+        long now=System.currentTimeMillis();
+        purgeApprovals.values().removeIf(approval -> approval.expires()<now);
+        if (purgeApprovals.size()>=32) throw new IllegalStateException("Too many open purge previews.");
+        var id=UUID.randomUUID();
+        purgeApprovals.put(key,new PurgeApproval(id,plan,disable,now+300_000L));
+        ctx.warn("Purge preview for "+world.getName()+": "+plan.operations()+" operations, "+plan.rows()
+            +" change records and "+plan.checkpoints()+" affected checkpoints. This cannot be undone.");
+        if (disable) ctx.info("Confirm also turns off audit logging for this world.");
+        String command="/world audit purge-confirm world:"+world.getName()+" preview:"+id;
+        if (player!=null && linkable(world)) player.sendMessage(auditLink("[Delete history]",ChatMenuStyle.ACTION_DELETE,
+            command,"Permanently delete only the previewed audit history"));
+        else ctx.info("Confirm within five minutes: "+command);
+    }
+
+    private void confirmPurge(CommandContext ctx,Player player,World world,String token) {
+        var key=approvalKey(player,world);
+        var saved=purgeApprovals.get(key);
+        if (saved==null || !saved.id().toString().equals(token) || saved.expires()<System.currentTimeMillis())
+            throw new IllegalArgumentException("That purge preview is missing, stale, or expired.");
+        purgeApprovals.remove(key);
+        store.purge(world.getUID(),saved.plan(),saved.disable() ? world.getName() : null);
+        if (saved.disable()) switchCapture(world.getName(),world,false);
+        if (saved.plan().before()==null || saved.disable()) {
+            captureBoundaries.put(world.getName(),System.currentTimeMillis()+1);
+        }
+        invalidateWorld(world);
+        ctx.info("Deleted "+saved.plan().operations()+" audit operations in "+world.getName()
+            +(saved.disable() ? ". Auditing is off." : "."));
+    }
+
+    private void showCaptureStatus(CommandContext ctx,Player player,String world) {
+        boolean enabled=tracks(world);
+        String line="Audit "+world+": "+(enabled ? "on" : "off")+".";
+        if (player==null || !ctx.hasPermission(MANAGE_PERMISSION) || !world.matches("[A-Za-z0-9_-]{1,64}")) {
+            ctx.info(line);
+            return;
+        }
+        player.sendMessage(ChatMenuUtil.text(line+" ",ChatMenuStyle.KEY).append(
+            auditLink(enabled ? "[Disable]" : "[Enable]",ChatMenuStyle.ACTION_VIEW,
+                "/world audit "+(enabled ? "disable" : "enable")+" world:"+world,"Change auditing for this world")));
+    }
+
     private void showAudit(CommandContext ctx,World world,Player player,List<JournalStore.Entry> rows,Long operation) {
         String title="World journal: "+world.getName();
+        showCaptureStatus(ctx,player,world.getName());
         if (failed) ctx.warn("Capture paused. History is incomplete.");
         else if (externalHookFailed || externalGaps.contains(world.getUID())) ctx.warn("External edit coverage is incomplete.");
         if (rows.isEmpty()) { ctx.info(title+": no matching changes."); return; }
@@ -727,7 +890,7 @@ public final class WorldJournal {
                 if (links && operation==null)
                     line=line.append(Component.space()).append(auditLink("[View]",ChatMenuStyle.ACTION_VIEW,
                         "/world audit lookup"+exact,"See this operation"));
-                String path=canPreview && links ? previewAction(row) : null;
+                String path=canPreview && links ? previewAction(world,row) : null;
                 if (path!=null)
                     line=line.append(Component.space()).append(auditLink("[Preview]",ChatMenuStyle.ACTION_WARNING,
                         "/world audit "+path+exact,"Review rollback; does not change blocks"));
@@ -740,12 +903,12 @@ public final class WorldJournal {
         if (rows.size()>visible) ctx.info("Showing latest "+visible+". Narrow your filters.");
     }
 
-    private String previewAction(JournalStore.Entry row) {
+    private String previewAction(World world,JournalStore.Entry row) {
         if (JournalFallingBlocks.ACTION.equals(row.action())) return "falling";
         if (row.incidentId()!=null)
             return row.action().startsWith("fire-") ? "fire" : row.action().startsWith("vine-") ? "vines" : "water";
-        if (row.time()<captureStarted || !JournalPlacementRollback.reversible(row)) return null;
-        return "rollback since:"+Instant.ofEpochMilli(captureStarted);
+        if (row.time()<captureSince(world) || !JournalPlacementRollback.reversible(row)) return null;
+        return "rollback since:"+Instant.ofEpochMilli(captureSince(world));
     }
 
     private static String rowDetails(JournalStore.Entry row) {
@@ -807,11 +970,9 @@ public final class WorldJournal {
             ctx.info("Preview only: piston or falling-block activity has not settled, or piston capture has an audit gap.");
             return;
         }
-        if (externalApplyBlocked(world)) {
-            ctx.info("Preview only: an external editor is enabled or its journal coverage is unverified.");
-            return;
-        }
-        if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback") || since < captureStarted
+        String externalBlock=externalApplyBlock(world);
+        if (externalBlock!=null) { ctx.info("Preview only: "+externalBlock); return; }
+        if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback") || since < captureSince(world)
             || (strict && !plan.skippedOperations().isEmpty())
             || plan.changes().isEmpty() || plan.changes().size()>JournalRollbackExecutor.MAX_CHANGES) {
             ctx.info("Preview only: apply is disabled, has no safe changes, exceeds the batch limit, "
@@ -838,10 +999,26 @@ public final class WorldJournal {
         showConfirm(ctx,world,player,id);
     }
 
-    private boolean externalApplyBlocked(World world) {
-        return externalHookFailed || externalGaps.contains(world.getUID()) || hasExternalEditor
-            || Bukkit.getPluginManager().isPluginEnabled("WorldEdit")
-            || Bukkit.getPluginManager().isPluginEnabled("FastAsyncWorldEdit");
+    private String externalApplyBlock(World world) {
+        var id=world.getUID();
+        var plugins=Bukkit.getPluginManager();
+        boolean fast=plugins.isPluginEnabled("FastAsyncWorldEdit");
+        if (externalHookFailed || externalGaps.contains(id))
+            return "External edit coverage has a gap. Restart capture after checking the observer.";
+        if ((fast || plugins.isPluginEnabled("WorldEdit")) && (!externalEdits || externalBridge==null
+            || (fast && !bridgeTracksFawe)))
+            return "The installed editor is not being audited. Check external-edits and restart.";
+        if ((fast || faweSeen) && !allowFaweRollback)
+            return "FAWE may have queued writes. Enable allow-rollback-with-fawe only during quiet maintenance.";
+        if (externalQueue.hasPending(id)
+            || recentFawe.containsKey(id) && System.nanoTime()-recentFawe.get(id)<2_000_000_000L)
+            return "External edits are pending or recently observed. Wait, then preview again.";
+        return null;
+    }
+
+    private void requireExternalApply(World world) {
+        String reason=externalApplyBlock(world);
+        if (reason!=null) throw new IllegalArgumentException(reason);
     }
 
     private void previewWater(CommandContext ctx,World world,Player player,long operation) {
@@ -862,8 +1039,9 @@ public final class WorldJournal {
         ctx.info("Water rollback preview: drain " + plan.changes().size()
             + " positions from one observed bucket spill, restoring their original air states.");
         if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback")
-            || externalApplyBlocked(world) || pistonApplyBlocked(world)) {
-            ctx.info("Preview only. Rollback is disabled or this world has unverified external, piston or falling-block activity.");
+            || externalApplyBlock(world)!=null || pistonApplyBlocked(world)) {
+            String reason=externalApplyBlock(world);
+            ctx.info("Preview only: "+(reason!=null ? reason : "rollback is disabled or piston/falling-block activity is unresolved."));
             return;
         }
         long now=System.currentTimeMillis();
@@ -888,9 +1066,10 @@ public final class WorldJournal {
         if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback")
             || saved==null || saved.expires()<System.currentTimeMillis())
             throw new IllegalArgumentException("There is no current water rollback preview for you in this world.");
-        if (externalApplyBlocked(world) || pistonApplyBlocked(world))
-            throw new IllegalArgumentException("Apply is unavailable while this world's coverage is incomplete.");
+        if (pistonApplyBlocked(world)) throw new IllegalArgumentException("Piston or falling-block coverage is incomplete.");
+        requireExternalApply(world);
         var current=planWater(world,saved.cause());
+        requireExternalApply(world);
         if (!saved.plan().equals(current)) throw new IllegalArgumentException("The spill changed. Review a fresh preview.");
         new JournalWaterRollback(world).apply(api,store,current,ctx.getSenderName(),
             player==null ? null : player.getUniqueId(),player==null ? null : player.getGameMode().name());
@@ -904,7 +1083,7 @@ public final class WorldJournal {
             0,WATER_HISTORY_LIMIT+1);
         if (chain.isEmpty() || chain.size()>WATER_HISTORY_LIMIT)
             throw new IllegalArgumentException("The spill history is missing or too large.");
-        if (chain.stream().mapToLong(JournalStore.Entry::time).min().orElseThrow()<captureStarted)
+        if (chain.stream().mapToLong(JournalStore.Entry::time).min().orElseThrow()<captureSince(world))
             throw new IllegalArgumentException("This spill predates the current recording session.");
         long earliest=chain.stream().mapToLong(JournalStore.Entry::operation).min().orElseThrow();
         var newer=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,null,null,null),
@@ -936,8 +1115,9 @@ public final class WorldJournal {
         ctx.info("Journal "+kind.command+" preview: restore "+cells.size()+" positions in "+world.getName()
             +" from ("+x.getMin()+","+y.getMin()+","+z.getMin()+") to ("+x.getMax()+","+y.getMax()+","+z.getMax()+").");
         if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback")
-            || externalApplyBlocked(world) || pistonApplyBlocked(world)) {
-            ctx.info("Preview only. Rollback is disabled or coverage is incomplete.");
+            || externalApplyBlock(world)!=null || pistonApplyBlocked(world)) {
+            String reason=externalApplyBlock(world);
+            ctx.info("Preview only: "+(reason!=null ? reason : "rollback is disabled or coverage is incomplete."));
             return;
         }
         long now=System.currentTimeMillis();
@@ -953,9 +1133,10 @@ public final class WorldJournal {
         if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback")
             || saved==null || saved.expires()<System.currentTimeMillis())
             throw new IllegalArgumentException("There is no current incident preview for you in this world.");
-        if (externalApplyBlocked(world) || pistonApplyBlocked(world))
-            throw new IllegalArgumentException("Apply is unavailable while this world's coverage is incomplete.");
+        if (pistonApplyBlocked(world)) throw new IllegalArgumentException("Piston or falling-block coverage is incomplete.");
+        requireExternalApply(world);
         var current=planIncident(world,saved.kind(),saved.cause());
+        requireExternalApply(world);
         if (!JournalIncidentRollback.samePreview(saved.plan(),current))
             throw new IllegalArgumentException("The incident changed. Review a fresh preview.");
         var footprint=incidentOrigins.footprint(saved.cause(),saved.kind(),System.currentTimeMillis());
@@ -972,7 +1153,7 @@ public final class WorldJournal {
         var chain=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,null,null,null,null,null,cause),
             0,WATER_HISTORY_LIMIT+1);
         if (chain.isEmpty() || chain.size()>WATER_HISTORY_LIMIT
-            || chain.stream().anyMatch(row -> row.time()<captureStarted))
+            || chain.stream().anyMatch(row -> row.time()<captureSince(world)))
             throw new IllegalArgumentException("The incident history is incomplete or too large.");
         long earliest=chain.stream().mapToLong(JournalStore.Entry::operation).min().orElseThrow();
         var newer=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,null,null,null),
@@ -995,8 +1176,7 @@ public final class WorldJournal {
             throw new IllegalArgumentException("The journal or current blocks changed. Review a fresh preview.");
         if (pistonApplyBlocked(world))
             throw new IllegalArgumentException("Piston or falling-block activity has not settled, or piston capture has an audit gap.");
-        if (externalApplyBlocked(world))
-            throw new IllegalArgumentException("Apply is disabled while an external editor is enabled or its coverage is unverified.");
+        requireExternalApply(world);
         JournalPlacementRollback.apply(api,store,world,live,ctx.getSenderName(),player==null ? null : player.getUniqueId(),
             player==null ? null : player.getGameMode().name());
         ctx.info("Restored " + live.changes().size() + " block positions. The journal saved this rollback.");

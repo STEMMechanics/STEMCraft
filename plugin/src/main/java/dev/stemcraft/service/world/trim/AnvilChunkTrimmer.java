@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.Pattern;
 
 /**
  * Rebuilds Java Anvil region files without the selected cells. The caller must
@@ -33,6 +34,10 @@ public final class AnvilChunkTrimmer {
     private static final int SLOTS = 1024;
     private static final long MAX_REGION_SIZE = (0xFFFFFFL + 255) * SECTOR;
     private static final int MAX_FILES_PER_TRIM = 24;
+    // At most 16 MiB of location-table reads for a single inventory.
+    private static final int MAX_TERRAIN_REGIONS = 4096;
+    private static final int MAX_REGION_COORDINATE = 58_594; // vanilla 30-million-block limit
+    private static final Pattern REGION_FILENAME = Pattern.compile("r\\.(-?[0-9]{1,5})\\.(-?[0-9]{1,5})\\.mca");
     private static final long MAX_BYTES_PER_TRIM = 256L * 1024 * 1024;
     private static final List<String> STORES = List.of("region", "entities", "poi");
     private static final LinkOption NOFOLLOW = LinkOption.NOFOLLOW_LINKS;
@@ -51,6 +56,64 @@ public final class AnvilChunkTrimmer {
 
     private record Region(int x, int z) {
         String filename() { return "r." + x + "." + z + ".mca"; }
+    }
+
+    record GeneratedRegion(int x, int z, BitSet slots) { }
+    record GeneratedTerrain(List<GeneratedRegion> regions) { }
+
+    /** The generated set is determined from terrain headers, not loaded chunks or entities. */
+    static GeneratedTerrain inventory(Path dimension) throws IOException {
+        return inventory(dimension, System.nanoTime() + java.time.Duration.ofSeconds(2).toNanos());
+    }
+
+    static void verifyInventoryDeadline(long deadline) throws IOException {
+        if (System.nanoTime() - deadline >= 0)
+            throw new IOException("Terrain inventory exceeded its two-second work budget. No trim was planned.");
+    }
+
+    static GeneratedTerrain inventory(Path dimension, long deadline) throws IOException {
+        Path directory = safeDirectory(dimension).resolve("region");
+        if (!existsAs(directory, true)) return new GeneratedTerrain(List.of());
+        var regions = new ArrayList<GeneratedRegion>();
+        try (var files = Files.newDirectoryStream(directory, "*.mca")) {
+            for (Path file : files) {
+                verifyInventoryDeadline(deadline);
+                var parsed = REGION_FILENAME.matcher(file.getFileName().toString());
+                if (!parsed.matches()) throw new IOException("Unrecognised region filename: " + file);
+                int x = Integer.parseInt(parsed.group(1)), z = Integer.parseInt(parsed.group(2));
+                if (!new Region(x, z).filename().equals(file.getFileName().toString())
+                    || Math.abs(x) > MAX_REGION_COORDINATE || Math.abs(z) > MAX_REGION_COORDINATE) {
+                    throw new IOException("Region outside supported coordinates: " + file);
+                }
+                if (regions.size() >= MAX_TERRAIN_REGIONS)
+                    throw new IOException("Terrain inventory exceeds " + MAX_TERRAIN_REGIONS + " regions; no trim was planned.");
+                if (!existsAs(file, false)) throw new NoSuchFileException(file.toString());
+                var slots = new BitSet(SLOTS);
+                try (var channel = FileChannel.open(file, StandardOpenOption.READ, NOFOLLOW)) {
+                    long bytes = channel.size();
+                    // Java can create an empty file before its first save.
+                    if (bytes > 0) {
+                        if (bytes < HEADER || bytes % SECTOR != 0 || bytes > MAX_REGION_SIZE)
+                            throw malformed(file, "invalid size");
+                        var locations = ByteBuffer.allocate(SECTOR);
+                        readFully(channel, locations, 0, file);
+                        locations.flip();
+                        for (int slot = 0; slot < SLOTS; slot++) {
+                            int location = locations.getInt();
+                            if (location == 0) continue;
+                            int sector = location >>> 8, count = location & 255;
+                            if (sector < 2 || count == 0 || (long) (sector + count) * SECTOR > bytes)
+                                throw malformed(file, "invalid slot " + slot);
+                            slots.set(slot);
+                        }
+                    }
+                }
+                regions.add(new GeneratedRegion(x, z, slots));
+            }
+        }
+        regions.sort(Comparator.comparingInt(GeneratedRegion::x).thenComparingInt(GeneratedRegion::z));
+        verifyInventoryDeadline(deadline);
+        return new GeneratedTerrain(List.copyOf(regions));
     }
 
     public record Result(int chunks, int files, Path backupDirectory) { }

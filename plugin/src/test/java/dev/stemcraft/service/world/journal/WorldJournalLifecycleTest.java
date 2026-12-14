@@ -22,7 +22,7 @@ class WorldJournalLifecycleTest {
         var config=mock(ConfigFile.class);
         when(api.config()).thenReturn(configs);
         when(configs.load("config.yml")).thenReturn(config);
-        when(config.getBoolean("world-journal.enabled",false)).thenReturn(true);
+        when(config.getBoolean("world-journal.enabled",true)).thenReturn(true);
         when(config.getBoolean("world-journal.external-edits",true)).thenReturn(true);
         when(config.get("world-journal.worlds")).thenReturn(List.of("survival"));
         var storage=mock(DatabaseService.class);

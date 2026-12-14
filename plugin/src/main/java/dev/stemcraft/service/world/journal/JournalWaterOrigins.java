@@ -67,6 +67,13 @@ final class JournalWaterOrigins {
     }
 
     void forget(Cell cell) { markGap(origins.remove(cell)); }
+    void forgetWorld(UUID world) {
+        origins.entrySet().removeIf(entry -> {
+            if (!entry.getKey().world().equals(world)) return false;
+            markGap(entry.getValue());
+            return true;
+        });
+    }
     void clear() { origins.clear(); gaps.clear(); issued.clear(); gapsOverflow=false; }
     boolean complete(UUID chain) { return chain!=null && !gapsOverflow && issued.contains(chain) && !gaps.contains(chain); }
 

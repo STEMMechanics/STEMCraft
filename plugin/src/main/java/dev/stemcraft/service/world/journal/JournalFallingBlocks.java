@@ -85,6 +85,11 @@ final class JournalFallingBlocks {
             return true;
         });
     }
+    void forgetWorld(UUID world) {
+        falling.values().removeIf(start -> start.source().world().equals(world));
+        landings.values().removeIf(landing -> landing.start().source().world().equals(world));
+    }
+
     boolean blocksApply(UUID world) {
         return falling.values().stream().anyMatch(start -> start.source().world().equals(world))
             || landings.values().stream().anyMatch(land -> land.start().source().world().equals(world));

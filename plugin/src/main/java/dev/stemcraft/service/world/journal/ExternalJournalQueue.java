@@ -27,6 +27,10 @@ final class ExternalJournalQueue implements WorldEditJournalBridge.Sink {
     @Override public synchronized void gap(UUID world,String reason) {
         if (gaps.size()<64) gaps.putIfAbsent(world,reason);
     }
+    synchronized boolean hasPending(UUID world) {
+        return gaps.containsKey(world) || queue.stream().anyMatch(batch -> batch.world().equals(world));
+    }
+
     synchronized List<WorldEditJournalBridge.Batch> drain() {
         var result=new ArrayList<>(queue);
         queue.clear(); cells=0;

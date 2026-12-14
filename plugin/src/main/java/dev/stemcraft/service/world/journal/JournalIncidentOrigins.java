@@ -80,6 +80,11 @@ final class JournalIncidentOrigins {
         }
     }
 
+    void forgetWorld(UUID world) {
+        for (var trace:List.copyOf(traces.values()))
+            if (trace.cells().stream().anyMatch(cell -> cell.world().equals(world))) discard(trace);
+    }
+
     void clear() { traces.clear(); owners.clear(); }
 
     private void add(Trace trace,Cell cell) { trace.cells().add(cell); owners.put(cell,trace); }

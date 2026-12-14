@@ -48,13 +48,14 @@ worlds:
   world:
     display-name: "World"
 
-# Opt in after reviewing scope and storage; legacy recording is unchanged.
+# Audit and guarded rollback are enabled in the configured worlds; legacy recording is unchanged.
 world-journal:
-  # Keep rollback apply disabled until tested on a disposable world.
-  rollback-enabled: false
+  enabled: true
+  rollback-enabled: true
   # Audit supported WorldEdit writes and compatible FAWE chunk post-processors.
   external-edits: true
-  enabled: false
+  # Maintenance only: stop new FAWE edits and let its asynchronous writes finish first.
+  allow-rollback-with-fawe: false
   worlds: [survival, 'survival_*']
   retention-months: 4
 
