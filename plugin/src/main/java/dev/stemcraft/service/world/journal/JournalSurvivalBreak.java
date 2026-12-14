@@ -134,10 +134,7 @@ final class JournalSurvivalBreak {
         };
         var drop=new JournalRollbackIntents.Drop(proof.item(),position.x(),position.y(),position.z(),
             Base64.getDecoder().decode(proof.stack()));
-        var durable=new JournalRollbackIntents(api,world.getUID(),(connection,plan) -> store.append(connection,
-            world.getUID(),System.currentTimeMillis(),actor,player,mode,"journal-survival-break-rollback",plan.changes().stream()
-                .map(c -> new JournalStore.Change(c.cell().x(),c.cell().y(),c.cell().z(),c.expected(),c.replacement(),null,null,false))
-                .toList()),List.of(drop));
+        var durable=new JournalDropSettlement(api,store,world,actor,player,mode,List.of(drop));
         JournalRollbackExecutor.apply(UUID.randomUUID(),candidate.plan(),access,durable,1,() -> {
             var item=current(world,proof);
             if (item==null) throw new IllegalStateException("The original item changed after saving recovery evidence.");

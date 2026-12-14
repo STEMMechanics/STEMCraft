@@ -100,7 +100,7 @@ public final class WorldJournal {
     private record ApprovedReclaim(UUID id,long expires,JournalSurvivalBreak.Candidate candidate) {}
     private final Map<ApprovalKey,ApprovedReclaim> reclaimApprovals=new HashMap<>();
     private record ApprovedRecovery(UUID id,long expires,JournalPlainRecovery.Candidate candidate,
-                                    JournalMobSettlement.Receipt mob) {}
+                                    JournalMobSettlement.Receipt mob,JournalDropSettlement.Candidate drop) {}
     private final Map<ApprovalKey,ApprovedRecovery> recoveryApprovals=new HashMap<>();
     private record ApprovedPiston(UUID id,long operation,long expires,JournalPistonRollback.Candidate candidate) {}
     private final Map<ApprovalKey,ApprovedPiston> pistonApprovals=new HashMap<>();
@@ -1330,15 +1330,21 @@ public final class WorldJournal {
         String label, hover;
         if (mob) {
             var receipt=JournalMobSettlement.preview(api,world);
-            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,receipt));
+            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,receipt,null));
             ctx.info(receipt.state()==JournalMobSettlement.State.SAVED
                 ? "Mob restore saved. Confirm to finish its audit record. No world changes."
                 : "Mob spawn cancelled. Confirm to record the cancellation. No world changes.");
             label="[Finish recovery]";
             hover="Finish the audit record and release the lock without changing the world";
+        } else if (recovery!=null && recovery.drops()>0) {
+            var proof=JournalDropSettlement.preview(api,store,world);
+            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,null,proof));
+            ctx.info("Block restore and item reclaim saved. Finish the audit without changing the world.");
+            label="[Finish recovery]";
+            hover="Record the saved world outcome and release the recovery lock";
         } else {
             var candidate=JournalPlainRecovery.preview(store,world);
-            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,candidate,null));
+            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,candidate,null,null));
             ctx.info("Cancel interrupted rollback "+candidate.record().id()+": restore "+candidate.writes()
                 +" of "+candidate.evidence().size()+" original block positions, then save the world.");
             label="[Cancel interrupted rollback]";
@@ -1361,6 +1367,12 @@ public final class WorldJournal {
             JournalMobSettlement.reconcile(api,store,world,saved.mob(),ctx.getSenderName(),
                 player==null?null:player.getUniqueId(),player==null?null:player.getGameMode().name());
             ctx.info("Mob recovery recorded. Lock cleared; no world changes.");
+            return;
+        }
+        if (saved.drop()!=null) {
+            JournalDropSettlement.reconcile(api,store,world,saved.drop(),ctx.getSenderName(),
+                player==null?null:player.getUniqueId(),player==null?null:player.getGameMode().name());
+            ctx.info("Item recovery recorded. Lock cleared; no world changes.");
             return;
         }
         JournalPlainRecovery.cancel(api,store,world,saved.candidate(),ctx.getSenderName(),player==null ? null : player.getUniqueId(),
@@ -1388,6 +1400,16 @@ public final class WorldJournal {
                 } catch (IllegalArgumentException unproved) { ctx.info(unproved.getMessage()); }
             }
             return;
+        }
+        if (recovery.drops()>0 && ctx.hasPermission("stemcraft.command.world.audit.rollback")) {
+            try {
+                JournalDropSettlement.preview(api,store,world);
+                String command="/world audit recovery-preview world:"+world.getName();
+                if (player!=null && linkable(world)) player.sendMessage(auditLink("[Preview recovery]",
+                    ChatMenuStyle.ACTION_WARNING,command,"Review the saved block and item outcome"));
+                else ctx.info("Preview: "+command);
+                return;
+            } catch (IllegalArgumentException unproved) { ctx.info(unproved.getMessage()); }
         }
         if (recovery.player()!=null)
             ctx.warn("This rollback also touched player "+recovery.player()+". Check both saved inventories before changing either.");

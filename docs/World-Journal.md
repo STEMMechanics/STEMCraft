@@ -103,3 +103,8 @@ If it offers a preview, the journal has a receipt for a saved restore or a
 cancelled spawn. Confirm to finish its audit record. This does not spawn a
 mob, remove loot or change blocks. If the outcome cannot be proved, the
 recovery record remains locked for inspection instead of replaying the restore.
+
+The same recovery command can finish the audit of a saved single-block
+Survival reclaim after a failed audit write. It requires that the restored
+block still matches and that the original item entity is absent. It never
+recreates or reclaims the item again.
