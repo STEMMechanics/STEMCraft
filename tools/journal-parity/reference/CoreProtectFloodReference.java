@@ -20,6 +20,7 @@ public final class CoreProtectFloodReference extends JavaPlugin {
     private static final int Y=200,Z=5;
     private static final boolean MIXED=Boolean.getBoolean("stem.parity.mixed");
 
+    private static final Material WASHED=Material.valueOf(System.getProperty("stem.parity.washed","TORCH"));
     @Override public void onEnable() {
         Bukkit.getScheduler().runTaskLater(this,() -> step(this::seed),40);
     }
@@ -34,8 +35,9 @@ public final class CoreProtectFloodReference extends JavaPlugin {
             world.getBlockAt(x,Y-1,z).setType(Material.STONE,false);
             world.getBlockAt(x,Y,z).setType(x==3 || x==9 || z!=Z ? Material.STONE : Material.AIR,false);
         }
-        block(6).setType(Material.TORCH,true);
-        require(block(6).getType()==Material.TORCH,"Initial torch is not supported.");
+        if (WASHED!=Material.TORCH) world.getBlockAt(6,Y-1,5).setType(Material.DIRT,false);
+        block(6).setType(WASHED,true);
+        require(block(6).getType()==WASHED,"Initial torch is not supported.");
         source("FloodTester",4);
         if (MIXED) Bukkit.getScheduler().runTaskLater(this,() -> step(() -> source("OtherTester",8)),35);
         Bukkit.getScheduler().runTaskLater(this,() -> step(this::query),180);
@@ -74,7 +76,7 @@ public final class CoreProtectFloodReference extends JavaPlugin {
                 getLogger().info("FLOOD_COREPROTECT_APPLY count="+(applied==null ? "null" : applied.size()));
                 Bukkit.getScheduler().runTaskLater(this,() -> step(() -> {
                     getLogger().info("FLOOD_AFTER mixed="+MIXED+" source="+block(4).getType()+" torch="+block(6).getType()+" far="+block(8).getType());
-                    if (!MIXED) require(block(4).getType().isAir() && block(6).getType()==Material.TORCH && block(8).getType().isAir(),
+                    if (!MIXED) require(block(4).getType().isAir() && block(6).getType()==WASHED && block(8).getType().isAir(),
                         "Reference didn't fully drain the spill and restore the torch.");
                     getLogger().info("CP_FLOOD_DROP_COUNTS before="+originalDropTotal+" after="+droppedTorches());
                     getLogger().info("CP_FLOOD_PARITY_BASELINE_OK");
@@ -88,7 +90,7 @@ public final class CoreProtectFloodReference extends JavaPlugin {
     private int droppedTorches() {
         return world.getNearbyEntities(new org.bukkit.util.BoundingBox(2,Y-1,3,11,Y+4,8)).stream()
             .filter(org.bukkit.entity.Item.class::isInstance).map(org.bukkit.entity.Item.class::cast)
-            .filter(item -> item.getItemStack().getType()==Material.TORCH).mapToInt(item -> item.getItemStack().getAmount()).sum();
+            .filter(item -> item.getItemStack().getType()==WASHED).mapToInt(item -> item.getItemStack().getAmount()).sum();
     }
     private Block block(int x) { return world.getBlockAt(x,Y,Z); }
     private void step(Runnable step) {

@@ -13,31 +13,33 @@ import org.bukkit.persistence.PersistentDataType;
 import java.util.HashMap;
 import java.util.UUID;
 
-/** Correlates vanilla floor-torch washouts to their exact item entity, never a nearby lookalike. */
+/** Correlates supported vanilla washouts to their exact item entity, never a nearby lookalike. */
 final class JournalWaterDrops {
     private static final NamespacedKey MARKER=new NamespacedKey("stemcraft","journal_washout_drop");
     private static final int MAX_PROOFS=1024;
     private static final int TTL_TICKS=4800;
     private record Key(UUID spill,JournalWaterOrigins.Cell cell) {}
-    private record Pending(UUID marker,JournalWaterOrigins.Cell source,int tick) {}
-    record Proof(UUID spill,JournalWaterOrigins.Cell cell,UUID entity,int tick) {}
+    private record Pending(UUID marker,JournalWaterOrigins.Cell source,Material material,int tick) {}
+    record Proof(UUID spill,JournalWaterOrigins.Cell cell,UUID entity,Material material,int tick) {}
 
     private final HashMap<Key,Pending> pending=new HashMap<>();
     private final HashMap<Key,Proof> proofs=new HashMap<>();
 
-    void expect(UUID spill,JournalWaterOrigins.Cell cell,JournalWaterOrigins.Cell source,int tick) {
+    void expect(UUID spill,JournalWaterOrigins.Cell cell,JournalWaterOrigins.Cell source,Material material,int tick) {
         pending.values().removeIf(p -> p.tick()!=tick);
         proofs.values().removeIf(p -> Integer.toUnsignedLong(tick-p.tick())>TTL_TICKS);
         var key=new Key(spill,cell);
         if (pending.size()<MAX_PROOFS && proofs.size()<MAX_PROOFS && !proofs.containsKey(key))
-            pending.putIfAbsent(key,new Pending(UUID.randomUUID(),source,tick));
+            pending.putIfAbsent(key,new Pending(UUID.randomUUID(),source,material,tick));
     }
 
     void breaking(BlockBreakBlockEvent event,JournalWaterOrigins.Cell cell,JournalWaterOrigins.Cell source,int tick) {
-        if (event.getDrops().size()!=1 || !plainTorch(event.getDrops().getFirst())) return;
+        if (event.getDrops().size()!=1) return;
         for (var entry:pending.entrySet()) {
             var expectation=entry.getValue();
-            if (!entry.getKey().cell().equals(cell) || !expectation.source().equals(source) || expectation.tick()!=tick) continue;
+            if (!entry.getKey().cell().equals(cell) || !expectation.source().equals(source) || expectation.tick()!=tick
+                || expectation.material()!=event.getBlock().getType()) continue;
+            if (!plainDrop(event.getDrops().getFirst(),expectation.material())) return;
             var tagged=event.getDrops().getFirst().clone();
             if (tagged.editPersistentDataContainer(data -> data.set(MARKER,PersistentDataType.STRING,expectation.marker().toString())))
                 event.getDrops().set(0,tagged);
@@ -60,9 +62,9 @@ final class JournalWaterDrops {
             if (!expectation.marker().toString().equals(marker)) continue;
             var key=entry.getKey();
             iterator.remove();
-            if (!event.isCancelled() && expectation.tick()==tick && plainTorch(clean)
+            if (!event.isCancelled() && expectation.tick()==tick && plainDrop(clean,expectation.material())
                 && key.cell().world().equals(entity.getWorld().getUID())) {
-                proofs.put(key,new Proof(key.spill(),key.cell(),entity.getUniqueId(),tick));
+                proofs.put(key,new Proof(key.spill(),key.cell(),entity.getUniqueId(),expectation.material(),tick));
             }
             return;
         }
@@ -79,14 +81,14 @@ final class JournalWaterDrops {
     static Item live(Proof proof,World world) {
         if (!proof.cell().world().equals(world.getUID())) return null;
         if (!(Bukkit.getEntity(proof.entity()) instanceof Item item) || !item.isValid() || item.isDead()
-            || !world.equals(item.getWorld()) || !plainTorch(item.getItemStack())) return null;
+            || !world.equals(item.getWorld()) || !plainDrop(item.getItemStack(),proof.material())) return null;
         var at=item.getLocation();
         if (!world.isChunkLoaded(at.getBlockX()>>4,at.getBlockZ()>>4)) return null;
         return item;
     }
 
-    private static boolean plainTorch(ItemStack stack) {
-        return stack.getType()==Material.TORCH && stack.getAmount()==1 && !stack.hasItemMeta();
+    private static boolean plainDrop(ItemStack stack,Material material) {
+        return stack.getType()==material && stack.getAmount()==1 && !stack.hasItemMeta();
     }
 
     void invalidate(UUID entity) { proofs.values().removeIf(p -> p.entity().equals(entity)); }

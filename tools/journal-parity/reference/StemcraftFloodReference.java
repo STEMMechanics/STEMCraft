@@ -32,6 +32,7 @@ public final class StemcraftFloodReference extends JavaPlugin {
     private static final boolean LOSE_DROP=Boolean.getBoolean("stem.parity.flood-lose-drop");
     private static final String SECOND=System.getProperty("stem.parity.second-spill","none");
     private final List<String> messages=new ArrayList<>();
+    private static final Material WASHED=Material.valueOf(System.getProperty("stem.parity.washed","TORCH"));
     @Override public void onEnable() { Bukkit.getScheduler().runTaskLater(this,() -> step(this::seed),40); }
 
     @SuppressWarnings({"unchecked","rawtypes"})
@@ -70,7 +71,8 @@ public final class StemcraftFloodReference extends JavaPlugin {
             world.getBlockAt(x,Y-1,z).setType(Material.STONE,false);
             world.getBlockAt(x,Y,z).setType(x==3 || x==9 || z!=5 ? Material.STONE : Material.AIR,false);
         }
-        block(6).setType(Material.TORCH,true);
+        if (WASHED!=Material.TORCH) world.getBlockAt(6,Y-1,5).setType(Material.DIRT,false);
+        block(6).setType(WASHED,true);
         source("FloodTester",block(4));
         if ("mixed".equals(SECOND)) {
             source("OtherTester",block(8));
@@ -98,7 +100,7 @@ public final class StemcraftFloodReference extends JavaPlugin {
     private List<org.bukkit.entity.Item> drops() {
         var area=new org.bukkit.util.BoundingBox(2,Y-1,3,11,Y+4,8);
         return world.getNearbyEntities(area).stream().filter(org.bukkit.entity.Item.class::isInstance)
-            .map(org.bukkit.entity.Item.class::cast).filter(item -> item.getItemStack().getType()==Material.TORCH).toList();
+            .map(org.bukkit.entity.Item.class::cast).filter(item -> item.getItemStack().getType()==WASHED).toList();
     }
 
     private void verify() {
@@ -137,7 +139,7 @@ public final class StemcraftFloodReference extends JavaPlugin {
         check(messages.stream().anyMatch(s -> s.startsWith("Drained ")),messages.toString());
         Bukkit.getScheduler().runTaskLater(this,() -> step(() -> {
             getLogger().info("STEM_FLOOD_AFTER source="+block(4).getType()+" torch="+block(6).getType()+" far="+block(8).getType());
-            check(block(4).getType().isAir() && block(6).getType()==Material.TORCH && block(8).getType().isAir(),
+            check(block(4).getType().isAir() && block(6).getType()==WASHED && block(8).getType().isAir(),
                 "Reference outcome not matched.");
             var area=new org.bukkit.util.BoundingBox(3,Y-1,4,10,Y+4,7);
             check(world.getNearbyEntities(area).stream().noneMatch(e -> e instanceof org.bukkit.entity.Item),

@@ -16,6 +16,15 @@ class JournalWaterRollbackTest {
         LEVEL2="minecraft:water[level=2]",LEVEL3="minecraft:water[level=3]";
     private static final Cell ROOT=new Cell(WORLD,5,65,6),FLOW=new Cell(WORLD,6,65,6);
 
+    @Test void onlyStatelessSupportedWashoutsCanRecreateAOneItemBlock() {
+        assertTrue(JournalWaterRollback.washable("minecraft:torch"));
+        assertTrue(JournalWaterRollback.washable("minecraft:poppy"));
+        assertTrue(JournalWaterRollback.washable("minecraft:oxeye_daisy"));
+        assertFalse(JournalWaterRollback.washable("minecraft:oak_sign[rotation=2,waterlogged=false]"));
+        assertFalse(JournalWaterRollback.washable("minecraft:wheat[age=3]"));
+        assertFalse(JournalWaterRollback.washable("minecraft:chest"));
+    }
+
     @Test void rollsSourceSpreadAndIntermediateLevelsBackToSameOriginalDryState() {
         var rows=spill();
         var plan=JournalWaterRollback.plan(rows,rows,CAUSE,Map.of(ROOT,SOURCE,FLOW,LEVEL2)::get);

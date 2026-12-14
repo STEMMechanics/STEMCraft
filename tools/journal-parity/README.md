@@ -57,3 +57,7 @@ from the plugin source sets and are not production plugins.
   two-block slime payload, then honey with `-Dstem.parity.honey=true`.
   They check source and destination cells; the STEMCraft fixture first
   verifies refusal while powered.
+
+- To compare a normal flower washout, add `-Dstem.parity.washed=POPPY`
+  to each flood fixture. The fixture plants it on dirt and reports the
+  original drop separately from the post-rollback block state.

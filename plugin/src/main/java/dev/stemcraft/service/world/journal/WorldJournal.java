@@ -196,7 +196,8 @@ public final class WorldJournal {
         },EventPriority.MONITOR,true);
         events.register(BlockFromToEvent.class,this::waterFlow,EventPriority.MONITOR,true);
         events.register(BlockBreakBlockEvent.class,e -> {
-            if (e.getSource()!=null && e.getBlock().getType()==Material.TORCH)
+            if (e.getSource()!=null && e.getSource().getType()==Material.WATER
+                && JournalWaterRollback.washable(e.getBlock().getBlockData().getAsString()))
                 waterDrops.breaking(e,waterCell(e.getBlock()),waterCell(e.getSource()),Bukkit.getCurrentTick());
         },EventPriority.HIGHEST,false);
         events.register(ItemSpawnEvent.class,e -> waterDrops.spawning(e,Bukkit.getCurrentTick()),EventPriority.LOWEST,false);
@@ -598,21 +599,21 @@ public final class WorldJournal {
         if (!ready || failed || !matches(target.getWorld())) return;
         JournalWaterOrigins.Origin attributed=null;
         long now=System.currentTimeMillis();
-        boolean washesTorch=source.getType()==Material.WATER
-            && JournalWaterRollback.torch(target.getBlockData().getAsString());
-        if (source.getType()==Material.WATER && (target.getType().isAir() || washesTorch)) {
+        boolean washesBlock=source.getType()==Material.WATER
+            && JournalWaterRollback.washable(target.getBlockData().getAsString());
+        if (source.getType()==Material.WATER && (target.getType().isAir() || washesBlock)) {
             attributed=waterOrigins.flowOrigin(waterCell(source),waterCell(target),now);
         } else {
             waterOrigins.boundary(waterCell(source),waterCell(target),now);
         }
         if (attributed!=null && !singleWaterSource(target,attributed,now)) attributed=null;
         String action="flow";
-        if (washesTorch && attributed!=null && attributed.chain()!=null) {
+        if (washesBlock && attributed!=null && attributed.chain()!=null) {
             if (Boolean.FALSE.equals(target.getWorld().getGameRuleValue(GameRules.BLOCK_DROPS))) {
                 action=JournalWaterRollback.WASHOUT;
             } else {
                 action=JournalWaterRollback.WASHOUT_DROP;
-                waterDrops.expect(attributed.chain(),waterCell(target),waterCell(source),Bukkit.getCurrentTick());
+                waterDrops.expect(attributed.chain(),waterCell(target),waterCell(source),target.getType(),Bukkit.getCurrentTick());
             }
         }
         observeWater(attributed,action,target);
@@ -1384,10 +1385,11 @@ public final class WorldJournal {
             var change=row.change();
             var cell=new JournalWaterOrigins.Cell(world.getUID(),change.x(),change.y(),change.z());
             if (plan.changes().stream().noneMatch(c -> c.cell().x()==cell.x() && c.cell().y()==cell.y()
-                && c.cell().z()==cell.z() && JournalWaterRollback.torch(c.replacement())))
+                && c.cell().z()==cell.z() && change.before().equals(c.replacement())))
                 throw new IllegalArgumentException("A recorded washout no longer matches the planned restoration.");
             var drop=waterDrops.proof(cause,cell,Bukkit.getCurrentTick());
-            if (drop==null || JournalWaterDrops.live(drop,world)==null || !entities.add(drop.entity()))
+            if (drop==null || !drop.material().getKey().toString().equals(change.before())
+                || JournalWaterDrops.live(drop,world)==null || !entities.add(drop.entity()))
                 throw new IllegalArgumentException("An original washout drop was collected, merged or is no longer available.");
             drops.add(drop);
         }
