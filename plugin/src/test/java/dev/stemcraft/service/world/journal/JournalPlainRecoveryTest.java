@@ -22,6 +22,25 @@ class JournalPlainRecoveryTest {
         }
     }
 
+    @Test void extendedLimitOnlyAppliesToOrdinaryBuildsWithExactRecoveryEvidence() {
+        String log="minecraft:oak_log[axis=x]";
+        var changes=new java.util.ArrayList<Change>();
+        for (int i=0;i<256;i++) changes.add(new Change(new Cell(WORLD,i,60,3),AIR,log));
+        var plan=new Plan(changes,List.of(),Map.of());
+        assertTrue(JournalPlainRecovery.ordinary(plan));
+        assertEquals(256,JournalPlainRecovery.limit(plan));
+        var saved=new JournalStore.Recovery(FIXTURE.id(),500,changes.stream().map(c ->
+            new JournalStore.RecoveryCell(c.cell().x(),60,3,AIR,log)).toList(),0,null,7L);
+        assertEquals(128,JournalPlainRecovery.inspect(WORLD,saved,c -> c.x()<128 ? log : AIR,c -> false).writes());
+        assertThrows(IllegalArgumentException.class,() -> JournalPlainRecovery.inspect(WORLD,saved,
+            c -> c.x()==255 ? "minecraft:oak_log[axis=y]" : log,c -> false));
+        changes.add(new Change(new Cell(WORLD,256,60,3),AIR,log));
+        assertFalse(JournalPlainRecovery.ordinary(new Plan(changes,List.of(),Map.of())));
+        changes.removeLast();
+        changes.set(0,new Change(new Cell(WORLD,0,60,3),AIR,"minecraft:gravel"));
+        assertEquals(12,JournalPlainRecovery.limit(new Plan(changes,List.of(),Map.of())));
+    }
+
     @Test void partialWorldRevertsOnlyTheAppliedCell() {
         var candidate=JournalPlainRecovery.inspect(WORLD,FIXTURE.record(7L,0,null),
             Map.of(FIRST,AIR,SECOND,DIRT)::get,cell -> false);

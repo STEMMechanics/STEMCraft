@@ -130,7 +130,11 @@ final class FaweJournalPostProcessor {
                                 }
                                 if (!same && (WorldEditTileSnapshot.candidate(oldState) || WorldEditTileSnapshot.candidate(newState)))
                                     relevantTile=true;
-                                if (cell==null && !same) cell=new Cell(wx,y,wz,oldState,newState);
+                                if (cell==null && !same) {
+                                    boolean clean=verifiedCopy && release!=null && !tileLimit && submitted==null
+                                        && !originalTiles.containsKey(BlockVector3.at(wx,y,wz));
+                                    cell=new Cell(wx,y,wz,oldState,newState,null,null,clean);
+                                }
                                 if (cell==null) continue;
                                 if (rows.size()==MAX_CHUNK_CHANGES) throw new IllegalStateException("FAWE audit chunk limit exceeded");
                                 rows.add(cell);

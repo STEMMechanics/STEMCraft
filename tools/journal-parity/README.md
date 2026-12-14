@@ -130,3 +130,27 @@ patched 26.3-273 server jar and its libraries on the compiler classpath.
 | `StemcraftFrogRevivalReference` | Default checks warm and cold variants, a missing orb and a changed spawn. Use `-Djournal.mob.panda=true` for visible and hidden brown genes, missing XP and a changed hidden gene. |
 | `CoreProtectMobRevivalReference`, `StemcraftMobRevivalReference` | `-Djournal.mob.collected=true` compares a sheep death after native pickup into a matching stack and XP collection. |
 | `StemcraftDoorSettlementReference` | `-Djournal.door.bed=true` on both starts. Add `-Djournal.door.verify=true` on restart. Use a separate pair with `-Djournal.door.unproved=true` on both starts to withhold the receipt. |
+
+### Creative build, rollback and undo
+
+Compile `CreativeBuildScene.java` and `CreativeBuildEdit.java` with each of
+`CoreProtectCreativeBuildReference.java` and `StemcraftCreativeBuildReference.java`
+using Paper's mapped server classes and FAWE 2.16.3 on the compile classpath.
+Package the shared classes with the chosen entry point. Run each mode on
+a fresh server for each plugin. Only install an editor for the editor modes
+and add its plugin name to the fixture's dependencies.
+
+| Mode | JVM option | Editor dependency |
+| --- | --- | --- |
+| Native Creative breaks | None | None |
+| Native Creative placement | `-Dstem.parity.place=true` | None |
+| Synchronous editor clear | `-Dstem.parity.worldedit=true` | WorldEdit 7.4.6 |
+| Asynchronous editor clear | `-Dstem.parity.fawe=true` | FastAsyncWorldEdit 2.16.3 |
+
+Both entry points compare exact block data at 96 positions, a neighbouring
+brick block and nearby dropped items. Editor runs must log
+`BUILD_EDIT_CLEARED_96`. Check for both `CP_CREATIVE_ROLLBACK_96_EXACT` and
+`CP_CREATIVE_RESTORE_96_EXACT` on the reference server. STEMCraft must emit
+`STEM_CREATIVE_ROLLBACK_96_EXACT_STALE_REFUSED` and `STEM_CREATIVE_UNDO_96_EXACT`.
+The latter run includes an intervening block change after preview and a
+fresh confirmation after the test change is removed.

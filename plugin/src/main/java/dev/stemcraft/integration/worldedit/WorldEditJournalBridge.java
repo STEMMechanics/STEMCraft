@@ -161,7 +161,8 @@ public final class WorldEditJournalBridge implements AutoCloseable {
                         sink.gap(world,"WorldEdit returned before any supported tile delta could be verified.");
                     }
                 }
-                if (change==null && !before.equals(after)) change=new Cell(pos.x(),pos.y(),pos.z(),before,after);
+                if (change==null && !before.equals(after))
+                    change=new Cell(pos.x(),pos.y(),pos.z(),before,after,null,null,!tiles);
                 if (change!=null) sink.batch(new Batch(world,attributed,System.currentTimeMillis(),"worldedit",List.of(change)));
             } catch (RuntimeException | LinkageError ignored) {
                 sink.gap(world,"Could not read a WorldEdit ending block.");

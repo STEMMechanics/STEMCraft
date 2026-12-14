@@ -11,6 +11,9 @@ rollback row count is not evidence that the blocks were restored.
 
 | Case | CoreProtect 25.0 reference | Standalone evidence |
 | --- | --- | --- |
+| Creative player breaks a 96-block build | Rollback restored all 96 states and restore cleared the build | Before this fix all 96 recorded breaks were skipped. Preview, confirm and undo now match both worlds, including 24 oriented logs. Changing one cell after preview blocked the entire confirmation. |
+| Creative player places the same build | Rollback cleared the build and restore returned all 96 states | Native item placement, rollback and undo matched. The adjacent bricks remained in place and no item entities appeared. |
+| WorldEdit 7.4.6 and FAWE 2.16.3 clear the same build | Each editor run restored all 96 states on rollback and cleared them again on restore | Separate standard and asynchronous sessions attributed the edits to the player. Both matched the full palette and air states, kept the neighbour intact, created no drops and rejected a stale preview. This covers one chunk. |
 | Straight normal piston push, then de-power | Two #piston changes; gold moved back to source, destination cleared | Same final world on real Paper through `/world audit piston operation:<id>` then `confirm`; exact-state recheck retained |
 | Sticky piston pulling one plain block | Clears the head cell and restores gold two blocks away; base stays retracted | Matched the final cells on real Paper through piston preview and confirm; does not reconstruct the redstone signal |
 | Ordinary piston pushes a lateral payload via slime or honey | Both two-block assemblies returned their original blocks and cleared moved destinations after de-powering | Matched all four affected cells in separate native slime and honey fixtures; rejected the powered preview |
@@ -164,14 +167,18 @@ journal saves a separate SQLite receipt. After restart,
 lock without replaying the operation or modifying entities. An interruption
 before a receipt stays locked.
 
+## Scope of the comparison
+
+Use the actual outcome on CoreProtect CE 25.0 to judge parity. Separate behaviour that the reference supports from deliberate safety differences. For example, the sheep test above shows why a safe refusal after collection is documented separately from missing mob capture. Tracking every future use of a collected item is outside this comparison.
+
 ## Cutover workstreams
 
-| Workstream | Acceptance still to prove |
+| Workstream | Remaining limits and differences |
 | --- | --- |
-| Items and inventories | Continuous custody after pickup, split or unobserved transfers, offline deaths and partially collected inventories remain unproved. |
+| Items and inventories | Offline and partially collected death inventories remain read-only. A recorded pickup trail helps investigation but cannot authorise taking identical items from later holders. |
 | World damage | Open overlapping spills, multiple falls, wider waterlogging and collateral damage, and additional editor block entities remain outside the tested shapes. |
-| Mob deaths | More pet states, equipment and mob variants. Collected rewards require independent evidence of custody before safe reversal is possible. |
-| Interrupted rollback | Correct resolution at each durable phase for blocks, tiles, drops, player inventories and mobs, including interruptions before a completed outcome is confirmed. Receipts cover a narrower case. |
+| Mob deaths | Pet states, equipment and mob variants have limited coverage. Revival after reward collection is deliberately refused. |
+| Interrupted rollback | Verified saved outcomes can complete their audit. An interruption without evidence remains locked for review. There is no automatic replay. |
 
 Mark a workstream complete only when its reference scenarios and regression
 checks pass on the supported Paper build and the review records any deliberate

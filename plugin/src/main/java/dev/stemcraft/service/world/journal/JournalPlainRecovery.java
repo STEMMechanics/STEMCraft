@@ -12,9 +12,11 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 
 import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.*;
+import static dev.stemcraft.service.world.journal.JournalPlacementRollback.buildingOrAir;
 
 /** An explicit cancellation of a proved interrupted plain-block rollback, never an automatic replay. */
 final class JournalPlainRecovery {
+    static final int MAX_BUILD_CHANGES = 256;
     private static final long MAX_AGE_MS=24*60*60*1_000L;
     record Candidate(JournalStore.Recovery record,List<Change> evidence) {
         Candidate { evidence=List.copyOf(evidence); }
@@ -23,24 +25,24 @@ final class JournalPlainRecovery {
 
     private JournalPlainRecovery() {}
 
-    private static boolean plain(String data) {
-        return data!=null && (JournalWaterRollback.air(data) || JournalPlacementRollback.isPlain(data));
+    static int limit(Plan plan) {
+        return ordinary(plan) ? MAX_BUILD_CHANGES : JournalRollbackExecutor.MAX_CHANGES;
     }
 
     static boolean ordinary(Plan plan) {
-        return !plan.changes().isEmpty() && plan.changes().size()<=JournalRollbackExecutor.MAX_CHANGES
-            && plan.changes().stream().allMatch(c -> plain(c.expected()) && plain(c.replacement()));
+        return !plan.changes().isEmpty() && plan.changes().size()<=MAX_BUILD_CHANGES
+            && plan.changes().stream().allMatch(c -> buildingOrAir(c.expected()) && buildingOrAir(c.replacement()));
     }
 
     static Candidate inspect(UUID world,JournalStore.Recovery recovery,Function<Cell,String> current,Predicate<Cell> touched) {
         if (recovery==null || recovery.plainAfterOperation()==null || recovery.player()!=null || recovery.drops()!=0
-            || recovery.cells().isEmpty() || recovery.cells().size()>JournalRollbackExecutor.MAX_CHANGES)
+            || recovery.cells().isEmpty() || recovery.cells().size()>MAX_BUILD_CHANGES)
             throw new IllegalArgumentException("No eligible interrupted plain-block rollback. The recovery lock stays in place.");
         var evidence=new ArrayList<Change>();
         var seen=new HashSet<Cell>();
         for (var row:recovery.cells()) {
             var cell=new Cell(world,row.x(),row.y(),row.z());
-            if (!seen.add(cell) || !plain(row.expected()) || !plain(row.replacement()) || touched.test(cell))
+            if (!seen.add(cell) || !buildingOrAir(row.expected()) || !buildingOrAir(row.replacement()) || touched.test(cell))
                 throw new IllegalArgumentException("Newer activity or non-plain data prevents safe recovery.");
             String live=current.apply(cell);
             if (live==null || !live.equals(row.expected()) && !live.equals(row.replacement()))

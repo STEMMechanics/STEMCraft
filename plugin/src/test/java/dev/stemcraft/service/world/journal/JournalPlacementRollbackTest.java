@@ -41,6 +41,26 @@ class JournalPlacementRollbackTest {
         assertFalse(JournalPlacementRollback.reversible(row("burn","minecraft:chest","minecraft:air",true)));
     }
 
+    @Test void buildingStatesAreExactAndDoNotEnableUnwitnessedOrInventoryEdits() {
+        String log="minecraft:stripped_cherry_log[axis=z]", wool="minecraft:light_blue_wool";
+        assertTrue(JournalPlacementRollback.plainPlacement(row("place","minecraft:air",log,true)));
+        assertTrue(JournalPlacementRollback.undoable(row("journal-rollback",wool,log,false)));
+        assertFalse(JournalPlacementRollback.isPlain(wool)); // No widening of piston, water or drop rules.
+        assertFalse(JournalPlacementRollback.reversible(row("break",wool,"minecraft:air",true)));
+        for (String action:List.of("worldedit","fawe")) {
+            assertTrue(JournalPlacementRollback.reversible(row(action,wool,log,true)));
+            assertFalse(JournalPlacementRollback.reversible(row(action,wool,log,false)));
+            assertFalse(JournalPlacementRollback.reversible(new JournalStore.Entry(1,1,ID,1,"Alex","CREATIVE",action,
+                new JournalStore.Change(4,60,4,wool,log,new byte[]{1},null,true))));
+            for (String unsupported:List.of("minecraft:chest","minecraft:red_concrete_powder","minecraft:blue_bed",
+                "custom:red_wool","minecraft:oak_log","minecraft:oak_log[axis=q]","minecraft:red_wool[extra=true]",
+                "minecraft:oak_leaves","minecraft:water[level=1]","minecraft:redstone_block")) {
+                assertFalse(JournalPlacementRollback.reversible(row(action,wool,unsupported,true)),unsupported);
+                assertFalse(JournalPlacementRollback.reversible(row(action,unsupported,log,true)),unsupported);
+            }
+        }
+    }
+
     @Test void explicitUndoOnlyAcceptsCompletedPlainBlockRollbacks() {
         assertTrue(JournalPlacementRollback.undoable(row("journal-rollback","minecraft:stone","minecraft:air",false)));
         assertFalse(JournalPlacementRollback.undoable(row("place","minecraft:stone","minecraft:air",true)));

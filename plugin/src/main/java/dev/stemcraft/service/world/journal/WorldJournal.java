@@ -486,6 +486,9 @@ public final class WorldJournal {
         if (pending.isEmpty() && outside.isEmpty()) return;
         try {
             List<JournalStore.PendingOperation> operations = new ArrayList<>();
+            // Count both sources before accepting either side of a same-tick editor/Bukkit collision.
+            for (var batch:outside) for (var block:batch.cells())
+                observed.merge(new Cell(batch.world(),block.x(),block.y(),block.z()),1,Integer::sum);
             var shadow = new HashMap<Cell,Snapshot>();
             for (var event: pending.reversed()) {
                 var changes = new ArrayList<JournalStore.Change>();
@@ -539,15 +542,23 @@ public final class WorldJournal {
                 }
                 if (batch.source().equals("fawe")) recentFawe.put(batch.world(),System.nanoTime());
                 var changes=new ArrayList<JournalStore.Change>();
-                for (var cell:batch.cells()) {
-                    if ("fawe".equals(batch.source()) && cell.reversible()) {
-                        // None of FAWE's queued fields is proof that a write applied; verify live after state.
-                        // Do not wait for an async write while holding the server thread.
-                        boolean fenced=batch.world().equals(alreadyFenced);
-                        try (var permit=fenced ? null : externalQueue.tryRollback(batch.world())) {
-                            var verified=!fenced && permit==null ? java.util.Optional.<String>empty()
+                // Verify one batch under a single non-blocking permit. Worker fields alone do not prove a write applied.
+                boolean fenced=batch.world().equals(alreadyFenced);
+                try (var permit=fenced ? null : externalQueue.tryRollback(batch.world())) {
+                    for (var cell:batch.cells()) {
+                        boolean uncontested=(fenced || permit!=null)
+                            && observed.get(new Cell(batch.world(),cell.x(),cell.y(),cell.z()))==1;
+                        if (cell.reversible() && cell.beforeMetadata()==null && cell.afterMetadata()==null) {
+                            boolean safe=uncontested && JournalPlacementRollback.buildingOrAir(cell.before())
+                                && JournalPlacementRollback.buildingOrAir(cell.after()) && target!=null
+                                && target.isChunkLoaded(cell.x()>>4,cell.z()>>4)
+                                && cell.after().equals(target.getBlockAt(cell.x(),cell.y(),cell.z()).getBlockData().getAsString());
+                            changes.add(new JournalStore.Change(cell.x(),cell.y(),cell.z(),
+                                cell.before(),cell.after(),null,null,safe));
+                        } else if ("fawe".equals(batch.source()) && cell.reversible()) {
+                            var verified=!uncontested ? java.util.Optional.<String>empty()
                                 : WorldEditTileSnapshot.verifyFaweTile(batch.world(),cell);
-                            if (verified.isEmpty() || observed.containsKey(new Cell(batch.world(),cell.x(),cell.y(),cell.z()))) {
+                            if (verified.isEmpty()) {
                                 if (externalGaps.add(batch.world()))
                                     api.messages().warn("FAWE tile state could not be verified. World audit rollback paused.");
                                 continue;
@@ -555,9 +566,9 @@ public final class WorldJournal {
                             if (!Arrays.equals(cell.beforeMetadata(),cell.afterMetadata()))
                                 changes.add(new JournalStore.Change(cell.x(),cell.y(),cell.z(),verified.get(),verified.get(),
                                     cell.beforeMetadata(),cell.afterMetadata(),true));
-                        }
-                    } else changes.add(new JournalStore.Change(cell.x(),cell.y(),cell.z(),
-                        cell.before(),cell.after(),cell.beforeMetadata(),cell.afterMetadata(),cell.reversible()));
+                        } else changes.add(new JournalStore.Change(cell.x(),cell.y(),cell.z(),
+                            cell.before(),cell.after(),cell.beforeMetadata(),cell.afterMetadata(),cell.reversible()));
+                    }
                 }
                 if (changes.isEmpty()) continue;
                 var actor=batch.actor();
@@ -1013,8 +1024,8 @@ public final class WorldJournal {
                 long since=captureSince(world);
                 var filter=new JournalStore.Filter(world.getUID(),since,null,null,null,null,null,null,
                     JournalPlacementRollback.APPLIED_ACTION,operation);
-                var rows=store.find(filter,0,JournalRollbackExecutor.MAX_CHANGES+1);
-                if (rows.isEmpty() || rows.size()>JournalRollbackExecutor.MAX_CHANGES
+                var rows=store.find(filter,0,JournalPlainRecovery.MAX_BUILD_CHANGES+1);
+                if (rows.isEmpty() || rows.size()>JournalPlainRecovery.MAX_BUILD_CHANGES
                     || rows.stream().anyMatch(row -> !JournalPlacementRollback.undoable(row)))
                     throw new IllegalArgumentException("Use a completed plain-block rollback from this recording session.");
                 preview(ctx,world,player,filter,0,since,true);
@@ -1843,7 +1854,7 @@ public final class WorldJournal {
         if (externalBlock!=null) { ctx.info("Preview only: "+externalBlock); return; }
         if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback") || since < captureSince(world)
             || (strict && !plan.skippedOperations().isEmpty())
-            || plan.changes().isEmpty() || plan.changes().size()>JournalRollbackExecutor.MAX_CHANGES) {
+            || plan.changes().isEmpty() || plan.changes().size()>JournalPlainRecovery.limit(plan)) {
             ctx.info("Preview only: apply is disabled, has no safe changes, exceeds the batch limit, "
                 + "or goes back before continuous capture began.");
             return;
@@ -1858,7 +1869,12 @@ public final class WorldJournal {
         if (approvals.size()>=32) throw new IllegalStateException("Too many pending rollback previews.");
         UUID id=UUID.randomUUID();
         approvals.put(key,new ApprovedRollback(id,filter,after,strict,now+300_000L,plan));
+        int shown=0;
         for (var change : plan.changes()) {
+            if (player!=null && shown++==12) {
+                ctx.info("Showing 12 of "+plan.changes().size()+" positions. Narrow the search to inspect a smaller area.");
+                break;
+            }
             var cell=change.cell();
             var before=JournalInventoryState.decode(change.expected());
             var afterState=JournalInventoryState.decode(change.replacement());

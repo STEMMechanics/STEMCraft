@@ -44,8 +44,8 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
 
     static boolean plainPlacement(JournalStore.Entry entry) {
         var change = entry.change();
-        return change.reversible() && "place".equals(entry.action()) && isPlain(change.after())
-            && EMPTY.contains(material(change.before())) && change.beforeItems()==null && change.afterItems()==null;
+        return change.reversible() && "place".equals(entry.action()) && JournalBuildingBlocks.supported(change.after())
+            && JournalWaterRollback.air(change.before()) && change.beforeItems()==null && change.afterItems()==null;
     }
 
     static boolean chestShell(JournalStore.Entry entry) {
@@ -62,11 +62,11 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
         return APPLIED_ACTION.equals(row.action()) && row.incidentId()==null
             && change.beforeItems()==null && change.afterItems()==null
             && !change.before().equals(change.after())
-            && ordinaryUndoState(change.before()) && ordinaryUndoState(change.after());
+            && buildingOrAir(change.before()) && buildingOrAir(change.after());
     }
 
-    private static boolean ordinaryUndoState(String state) {
-        return JournalWaterRollback.air(state) || isPlain(state);
+    static boolean buildingOrAir(String state) {
+        return JournalWaterRollback.air(state) || JournalBuildingBlocks.supported(state);
     }
 
     static boolean reversible(JournalStore.Entry entry) {
@@ -80,13 +80,15 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
             return change.beforeItems()!=null && change.afterItems()!=null && change.before().equals(change.after())
                 && CONTAINERS.contains(material(change.before()));
         if (change.beforeItems()!=null || change.afterItems()!=null) return false;
+        if ("worldedit".equals(entry.action()) || "fawe".equals(entry.action()))
+            return !change.before().equals(change.after()) && buildingOrAir(change.before()) && buildingOrAir(change.after());
         if (JournalFallingBlocks.ACTION.equals(entry.action()))
             return JournalFallingBlocks.transition(change.before(),change.after());
         if ("place".equals(entry.action()) && JournalBlockPair.shape(change.after())!=null)
             return EMPTY.contains(material(change.before()));
         if ("break".equals(entry.action()))
-            return "CREATIVE".equals(entry.mode()) && (isPlain(change.before()) || JournalBlockPair.shape(change.before())!=null)
-                && EMPTY.contains(material(change.after()));
+            return "CREATIVE".equals(entry.mode()) && (JournalBuildingBlocks.supported(change.before()) || JournalBlockPair.shape(change.before())!=null)
+                && JournalWaterRollback.air(change.after());
         var before=material(change.before());
         var after=material(change.after());
         if ("bucket-empty".equals(entry.action()))
@@ -161,13 +163,21 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
                 || !block.getBlockData().getAsString().equals(change.expected())) return false;
             Block support=existing(new Cell(cell.world(),cell.x(),cell.y()-1,cell.z()));
             if (support==null || !PLAIN.contains(support.getType()) || !support.getType().isSolid()) return false;
-        } else if (!(PLAIN.contains(current) || EMPTY.contains(current) || TRANSIENT.contains(current))
-            || !(EMPTY.contains(material(replacement.block())) || isPlain(replacement.block()))) return false;
+        } else if (!(EMPTY.contains(current) || TRANSIENT.contains(current) || building(block))
+            || !(EMPTY.contains(material(replacement.block())) || JournalBuildingBlocks.supported(replacement.block()))) return false;
         for (int[] offset : NEIGHBORS) {
             Block neighbor = existing(new Cell(cell.world(), cell.x()+offset[0], cell.y()+offset[1], cell.z()+offset[2]));
-            if (neighbor == null || !(EMPTY.contains(neighbor.getType()) || PLAIN.contains(neighbor.getType()))) return false;
+            if (neighbor==null) return false;
+            if (EMPTY.contains(neighbor.getType()) || PLAIN.contains(neighbor.getType())) continue;
+            if (gravity || !buildingOrAir(change.expected()) || !building(neighbor)) return false;
         }
         return noEntities(cell,exactItems);
+    }
+
+    private static boolean building(Block block) {
+        if (PLAIN.contains(block.getType())) return true;
+        var data=block.getBlockData();
+        return data!=null && JournalBuildingBlocks.supported(data.getAsString());
     }
 
     private boolean canRestoreEmptyChest(Change change, Block block) {
@@ -217,10 +227,10 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
             if (!container.update(false,false)) throw new IllegalStateException("Could not apply container snapshot.");
         } else {
             var type=material(writable.block());
-            if (JournalBlockPair.shape(writable.block())!=null) {
+            if (JournalBlockPair.shape(writable.block())!=null || JournalBuildingBlocks.supported(writable.block())) {
                 block.setBlockData(Bukkit.createBlockData(writable.block()),false);
             } else {
-                if (!(EMPTY.contains(type) || isPlain(writable.block()) || JournalFallingBlocks.supported(writable.block()))) throw new IllegalStateException("Unsupported rollback block.");
+                if (!(EMPTY.contains(type) || JournalFallingBlocks.supported(writable.block()))) throw new IllegalStateException("Unsupported rollback block.");
                 block.setType(type,false);
             }
         }
@@ -257,6 +267,6 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
             store.append(connection, world.getUID(), System.currentTimeMillis(), actor, playerId, gameMode,
                 APPLIED_ACTION, changes);
         },JournalPlainRecovery.ordinary(plan));
-        JournalRollbackExecutor.apply(UUID.randomUUID(), plan, access, persistence);
+        JournalRollbackExecutor.apply(UUID.randomUUID(), plan, access, persistence, JournalPlainRecovery.limit(plan));
     }
 }
