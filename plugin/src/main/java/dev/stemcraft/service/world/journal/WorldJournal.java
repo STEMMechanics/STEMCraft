@@ -105,7 +105,8 @@ public final class WorldJournal {
     private record ApprovedReclaim(UUID id,long expires,JournalSurvivalBreak.Candidate candidate) {}
     private final Map<ApprovalKey,ApprovedReclaim> reclaimApprovals=new HashMap<>();
     private record ApprovedRecovery(UUID id,long expires,JournalPlainRecovery.Candidate candidate,
-                                    JournalMobSettlement.Receipt mob,JournalDropSettlement.Candidate drop,JournalPlayerSettlement.Candidate player,JournalTileSettlement.Candidate tile,JournalEnvironmentSettlement.Candidate environment) {}
+                                    JournalMobSettlement.Receipt mob,JournalDropSettlement.Candidate drop,JournalPlayerSettlement.Candidate player,JournalTileSettlement.Candidate tile,JournalEnvironmentSettlement.Candidate environment,
+                                    JournalDeathSettlement.Receipt death) {}
     private final Map<ApprovalKey,ApprovedRecovery> recoveryApprovals=new HashMap<>();
     private record ApprovedPiston(UUID id,long operation,long expires,JournalPistonRollback.Candidate candidate) {}
     private final Map<ApprovalKey,ApprovedPiston> pistonApprovals=new HashMap<>();
@@ -1481,7 +1482,7 @@ public final class WorldJournal {
         String label, hover;
         if (mob) {
             var receipt=JournalMobSettlement.preview(api,world);
-            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,receipt,null,null,null,null));
+            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,receipt,null,null,null,null,null));
             ctx.info(switch(receipt.state()) {
                 case SAVED -> "Mob restore saved. Confirm to finish its audit record. No world changes.";
                 case CANCELLED -> "Mob spawn cancelled. Confirm to record the cancellation. No world changes.";
@@ -1490,28 +1491,32 @@ public final class WorldJournal {
             label="[Finish recovery]";
             hover="Finish the audit record and release the lock without changing the world";
         } else if (recovery!=null && recovery.player()!=null && recovery.drops()>0) {
-            throw new IllegalArgumentException("Interrupted death return. Verify the player save and original drops manually. Both locks stay in place.");
+            var proof=JournalDeathSettlement.preview(api,store,world);
+            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,null,null,null,null,null,proof));
+            ctx.info("The saved death return matches the player and original drop records. Finish the audit without moving items.");
+            label="[Finish recovery]";
+            hover="Complete the death return audit and release both locks";
         } else if (recovery!=null && recovery.player()!=null) {
             var proof=JournalPlayerSettlement.preview(api,store,world);
-            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,null,null,proof,null,null));
+            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,null,null,proof,null,null,null));
             ctx.info("Player and chest inventories match the saved result. Finish the audit without moving items.");
             label="[Finish recovery]";
             hover="Release the saved inventory recovery without changing items";
         } else if (recovery!=null && JournalEnvironmentSettlement.hasReceipt(api,world)) {
             var proof=JournalEnvironmentSettlement.preview(api,store,world);
-            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,null,null,null,null,proof));
+            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,null,null,null,null,proof,null));
             ctx.info("The environment matches the saved result. Finish the audit without replaying it.");
             label="[Finish recovery]";
             hover="Record the saved environmental result and release the recovery lock";
         } else if (recovery!=null && recovery.drops()>0) {
             var proof=JournalDropSettlement.preview(api,store,world);
-            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,null,proof,null,null,null));
+            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,null,proof,null,null,null,null));
             ctx.info("Block restore and item reclaim saved. Finish the audit without changing the world.");
             label="[Finish recovery]";
             hover="Record the saved world outcome and release the recovery lock";
         } else if (recovery!=null && JournalTileSettlement.hasReceipt(api,world)) {
             var proof=JournalTileSettlement.preview(api,store,world);
-            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,null,null,null,proof,null));
+            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,null,null,null,proof,null,null));
             ctx.info(proof.inventory() ? "Both containers match the saved result. Finish the audit without moving items."
                 : proof.door() ? "Both door positions match the saved result. Finish the audit without changing blocks."
                 : proof.bed() ? "Both bed positions match the saved result. Finish the audit without changing blocks."
@@ -1522,7 +1527,7 @@ public final class WorldJournal {
             hover="Record the saved tile restoration and release the recovery lock";
         } else {
             var candidate=JournalPlainRecovery.preview(store,world);
-            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,candidate,null,null,null,null,null));
+            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,candidate,null,null,null,null,null,null));
             ctx.info("Cancel interrupted rollback "+candidate.record().id()+": restore "+candidate.writes()
                 +" of "+candidate.evidence().size()+" original block positions, then save the world.");
             label="[Cancel interrupted rollback]";
@@ -1551,6 +1556,12 @@ public final class WorldJournal {
             JournalDropSettlement.reconcile(api,store,world,saved.drop(),ctx.getSenderName(),
                 player==null?null:player.getUniqueId(),player==null?null:player.getGameMode().name());
             ctx.info("Item recovery recorded. Lock cleared; no world changes.");
+            return;
+        }
+        if (saved.death()!=null) {
+            JournalDeathSettlement.reconcile(api,store,world,saved.death(),ctx.getSenderName(),
+                player==null?null:player.getUniqueId(),player==null?null:player.getGameMode().name());
+            ctx.info("Death return audit completed. Both locks cleared. No items moved.");
             return;
         }
         if (saved.player()!=null) {
@@ -1604,7 +1615,16 @@ public final class WorldJournal {
             return;
         }
         if (recovery.player()!=null && recovery.drops()>0) {
-            ctx.warn("Death return interrupted for "+recovery.player()+". Verify the player save and original drops manually. Both locks stay in place.");
+            ctx.warn("Death return interrupted for "+recovery.player()+".");
+            if (ctx.hasPermission("stemcraft.command.world.audit.rollback")) {
+                try {
+                    JournalDeathSettlement.preview(api,store,world);
+                    String command="/world audit recovery-preview world:"+world.getName();
+                    if (player!=null && linkable(world)) player.sendMessage(auditLink("[Preview recovery]",
+                        ChatMenuStyle.ACTION_WARNING,command,"Check the saved death return"));
+                    else ctx.info("Preview: "+command);
+                } catch (IllegalArgumentException unproved) { ctx.info(unproved.getMessage()); }
+            }
             return;
         }
         if (ctx.hasPermission("stemcraft.command.world.audit.rollback") && JournalEnvironmentSettlement.hasReceipt(api,world)) {

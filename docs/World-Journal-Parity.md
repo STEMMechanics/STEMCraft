@@ -68,6 +68,7 @@ rollback row count is not evidence that the blocks were restored.
 | Recent proved transfer, disconnect then authenticated rejoin | Not compared for this short player-data handoff | In one Paper process a second player instance loaded the one-use marker and exact inventory from Paper's real save file. A stale pre-disconnect preview refused; a fresh rollback conserved both sides. Missing marker, duplicate admission, changed chest and mismatched authenticated UUID refused. Fixture controls the Paper login callback, not a Mojang handshake |
 | Whole stack picked up from one chest and returned to one empty or matching partially filled slot on normal close | Not compared for this specific cursor lifecycle | Actual Paper menu packets and SQLite confirmation restored the exact named stack, including unmerging five items from a matching stack of two. Split destinations, intervening clicks, and plugin-triggered closes remained audit-only |
 | Survival player death, respawn, four original stacks plus an identical decoy | `co rollback u:DeathFixture t:5m r:#world a:inventory` left the inventory empty and all five stacks on the ground | All 43 slots matched the saved pickaxe, emeralds, helmet, offhand torches and empty slots. Only the four witnessed entities disappeared. A stale preview, a missing emerald stack and repeat confirmation refused. With keepInventory enabled the respawn retained the exact inventory and no return was offered. |
+| A new stack arrives after respawn | Standalone inventory test | A second stack of 12 emeralds in the original slot prevented the return. In another slot it survived alongside the 12 returned emeralds and the separate ground stack. A post-preview inventory edit cancelled confirmation. |
 | Player picks up a death stack, merges and deposits into a chest | Standalone custody test | Twelve emeralds from slot 8 joined five in slot 1 and two in the chest. Both pickup and deposit referenced the original UUID. Even with the player empty again, confirmation left all 19 in the chest, the identical decoy and the other three drops untouched. |
 | Pickup followed by two chest moves | Standalone observation test | Paper picked up one cobblestone, merged it with three in the chest, then withdrew four to hotbar slot 8. Both transfers linked to the pickup UUID. An observed substitution broke the trail even after the original bytes returned. Neither path authorised reclaim. |
 | Two bucket sources separated by a one-block descent | Upper channel drained but the lower fall still had level 8 after 60 ticks | All 84 cells matched an independent vanilla control with the lower source retained. The fall became level 2. A changed waterlogged roof refused before any writes. |
@@ -78,7 +79,8 @@ rollback row count is not evidence that the blocks were restored.
 | Idle adult panda with two brown genes or a hidden brown gene | Standalone mob tests | Both genes, age lock, health, name and AI matched after revival. The original items and XP disappeared. Missing XP and a changed hidden gene prevented revival without consuming the remaining rewards. |
 | Player collected mutton and XP after sheep preview | Restored a red sheep with eight health points and AI enabled. The player kept six mutton and three XP. | Refused revival. The recorded pickup linked the original item to the killed sheep. No extra sheep, no debit of the merged stack or XP, and no change to unrelated items or remaining loot. |
 | Interrupted red bed restoration | Standalone recovery test | Restart loaded the west-facing pair and unchanged neighbour. A missing support refused confirmation. Restoring the support allowed audit completion only with a saved receipt. Identical cells without a receipt stayed locked. |
-| Interrupted player death return | Standalone recovery test | Restart loaded the exact saved player inventory, no originals and the same decoy UUID. With the final audit transaction rolled back, both player and world stayed locked. No automatic replay. |
+| Player death return interrupted before a receipt | Standalone recovery test | Paper reloaded the exact saved player inventory, no originals and the same decoy UUID. Identical state without a committed receipt left player and world locked. |
+| Player death return interrupted after a receipt | Standalone recovery test | Changing 12 emeralds to 11 after preview refused confirmation. With the saved count back in place a fresh confirmation completed the audit once, cleared both locks and left the inventory and decoy untouched. Reusing the confirmation failed. |
 
 ## Returning a witnessed player inventory
 
@@ -95,14 +97,23 @@ remain history only. The saved inventory alone never authorises a return.
 Preview with `/world audit death-return operation:<id> [world:<name>]` and
 use the one-use confirmation link or `/world audit death-confirm world:<name> preview:<token>`.
 Both management and rollback permissions are required. The same Survival player
-must be online, respawned in the original world, with empty inventory and cursor
-and no external menu open. Evidence expires after 2,400 ticks. XP stays untouched.
+must be online and respawned in the original world, with an empty cursor
+and no external menu open. Every original destination slot must be empty.
+Items in other slots stay in place. An inventory change after preview cancels
+confirmation. Evidence expires after 2,400 ticks. XP stays untouched.
 
 A temporary per-stack marker binds a slot to a spawning entity. The journal
 removes the marker at spawn and checks the original UUIDs and exact contents again
 at confirmation. Partial keeps, missing stacks, merges, logouts and incomplete
-observations prevent a return. A failed save or audit needs manual inspection.
-Player and world saves are separate operations.
+observations prevent a return. Player and world saves are separate operations.
+
+If the saves completed before an interrupted audit, use
+`/world audit recovery-preview world:<name>` and review the confirmation link.
+The player must be online with the exact saved inventory, and the chunks where
+the items were removed must have their entities loaded. Confirmation checks the
+receipt, original death record, account, item UUIDs, removal coordinates and
+inventory again. It only finishes the audit and releases the locks. Missing
+evidence requires manual inspection. The journal never repeats a death return.
 
 Use `/world audit entities type:item [world:<name>]` for pickup details.
 The pickup must move a complete, witnessed block drop, player death stack

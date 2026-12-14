@@ -13,7 +13,6 @@ import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
 
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -28,7 +27,7 @@ final class JournalPlayerDeath {
     static final String OBSERVED="player-death-observed";
     static final String ACTION="player-death-inventory";
     record Ground(int slot,UUID entity) {}
-    record Proof(JournalEntityAudit.Entry row,Player player,String inventory,List<Ground> drops,int tick) {}
+    record Proof(JournalEntityAudit.Entry row,Player player,String inventory,String before,String after,List<Ground> drops,int tick) {}
     private record Marker(UUID player,int slot,int tick,ItemStack original) {}
     private static final class Death {
         final Player player;
@@ -170,12 +169,11 @@ final class JournalPlayerDeath {
     void clearWorld(UUID world) { deaths.values().removeIf(d->world.equals(d.world)); }
     void clear() { deaths.clear(); pending.clear(); }
 
-    private static boolean empty(Player player,World world) {
+    static boolean available(Player player,World world) {
         return player.isOnline() && !player.isDead() && Bukkit.getPlayer(player.getUniqueId())==player
             && player.getWorld().equals(world) && player.getGameMode()==GameMode.SURVIVAL
             && player.getOpenInventory().getTopInventory().getType()==InventoryType.CRAFTING
-            && player.getItemOnCursor().getType().isAir() && Arrays.stream(player.getInventory().getContents())
-                .allMatch(stack->stack==null || stack.getType().isAir());
+            && player.getItemOnCursor().getType().isAir();
     }
 
     private static Item live(World world,Ground ground,ItemStack original) {
@@ -189,14 +187,22 @@ final class JournalPlayerDeath {
     Proof preview(World world,JournalEntityAudit.Entry row,int tick) {
         var d=deaths.get(row.player());
         if (d==null || d.row==null || !ACTION.equals(row.action()) || !d.row.cause().equals(row.cause())
-            || !world.getUID().equals(d.world) || expired(d.tick,tick) || !empty(d.player,world)
+            || !world.getUID().equals(d.world) || expired(d.tick,tick) || !available(d.player,world)
             || d.drops.size()!=d.slots.size() || d.drops.stream().map(Ground::entity).distinct().count()!=d.slots.size())
-            throw new IllegalArgumentException("Need the original death drops and the same respawned player with an empty inventory.");
+            throw new IllegalArgumentException("Need the original death drops and the same respawned player with all menus closed.");
         if (!d.drops.stream().map(Ground::slot).collect(java.util.stream.Collectors.toSet())
             .equals(new java.util.HashSet<>(d.slots.values()))) throw new IllegalArgumentException("Incomplete death slots.");
-        var items=JournalPlayerTransfer.decode(d.inventory,d.player.getInventory().getContents().length);
-        for (var ground:d.drops) live(world,ground,items[ground.slot()]);
-        return new Proof(row,d.player,d.inventory,List.copyOf(d.drops),d.tick);
+        var current=d.player.getInventory().getContents();
+        var before=JournalPlayerTransfer.encode(current);
+        var items=JournalPlayerTransfer.decode(d.inventory,current.length);
+        for (var ground:d.drops) {
+            int slot=ground.slot();
+            live(world,ground,items[slot]);
+            if (current[slot]!=null && !current[slot].getType().isAir())
+                throw new IllegalArgumentException("Original slot "+slot+" is occupied. Nothing returned.");
+            current[slot]=items[slot];
+        }
+        return new Proof(row,d.player,d.inventory,before,JournalPlayerTransfer.encode(current),List.copyOf(d.drops),d.tick);
     }
 
     void restore(STEMCraftAPI api,JournalStore store,World world,Proof proof,String actor,UUID admin,String mode) {
@@ -206,23 +212,21 @@ final class JournalPlayerDeath {
         var plan=new JournalRollbackPlanner.Plan(List.of(),List.of(),Map.of());
         var inventory=player.getInventory();
         var items=JournalPlayerTransfer.decode(proof.inventory(),inventory.getContents().length);
-        var drops=proof.drops().stream().map(g -> new JournalRollbackIntents.Drop(g.entity(),row.x(),row.y(),row.z(),
-            items[g.slot()].serializeAsBytes())).toList();
-        var durable=new JournalRollbackIntents(api,world.getUID(),(c,ignored)->{
-            store.appendEntities(c,List.of(new JournalEntityAudit.Entry(0,row.world(),System.currentTimeMillis(),
-                row.x(),row.y(),row.z(),row.entity(),row.kind(),"player-death-return","death #"+row.operation(),actor,admin,mode)));
-            try (var q=c.prepareStatement("DELETE FROM world_journal_recovery_players WHERE intent=? AND player=?")) {
-                q.setString(1,id.toString()); q.setString(2,row.player().toString());
-                if (q.executeUpdate()!=1) throw new SQLException("Missing death inventory lock.");
-            }
-        },drops,(c,ignored)->{
+        var drops=proof.drops().stream().map(g -> {
+            var at=live(world,g,items[g.slot()]).getLocation();
+            return new JournalRollbackIntents.Drop(g.entity(),at.getBlockX(),at.getBlockY(),at.getBlockZ(),
+                items[g.slot()].serializeAsBytes());
+        }).toList();
+        var saved=new JournalDeathSettlement.Receipt[1];
+        var durable=new JournalRollbackIntents(api,world.getUID(),
+            (c,ignored)->JournalDeathSettlement.complete(c,store,saved[0]),drops,(c,ignored)->{
             try (var ddl=c.createStatement()) {
                 ddl.execute("CREATE TABLE IF NOT EXISTS world_journal_recovery_players("
                     +"intent TEXT PRIMARY KEY,player TEXT NOT NULL UNIQUE,expected TEXT NOT NULL,replacement TEXT NOT NULL)");
             }
             try (var q=c.prepareStatement("INSERT INTO world_journal_recovery_players(intent,player,expected,replacement) VALUES(?,?,?,?)")) {
                 q.setString(1,id.toString()); q.setString(2,row.player().toString());
-                q.setString(3,JournalPlayerTransfer.encode(inventory.getContents())); q.setString(4,proof.inventory());
+                q.setString(3,proof.before()); q.setString(4,proof.after());
                 q.executeUpdate();
             }
         });
@@ -236,13 +240,22 @@ final class JournalPlayerDeath {
                 if (item.isValid() || Bukkit.getEntity(item.getUniqueId())!=null) throw new IllegalStateException("Drop removal failed.");
             }
             world.save(true);
-            if (!empty(player,world) || drops.stream().anyMatch(d->Bukkit.getEntity(d.entity())!=null))
+            if (!available(player,world) || !proof.before().equals(JournalPlayerTransfer.encode(inventory.getContents()))
+                || drops.stream().anyMatch(d->Bukkit.getEntity(d.entity())!=null))
                 throw new IllegalStateException("Death return endpoints changed.");
-            inventory.setContents(items);
+            for (var ground:proof.drops()) {
+                int slot=ground.slot();
+                var current=inventory.getItem(slot);
+                if (current!=null && !current.getType().isAir()) throw new IllegalStateException("A death slot became occupied.");
+                inventory.setItem(slot,items[slot]);
+            }
+            if (!proof.after().equals(JournalPlayerTransfer.encode(inventory.getContents())))
+                throw new IllegalStateException("The returned inventory did not match the preview.");
             player.saveData();
-            if (!proof.inventory().equals(JournalPlayerTransfer.encode(inventory.getContents()))
+            if (!available(player,world) || !proof.after().equals(JournalPlayerTransfer.encode(inventory.getContents()))
                 || drops.stream().anyMatch(d->Bukkit.getEntity(d.entity())!=null))
                 throw new IllegalStateException("Death inventory changed during save.");
+            saved[0]=JournalDeathSettlement.attest(api,id,row,proof.before(),proof.after(),drops,actor,admin,mode);
             durable.finish(id,plan);
         } catch (RuntimeException failure) {
             throw new JournalRollbackExecutor.InterruptedRollback(id,failure);

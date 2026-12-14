@@ -22,6 +22,8 @@ public final class PlayerDeathLoopback extends JavaPlugin {
     private static final UUID SUBJECT=UUID.fromString("70000000-06ea-48e1-a42a-19873865a088");
     private static final boolean VERIFY=Boolean.getBoolean("journal.death.verify");
     private static final boolean INTERRUPT=Boolean.getBoolean("journal.death.interrupt");
+    private static final boolean SPARE=Boolean.getBoolean("journal.death.spare");
+    private static final boolean SAVED=Boolean.getBoolean("journal.death.saved");
     private boolean injected;
     private World world;
     private WorldJournal journal;
@@ -48,9 +50,10 @@ public final class PlayerDeathLoopback extends JavaPlugin {
             case "database" -> proxy(DatabaseService.class,(method,values) -> {
                 try {
                     ((DatabaseTransaction)values[0]).execute(data);
-                    if (INTERRUPT && !injected && JournalStore.hasTable(data,"world_journal_operations")) {
-                        try (var q=data.createStatement(); var result=q.executeQuery(
-                            "SELECT COUNT(*) FROM world_journal_operations WHERE action='player-death-return'")) {
+                    if (INTERRUPT && !injected && JournalStore.hasTable(data,"world_journal_recovery_death_receipt")) {
+                        try (var q=data.createStatement(); var result=q.executeQuery(SAVED
+                            ? "SELECT COUNT(*) FROM world_journal_operations WHERE action='player-death-return'"
+                            : "SELECT COUNT(*) FROM world_journal_recovery_death_receipt")) {
                             if (result.next() && result.getInt(1)>0) injected=true;
                         }
                         if (injected) { data.rollback(); return false; }
@@ -116,15 +119,46 @@ public final class PlayerDeathLoopback extends JavaPlugin {
                     && remaining.getFirst().getUniqueId().toString().equals(evidence.getLast())
                     && remaining.getFirst().getItemStack().equals(new org.bukkit.inventory.ItemStack(Material.EMERALD,12)),
                     "Reloaded player or original decoy differs");
-                checkHistory(inventory,JournalPlayerDeath.ACTION);
+                checkHistory(evidence.get(1),JournalPlayerDeath.ACTION);
                 var lock=store.recovery(world.getUID());
                 check(lock!=null && SUBJECT.equals(lock.player()) && lock.drops()==4,"Missing durable death intent");
                 execute("audit","recovery-preview","world:"+world.getName());
-                check(messages.stream().anyMatch(m->m.contains("Both locks stay"))
-                    && lock.equals(store.recovery(world.getUID())) && remaining.getFirst().isValid()
+                if (SAVED) {
+                    String token=recoveryToken();
+                    check(lock.equals(store.recovery(world.getUID())),"Preview released a lock");
+                    var changed=player.getInventory().getItem(8).asQuantity(11);
+                    player.getInventory().setItem(8,changed);
+                    execute("audit","recovery-confirm","world:"+world.getName(),token);
+                    check(messages.stream().anyMatch(m->m.contains("exact saved inventory"))
+                        && lock.equals(store.recovery(world.getUID())) && player.getInventory().getItem(8).equals(changed)
+                        && remaining.getFirst().isValid(),"Stale recovery replayed a return or released a lock");
+                    player.getInventory().setItem(8,changed.asQuantity(12));
+                    execute("audit","recovery-preview","world:"+world.getName());
+                    token=recoveryToken();
+                    execute("audit","recovery-confirm","world:"+world.getName(),token);
+                    check(messages.stream().anyMatch(m->m.contains("Both locks cleared")) && store.recovery(world.getUID())==null,
+                        "Could not complete the audit "+messages);
+                    execute("audit","recovery-confirm","world:"+world.getName(),token);
+                    check(messages.stream().anyMatch(m->m.contains("stale")) && store.recovery(world.getUID())==null,
+                        "Repeat confirmation accepted");
+                    try (var q=data.createStatement(); var result=q.executeQuery(
+                        "SELECT (SELECT COUNT(*) FROM world_journal_recovery_players),"
+                        +"(SELECT COUNT(*) FROM world_journal_recovery_death_receipt),"
+                        +"(SELECT COUNT(*) FROM world_journal_recovery_drops),"
+                        +"(SELECT COUNT(*) FROM world_journal_operations WHERE action='player-death-return'),"
+                        +"(SELECT COUNT(*) FROM world_journal_operations WHERE action='journal-death-reconciled')")) {
+                        check(result.next() && result.getInt(1)==0 && result.getInt(2)==0 && result.getInt(3)==0
+                            && result.getInt(4)==1 && result.getInt(5)==1,"Incorrect lock or audit counts");
+                    }
+                } else {
+                    check(messages.stream().anyMatch(m->m.contains("Both locks stay"))
+                        && lock.equals(store.recovery(world.getUID())),"Unproved death outcome was unlocked");
+                }
+                check(remaining.getFirst().isValid() && world.getEntitiesByClass(org.bukkit.entity.Item.class).size()==1
+                    && remaining.getFirst().getItemStack().getAmount()==12
                     && inventory.equals(JournalPlayerTransfer.encode(player.getInventory().getContents())),
-                    "Unproved death outcome was unlocked or replayed");
-                getLogger().info("STEM_DEATH_RESTART_NO_RECEIPT_LOCKED");
+                    "Death return recovery changed a player or ground stack");
+                getLogger().info(SAVED?"STEM_DEATH_RESTART_SAVED_AUDIT_ONLY":"STEM_DEATH_RESTART_NO_RECEIPT_LOCKED");
                 server.getPlayerList().getPlayersByUUID().remove(profile.id());
                 connection.channel.close();
                 Bukkit.shutdown();
@@ -172,6 +206,19 @@ public final class PlayerDeathLoopback extends JavaPlugin {
                 checkHistory(expected,JournalPlayerDeath.ACTION);
                 var row=store.entities(world.getUID(),player.getName(),"minecraft:player",null,null,10).getFirst();
                 String[] preview={"audit","death-return","operation:"+row.operation(),"world:"+world.getName()};
+                var expectedItems=JournalPlayerTransfer.decode(expected,inv.getContents().length);
+                if (SPARE) {
+                    var spare=new org.bukkit.inventory.ItemStack(Material.EMERALD,12);
+                    inv.setItem(8,spare);
+                    execute(preview);
+                    check(messages.stream().anyMatch(m->m.contains("slot 8 is occupied"))
+                        && inv.getItem(8).equals(spare) && drops.stream().allMatch(org.bukkit.entity.Item::isValid)
+                        && store.recovery(world.getUID())==null,"Occupied original slot was overwritten");
+                    inv.clear(8);
+                    inv.setItem(6,spare);
+                    expectedItems[6]=spare;
+                }
+                var resultInventory=JournalPlayerTransfer.encode(expectedItems);
                 execute(preview);
                 var token=token();
                 inv.setItem(5,new org.bukkit.inventory.ItemStack(Material.DIAMOND));
@@ -195,9 +242,9 @@ public final class PlayerDeathLoopback extends JavaPlugin {
                 execute("audit","death-confirm","world:"+world.getName(),token);
                 if (INTERRUPT) {
                     check(injected && store.recovery(world.getUID())!=null && decoy.isValid()
-                        && expected.equals(JournalPlayerTransfer.encode(player.getInventory().getContents()))
+                        && resultInventory.equals(JournalPlayerTransfer.encode(player.getInventory().getContents()))
                         && drops.stream().noneMatch(org.bukkit.entity.Item::isValid),"Expected interrupted completed return");
-                    java.nio.file.Files.write(java.nio.file.Path.of("death-evidence.txt"),List.of(expected,decoy.getUniqueId().toString()));
+                    java.nio.file.Files.write(java.nio.file.Path.of("death-evidence.txt"),List.of(resultInventory,expected,decoy.getUniqueId().toString()));
                     getLogger().info("STEM_DEATH_INTERRUPTED_HALTING");
                     Runtime.getRuntime().halt(91);
                 }
@@ -208,12 +255,12 @@ public final class PlayerDeathLoopback extends JavaPlugin {
                         "Missing original was replaced by identical loot.");
                     getLogger().info("STEM_DEATH_MISSING_ORIGINAL_REFUSED");
                 } else {
-                    check(expected.equals(JournalPlayerTransfer.encode(player.getInventory().getContents()))
+                    check(resultInventory.equals(JournalPlayerTransfer.encode(player.getInventory().getContents()))
                         && drops.stream().noneMatch(org.bukkit.entity.Item::isValid),"Death inventory or entities disagree");
                     execute("audit","death-confirm","world:"+world.getName(),token);
-                    check(expected.equals(JournalPlayerTransfer.encode(player.getInventory().getContents()))
+                    check(resultInventory.equals(JournalPlayerTransfer.encode(player.getInventory().getContents()))
                         && messages.stream().anyMatch(m->m.contains("fresh death")),"Death proof replayed");
-                    getLogger().info("STEM_DEATH_EXACT_STORAGE_HELMET_OFFHAND_PASS");
+                    getLogger().info(SPARE?"STEM_DEATH_OCCUPIED_REFUSED_SPARE_KEPT":"STEM_DEATH_EXACT_STORAGE_HELMET_OFFHAND_PASS");
                 }
                 server.getPlayerList().getPlayersByUUID().remove(profile.id());
                 connection.channel.close();
@@ -291,6 +338,12 @@ public final class PlayerDeathLoopback extends JavaPlugin {
             getLogger().info("STEM_DEATH_PICKUP_MERGE_DEPOSIT_REFUSED");
             done.run();
         }),4);
+    }
+
+    private String recoveryToken() {
+        var command=messages.stream().filter(m->m.contains("recovery-confirm")).findFirst()
+            .orElseThrow(()->new IllegalStateException("Recovery preview failed "+messages));
+        return command.substring(command.lastIndexOf("preview:"));
     }
 
     private String token() {
