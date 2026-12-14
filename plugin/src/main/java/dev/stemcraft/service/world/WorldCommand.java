@@ -104,6 +104,7 @@ public class WorldCommand {
                 .tabCompletion("create", "", "{world-generators}", "{world-generator-options:$2}", "seed:{int}")
                 .tabCompletion("delete", "{world-command-any}")
                 .tabCompletion("audit", "lookup")
+                .tabCompletion("audit", "entities", "{trim-world}")
                 .tabCompletion("audit", "status", "{trim-world}")
                 .tabCompletion("audit", "enable", "{trim-world}")
                 .tabCompletion("audit", "disable", "{trim-world}")

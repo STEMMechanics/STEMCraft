@@ -62,6 +62,10 @@ final class JournalStore {
                     +" source TEXT NOT NULL, slot INTEGER NOT NULL, player_before TEXT NOT NULL, player_after TEXT NOT NULL)");
                 s.execute("CREATE TRIGGER IF NOT EXISTS world_journal_player_transfer_retention AFTER DELETE ON world_journal_operations"
                     +" BEGIN DELETE FROM world_journal_player_transfers WHERE op=OLD.id; END");
+                s.execute("CREATE TABLE IF NOT EXISTS world_journal_entities(op INTEGER PRIMARY KEY, entity TEXT NOT NULL,"
+                    +" kind TEXT NOT NULL, cause TEXT NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL)");
+                s.execute("CREATE TRIGGER IF NOT EXISTS world_journal_entity_retention AFTER DELETE ON world_journal_operations"
+                    +" BEGIN DELETE FROM world_journal_entities WHERE op=OLD.id; END");
                 s.execute("CREATE TABLE IF NOT EXISTS world_journal_recovery(id TEXT PRIMARY KEY, world TEXT NOT NULL UNIQUE, stamp INTEGER NOT NULL)");
                 s.execute("CREATE TABLE IF NOT EXISTS world_journal_world_overrides(world TEXT NOT NULL PRIMARY KEY COLLATE BINARY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))");
                 s.execute("CREATE TABLE IF NOT EXISTS world_journal_checkpoints(world TEXT NOT NULL, name TEXT NOT NULL, op INTEGER NOT NULL, stamp INTEGER NOT NULL, PRIMARY KEY(world,name))");
@@ -168,6 +172,50 @@ final class JournalStore {
             }
         });
         return moves.size()==1 ? moves.getFirst() : null;
+    }
+
+    void appendEntities(List<JournalEntityAudit.Entry> entities) {
+        if (entities.isEmpty()) return;
+        transaction(c -> {
+            try (var row=c.prepareStatement(
+                "INSERT INTO world_journal_entities(op,entity,kind,cause,x,y,z) VALUES(?,?,?,?,?,?,?)")) {
+                for (var entry:entities) {
+                    long id=append(c,entry.world(),entry.time(),entry.actor(),entry.player(),entry.mode(),
+                        entry.action(),List.of());
+                    row.setLong(1,id);
+                    row.setString(2,entry.entity().toString()); row.setString(3,entry.kind()); row.setString(4,entry.cause());
+                    row.setInt(5,entry.x()); row.setInt(6,entry.y()); row.setInt(7,entry.z());
+                    if (row.executeUpdate()!=1) throw new SQLException("Could not record the observed mob event.");
+                }
+            }
+        });
+    }
+
+    List<JournalEntityAudit.Entry> entities(UUID world,String player,String kind,Long since,Long operation,int limit) {
+        var result=new ArrayList<JournalEntityAudit.Entry>();
+        var args=new ArrayList<Object>();
+        args.add(world.toString());
+        var sql=new StringBuilder("SELECT o.id,o.stamp,e.x,e.y,e.z,e.entity,e.kind,o.action,e.cause,"
+            +"o.actor,o.actor_uuid,o.mode FROM world_journal_operations o JOIN world_journal_entities e ON e.op=o.id WHERE o.world=?");
+        add(sql,args,"o.id=?",operation); add(sql,args,"o.stamp>=?",since);
+        add(sql,args,"lower(o.actor)=?",player==null?null:player.toLowerCase(Locale.ROOT));
+        add(sql,args,"e.kind=?",kind);
+        args.add(limit);
+        transaction(c -> {
+            try (var q=c.prepareStatement(sql+" ORDER BY o.id DESC LIMIT ?")) {
+                bind(q,args);
+                try (var rows=q.executeQuery()) {
+                    while (rows.next()) {
+                        String raw=rows.getString(11);
+                        result.add(new JournalEntityAudit.Entry(rows.getLong(1),world,rows.getLong(2),rows.getInt(3),
+                            rows.getInt(4),rows.getInt(5),UUID.fromString(rows.getString(6)),rows.getString(7),
+                            rows.getString(8),rows.getString(9),rows.getString(10),raw==null?null:UUID.fromString(raw),
+                            rows.getString(12)));
+                    }
+                }
+            }
+        });
+        return List.copyOf(result);
     }
 
     private static byte[] decodeStorage(String contents) { return java.util.Base64.getDecoder().decode(contents); }

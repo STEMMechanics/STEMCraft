@@ -55,6 +55,7 @@ public final class WorldJournal {
     private static final int MAX_CELLS_PER_TICK = 4000;
     private final STEMCraftAPI api;
     private final JournalStore store;
+    private final JournalEntityAudit entityAudit;
     private final JournalFallingBlocks fallingBlocks;
     private final JournalWaterOrigins waterOrigins=new JournalWaterOrigins();
     private final JournalWaterDrops waterDrops=new JournalWaterDrops();
@@ -123,6 +124,7 @@ public final class WorldJournal {
     public WorldJournal(STEMCraftAPI api) {
         this.api=api;
         store=new JournalStore(api);
+        entityAudit=new JournalEntityAudit(api,store);
         playerTransfers=new JournalInventoryTransfers(api,store);
         fallingBlocks=new JournalFallingBlocks(world -> ready && !failed && matches(world),operation -> {
             flush();
@@ -253,6 +255,12 @@ public final class WorldJournal {
             }
             observe(e.getEntity() instanceof Player p ? p : null,"entity-change",List.of(block.getState()));
         },EventPriority.MONITOR,true);
+        events.register(org.bukkit.event.entity.CreatureSpawnEvent.class,e -> {
+            if (ready && !failed && matches(e.getEntity().getWorld())) entityAudit.spawn(e);
+        },EventPriority.MONITOR,true);
+        events.register(org.bukkit.event.entity.EntityDeathEvent.class,e -> {
+            if (ready && !failed && matches(e.getEntity().getWorld())) entityAudit.death(e);
+        },EventPriority.MONITOR,true);
         events.register(BlockExplodeEvent.class,e -> observe(null,e.getYield()==0.0f ? JournalEmptyChest.NO_DROPS_EXPLOSION : "explosion",e.blockList().stream().map(Block::getState).toList()),EventPriority.MONITOR,true);
         events.register(EntityExplodeEvent.class,e -> observe(null,e.getYield()==0.0f ? JournalEmptyChest.NO_DROPS_EXPLOSION : "explosion",e.blockList().stream().map(Block::getState).toList()),EventPriority.MONITOR,true);
         events.register(StructureGrowEvent.class,e -> observe(e.getPlayer(),"structure-growth",e.getBlocks().stream()
@@ -315,7 +323,8 @@ public final class WorldJournal {
             externalBridge.close();
             externalBridge=null;
         }
-        if (ready) flush();
+        if (ready) { flush(); entityAudit.flush(); }
+        entityAudit.clear();
         ready=false;
         api.tasks().cancel(EXTERNAL_TASK);
         approvals.clear();
@@ -493,6 +502,7 @@ public final class WorldJournal {
         purgeApprovals.keySet().removeIf(key -> key.world().equals(id));
         inventoryApprovals.keySet().removeIf(key -> key.world().equals(id));
         playerTransfers.clear(world);
+        entityAudit.forgetWorld(id);
         waterOrigins.forgetWorld(id);
         waterDrops.clearWorld(id);
         incidentOrigins.forgetWorld(id);
@@ -787,6 +797,10 @@ public final class WorldJournal {
                 return;
             }
             if (world==null) throw new IllegalArgumentException("Specify a loaded world using world:<name>.");
+            if (!record && action.equals("entities")) {
+                showEntities(ctx,player,world,options);
+                return;
+            }
             if (!record && action.equals("recovery")) {
                 if (!options.isEmpty())
                     throw new IllegalArgumentException("Use /world audit recovery [world:<name>] [page].");
@@ -1058,6 +1072,37 @@ public final class WorldJournal {
         invalidateWorld(world);
         ctx.info("Deleted "+saved.plan().operations()+" audit operations in "+world.getName()
             +(saved.disable() ? ". Auditing is off." : "."));
+    }
+
+    private void showEntities(CommandContext ctx,Player player,World world,Map<String,String> options) {
+        String raw=options.remove("operation"),since=options.remove("since"),type=options.remove("type"),actor=options.remove("player");
+        if (!options.isEmpty() || raw!=null && !raw.matches("[1-9][0-9]{0,17}")
+            || type!=null && !type.matches("(?:minecraft:)?[a-z0-9_]{1,64}")
+            || actor!=null && !actor.matches("[A-Za-z0-9_]{1,32}"))
+            throw new IllegalArgumentException("Use /world audit entities [world:<name>] [type:cow] [player:<name>] [since:1h] [operation:<id>].");
+        if (type!=null && !type.contains(":")) type="minecraft:"+type;
+        entityAudit.flush();
+        var entries=store.entities(world.getUID(),actor,type,since==null?null:time(since),raw==null?null:Long.valueOf(raw),QUERY_LIMIT+1);
+        if (entries.isEmpty()) { ctx.info("No matching recorded mob events."); return; }
+        var shown=entries.subList(0,Math.min(entries.size(),player==null ? QUERY_LIMIT : 8));
+        if (player==null) {
+            for (var entry:shown) ctx.info(entitySummary(entry)+" "+entry.cause()+" "+entry.entity());
+        } else {
+            ChatMenuUtil.render(player,"Mob audit (read-only)","world audit entities",1,shown.size(),(start,count,isPlayer) ->
+                shown.subList(start,start+count).stream().map(entry -> {
+                    var line=ChatMenuUtil.text(entitySummary(entry),ChatMenuStyle.VALUE).hoverEvent(HoverEvent.showText(
+                        Component.text(Instant.ofEpochMilli(entry.time())+" "+entry.cause()+" "+entry.entity())));
+                    return linkable(world) && raw==null ? line.append(Component.space()).append(auditLink("[View]",ChatMenuStyle.ACTION_VIEW,
+                        "/world audit entities world:"+world.getName()+" operation:"+entry.operation(),"Read the exact observed mob event")) : line;
+                }).toList(),"No matching recorded mob events.");
+        }
+        if (entries.size()>shown.size()) ctx.info("Showing latest "+shown.size()+". Narrow the filters.");
+    }
+
+    private static String entitySummary(JournalEntityAudit.Entry entry) {
+        return "#"+entry.operation()+" "+shortData(entry.kind())+" "
+            +(entry.action().equals("entity-spawn") ? "spawned" : "died")+" @ "+entry.x()+","+entry.y()+","+entry.z()
+            +(entry.actor()==null ? "" : " ("+entry.actor()+")");
     }
 
     private void requireRecoveryPermission(CommandContext ctx,World world) {
@@ -1623,9 +1668,11 @@ public final class WorldJournal {
         inventoryApprovals.put(key,new ApprovedInventory(id,checked.expires(),checked));
         var move=checked.material();
         var cell=move.cell();
-        String kind=move.source()==JournalPlayerTransfer.Side.HOTBAR_SWAP
-            ? "hotbar swap (key "+(move.sourceSlot()%9+1)+", chest slot "+(move.sourceSlot()/9+1)+")"
-            : "transfer";
+        String kind=switch(move.source()) {
+            case HOTBAR_SWAP -> "hotbar swap (key "+(move.sourceSlot()%9+1)+", chest slot "+(move.sourceSlot()/9+1)+")";
+            case OFFHAND_SWAP -> "offhand swap (chest slot "+(move.sourceSlot()+1)+")";
+            default -> "transfer";
+        };
         ctx.info("Inventory preview: reverse one verified "+kind+" between "+checked.session().getName()+" and chest at "
             +cell.x()+","+cell.y()+","+cell.z()+". Both inventories must stay unchanged.");
         showConfirm(ctx,world,player,id);

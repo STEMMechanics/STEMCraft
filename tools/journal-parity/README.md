@@ -90,3 +90,9 @@ from the plugin source sets and are not production plugins.
   two occupied slots and audit-only offhand; it does not log in a client.
 - `FaweJournalRichCommandIntegration` checks nested styled literal text
   through the full native FAWE and SQLite command path.
+
+- `ExactSlotSwapLoopback` exercises five native packet cases covering
+  occupied or empty hotbar and offhand exchanges, with exact retained
+  item metadata and versioned player snapshot checks.
+- `StemcraftMobAuditReference` checks Paper spawn and death events for
+  one UUID, a natural-spawn decoy, and separate entity/block lookups.
