@@ -26,3 +26,15 @@ The full list of expected and replacement states is committed to the journal dat
 When `external-edits: true` (the default for an enabled journal), standard WorldEdit writes are captured through its edit-session extent. Compatible FAWE queues are observed by a read-only chunk post-processor using its old-state copy and committed block set, without Bukkit world lookups on worker threads. Each FAWE chunk is recorded as a group; it is not a server-wide atomic transaction for a whole edit session. A player is recorded only when the editing API supplies one. FAWE worker observations leave game mode unset rather than guess.
 
 External captures record ordinary block states. Biome/entity writes, arbitrary tile NBT (including inventory edits done by an editor), edit paths that bypass the exposed hooks, and incompatible FAWE builds are unsupported. Known gaps or queue overflow produce a visible journal warning; external observations do not modify or cancel the underlying edit. Rollback apply is disabled when either editor is enabled because queued writes may not yet be in the journal; preview remains available.
+
+### Production validation gate
+
+Do not enable journal rollback on a live server until a disposable copy with the exact Paper and plugin builds passes the relevant operations. For each case below, check both lookup attribution and the before/after world state; capture is not proof of safe restoration.
+
+| Scenario | Verify |
+| --- | --- |
+| Doors and beds | Place, use, power, and break each half independently, including across a chunk edge. Both matching, loaded halves are captured for breaks; observed door interactions and power changes are logged. Paired rollback is not implemented. |
+| Buckets and water | Source placement, flow, waterlogged stairs, removals, and blocks washed away. Flow is not attributed to the bucket placer. Only simple isolated states can be applied. |
+| Vines and pistons | Natural spread, sticky and ordinary pistons in all directions, and moves across a chunk border. Journal apply does not reconstruct these operations. |
+| Chest and hopper | Transfer named items, let other players change either container, and simulate interrupted apply. Both endpoints must balance; no duplicate items or overwrite on conflict. |
+| WorldEdit and FAWE | Paste, set, undo, and large chunk writes on each installed version. Verify lookup results and coverage warnings. Apply remains preview-only alongside either editor. |

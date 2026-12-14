@@ -13,6 +13,11 @@ import org.bukkit.block.DoubleChest;
 import org.bukkit.block.TileState;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventPriority;
+import org.bukkit.event.Event;
+import org.bukkit.block.data.type.Door;
+import org.bukkit.block.data.type.TrapDoor;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.event.block.*;
 import org.bukkit.event.entity.EntityChangeBlockEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
@@ -87,7 +92,22 @@ public final class WorldJournal {
             if (e.canBuild()) observe(e.getPlayer(),"place",e instanceof BlockMultiPlaceEvent multi
                 ? multi.getReplacedBlockStates() : List.of(e.getBlockReplacedState()));
         }, EventPriority.MONITOR,true);
-        events.register(BlockBreakEvent.class,e -> observe(e.getPlayer(),"break",List.of(e.getBlock().getState())),EventPriority.MONITOR,true);
+        events.register(BlockBreakEvent.class,e -> observe(e.getPlayer(),"break",JournalBlockPair.snapshot(e.getBlock())),
+            EventPriority.MONITOR,true);
+        events.register(PlayerInteractEvent.class,e -> {
+            var block=e.getClickedBlock();
+            if (e.getAction()!=Action.RIGHT_CLICK_BLOCK || block==null || e.getHand()!=EquipmentSlot.HAND
+                || e.useInteractedBlock()==Event.Result.DENY) return;
+            var data=block.getBlockData();
+            if (data instanceof Door || data instanceof TrapDoor)
+                observe(e.getPlayer(),"door-interact",JournalBlockPair.snapshot(block));
+        },EventPriority.MONITOR,true);
+        events.register(BlockRedstoneEvent.class,e -> {
+            var block=e.getBlock();
+            var data=block.getBlockData();
+            if (e.getOldCurrent()!=e.getNewCurrent() && (data instanceof Door || data instanceof TrapDoor))
+                observe(null,"door-redstone",JournalBlockPair.snapshot(block));
+        },EventPriority.MONITOR,false);
         events.register(BlockBurnEvent.class,e -> block("burn",e.getBlock()),EventPriority.MONITOR,true);
         events.register(BlockIgniteEvent.class,e -> observe(e.getPlayer(),"ignite",List.of(e.getBlock().getState())),EventPriority.MONITOR,true);
         events.register(BlockFromToEvent.class,e -> block("flow",e.getToBlock()),EventPriority.MONITOR,true);
