@@ -92,9 +92,9 @@ class ChunkEditTrackerTest {
     }
 
     @Test
-    void significantEditMarksNegativeCoordinatesButWeakEditDoesNotStartTracking() {
+    void significantEditMarksNegativeCoordinatesButWeakEditOnlyStartsSeenTracking() {
         tracker.note(world, -1, -17, 10, false);
-        assertTrue(tracker.entries(world).isEmpty());
+        assertEquals(List.of(new ChunkEditTracker.Entry(-1, -2, 0, 10, false)), tracker.entries(world));
 
         tracker.note(world, -16, -32, 20, true);
         assertEquals(List.of(new ChunkEditTracker.Entry(-1, -2, 20, false)), tracker.entries(world));
@@ -113,7 +113,7 @@ class ChunkEditTrackerTest {
         tracker.flush();
         startTracker();
         assertEquals(List.of(new ChunkEditTracker.Entry(1, 1, 20, false)), tracker.entries(world));
-        assertTrue(tracker.entries(otherWorld).isEmpty());
+        assertEquals(List.of(new ChunkEditTracker.Entry(1, 1, 0, 30, false)), tracker.entries(otherWorld));
 
         tracker.note(otherWorld, 16, 16, 40, true);
         assertEquals(List.of(new ChunkEditTracker.Entry(1, 1, 40, false)), tracker.entries(otherWorld));
@@ -177,6 +177,58 @@ class ChunkEditTrackerTest {
         assertThrows(IllegalArgumentException.class, () -> ChunkEditTracker.Settings.read(config(Map.of(
             SETTINGS + "strong-edits", List.of("place"), SETTINGS + "weak-edits", List.of("place")))));
         assertFalse(ChunkEditTracker.Settings.read(config(Map.of(SETTINGS + "enabled", false))).tracks("survival"));
+    }
+
+    @Test
+    void perWorldSwitchesPersistAndDoNotEraseExistingRecords() {
+        tracker.note(world, 16, 16, 20, true);
+        tracker.setWorldOverride("survival", false);
+        tracker.setWorldOverride("hub", true);
+        assertFalse(tracker.tracks("survival"));
+        assertTrue(tracker.tracks("survival_the_end"));
+        assertTrue(tracker.tracks("hub"));
+        assertEquals("off (override)", tracker.status("survival"));
+        assertEquals(1, tracker.entries(world).size());
+        startTracker();
+        assertFalse(tracker.tracks("survival"));
+        assertTrue(tracker.tracks("hub"));
+
+        tracker.setWorldOverride("survival", null);
+        assertEquals("on (default)", tracker.status("survival"));
+        storageAvailable = false;
+        assertThrows(IllegalStateException.class, () -> tracker.setWorldOverride("survival", false));
+        assertTrue(tracker.tracks("survival"));
+
+        storageAvailable = true;
+        var config = api.config().load("config.yml");
+        when(config.get(SETTINGS + "enabled")).thenReturn(false);
+        startTracker();
+        assertFalse(tracker.tracks("hub"));
+        assertEquals("off (globally disabled)", tracker.status("hub"));
+    }
+
+    @Test
+    void walksOnlyRefreshSeenAndUnkeepDoesNotDeleteVisits() {
+        tracker.noteVisit(world, -1, -1, 100);
+        tracker.note(world, -1, -1, 50, true);
+        tracker.protect(world, -1, -1, true);
+        tracker.protect(world, -1, -1, false);
+        assertEquals(List.of(new ChunkEditTracker.Entry(-1, -1, 50, 100, false)), tracker.entries(world));
+        tracker.noteVisit(world, -1, -1, 200);
+        assertEquals(List.of(new ChunkEditTracker.Entry(-1, -1, 50, 200, false)), tracker.entries(world));
+    }
+
+    @Test
+    void oldModifiedTimestampsBecomeSeenAndManualOnlyRowsDoNot() throws SQLException {
+        try (var statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE world_chunk_edits (world_uuid TEXT, chunk_x INTEGER, chunk_z INTEGER, "
+                + "last_edit_millis INTEGER, keep INTEGER, PRIMARY KEY(world_uuid,chunk_x,chunk_z))");
+            statement.execute("INSERT INTO world_chunk_edits VALUES ('" + world + "', 0, 0, 200, 0), ('"
+                + world + "', 0, 1, 0, 1)");
+        }
+        assertEquals(List.of(new ChunkEditTracker.Entry(0, 0, 200, 200, false),
+            new ChunkEditTracker.Entry(0, 1, 0, 0, true)), tracker.entries(world).stream()
+                .sorted(java.util.Comparator.comparingInt(ChunkEditTracker.Entry::chunkZ)).toList());
     }
 
     @Test

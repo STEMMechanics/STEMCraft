@@ -32,6 +32,126 @@ import static org.mockito.Mockito.*;
 class WorldTrimCommandTest {
     @TempDir Path temporary;
 
+    @Test void trimMenuDefaultsToStandingWorldAndShowsRecordingAndVisitLinks() throws Exception {
+        var f = fixture(false);
+        var ctx = invocation();
+        var player = mock(Player.class);
+        var world = mock(World.class);
+        when(ctx.isPlayer()).thenReturn(true);
+        when(ctx.isConsole()).thenReturn(false);
+        when(ctx.getSender()).thenReturn(player);
+        when(player.getWorld()).thenReturn(world);
+        when(world.getName()).thenReturn("survival");
+        when(f.tracker().status("survival")).thenReturn("on (default)");
+        try (var bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
+            bukkit.when(Bukkit::getWorlds).thenReturn(List.of());
+            f.command().execute(ctx);
+        }
+        var lines = org.mockito.ArgumentCaptor.forClass(net.kyori.adventure.text.Component.class);
+        verify(player, times(7)).sendMessage(lines.capture());
+        var rows = lines.getAllValues();
+        assertEquals(net.kyori.adventure.text.event.ClickEvent.runCommand("/world trim disable world:survival"),
+            rows.get(1).children().getFirst().clickEvent());
+        assertEquals(net.kyori.adventure.text.event.ClickEvent.runCommand("/world trim list seen world:survival"),
+            rows.get(3).children().getFirst().clickEvent());
+        verify(f.worlds(), never()).unloadWorld(anyString(), anyBoolean());
+    }
+
+    @Test void recordingSwitchesRequirePermissionAndAnExplicitConsoleWorld() throws Exception {
+        var f = fixture(false);
+        var denied = invocation("disable","world:survival");
+        when(denied.hasPermission("stemcraft.command.world.trim")).thenReturn(false);
+        try (var bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
+            f.command().execute(denied);
+            f.command().execute(invocation("enable","world:unknown"));
+            f.command().execute(invocation("enable"));
+            f.command().execute(invocation("world:survival","world:survival","disable"));
+            verifyNoInteractions(f.tracker());
+
+            f.command().execute(invocation("disable","world:survival"));
+            f.command().execute(invocation("world:survival","enable"));
+            verify(f.tracker()).setWorldOverride("survival", false);
+            verify(f.tracker()).setWorldOverride("survival", true);
+            verify(f.tracker(), never()).forgetTrimmed(any(), anyCollection());
+            assertArrayEquals(f.original(), Files.readAllBytes(f.region()));
+        }
+    }
+
+    @Test void keepAndUnkeepAllowStandingAndExplicitCoordinatesButNotCrossWorldGuessing() throws Exception {
+        var f = fixture(false);
+        var player = mock(Player.class);
+        var world = mock(World.class);
+        var ctx = invocation("keep");
+        when(ctx.getSender()).thenReturn(player);
+        when(ctx.isPlayer()).thenReturn(true);
+        when(ctx.isConsole()).thenReturn(false);
+        when(player.getWorld()).thenReturn(world);
+        when(world.getName()).thenReturn("survival");
+        when(world.getUID()).thenReturn(f.uuid());
+        when(player.getLocation()).thenReturn(new Location(world,-0.5,70,32));
+        try (var bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
+            bukkit.when(() -> Bukkit.getWorld("survival")).thenReturn(world);
+            f.command().execute(ctx);
+            verify(f.tracker()).protect(f.uuid(),-1,2,true);
+            f.command().execute(invocation("unkeep","12","world:survival","-8"));
+            verify(f.tracker()).protect(f.uuid(),12,-8,false);
+            var other = invocation("keep","world:survival");
+            var hub = mock(World.class);
+            when(other.getSender()).thenReturn(player);
+            when(other.isPlayer()).thenReturn(true);
+            when(other.isConsole()).thenReturn(false);
+            when(player.getWorld()).thenReturn(hub);
+            when(hub.getName()).thenReturn("hub");
+            f.command().execute(other);
+            verify(other).error(contains("Give chunk X Z"));
+            verify(f.tracker(),times(2)).protect(any(),anyInt(),anyInt(),anyBoolean());
+        }
+    }
+
+    @Test void oldConfirmationButtonCannotRemoveOrConfirmReplacementPreview() throws Exception {
+        var f = fixture(true);
+        try (var bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
+            bukkit.when(Bukkit::getWorlds).thenReturn(List.of());
+            f.command().execute(command());
+            var stale = invocation("confirm","preview:" + UUID.randomUUID(),"world:survival");
+            f.command().execute(stale);
+            verify(stale).warn(contains("earlier preview"));
+            assertArrayEquals(f.original(),Files.readAllBytes(f.region()));
+
+            f.command().execute(command("confirm"));
+            assertEquals(0,ByteBuffer.wrap(Files.readAllBytes(f.region())).getInt(4));
+        }
+    }
+
+    @Test void oldWorldFirstSyntaxNoLongerExecutesTrim() throws Exception {
+        var f = fixture(true);
+        try (var bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
+            var old = invocation("survival","modified","12mo");
+            f.command().execute(old);
+            verify(old).error(contains("Specify a world"));
+            verifyNoInteractions(f.tracker());
+        }
+    }
+
+    @Test void emptyPreviewIsOneLineAndDoesNotChangeWorldFiles() throws Exception {
+        var f = fixture(false);
+        when(f.tracker().entries(f.uuid())).thenReturn(List.of(new ChunkEditTracker.Entry(1, 0, 0, true)));
+        try (var bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
+            bukkit.when(Bukkit::getWorlds).thenReturn(List.of());
+            var ctx = command();
+            f.command().execute(ctx);
+            verify(ctx).info("Trim preview for survival: 0 chunks to trim; 1 recent or marked Keep.");
+            verify(ctx, times(1)).info(anyString());
+            assertArrayEquals(f.original(), Files.readAllBytes(f.region()));
+        }
+    }
+
     @Test void configuredPreviewAndConfirmationPreserveUnknownChunksAndBackUpExactlyWhatWasTrimmed() throws Exception {
         var fixture = fixture(true);
         try (var bukkit = mockStatic(Bukkit.class)) {
@@ -59,6 +179,35 @@ class WorldTrimCommandTest {
                 Path backup = backups.findFirst().orElseThrow();
                 assertArrayEquals(fixture.original(),Files.readAllBytes(backup.resolve("region/r.0.0.mca")));
             }
+        }
+    }
+
+    @Test void explicitModeWarnsBeforeTrimmingUnknownAndRequiresFreshPreviewAfterAVisit() throws Exception {
+        var f = fixture(true);
+        when(f.tracker().entries(f.uuid())).thenReturn(List.of(new ChunkEditTracker.Entry(1,0,0,true)));
+        // Without the square buffer, the first slot is outside the manually protected second slot.
+        var config = f.commandSettings();
+        when(config.getInt("world-trim.buffer-chunks",ChunkTrimPolicy.DEFAULT_BUFFER_CHUNKS)).thenReturn(0);
+        try (var bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
+            bukkit.when(Bukkit::getWorlds).thenReturn(List.of());
+
+            var first = invocation("preview","seen","world:survival","forever");
+            f.command().execute(first);
+            verify(first).warn(contains("1 are in this batch"));
+            assertArrayEquals(f.original(),Files.readAllBytes(f.region()));
+
+            when(f.tracker().entries(f.uuid())).thenReturn(List.of(new ChunkEditTracker.Entry(1,0,0,true),
+                new ChunkEditTracker.Entry(0,0,0,1L,false)));
+            f.command().execute(command("confirm"));
+            assertArrayEquals(f.original(),Files.readAllBytes(f.region()));
+
+            var modified = invocation("world:survival","preview","modified","forever");
+            f.command().execute(modified);
+            f.command().execute(command("confirm"));
+            var result = ByteBuffer.wrap(Files.readAllBytes(f.region()));
+            assertEquals(0,result.getInt(0));
+            assertNotEquals(0,result.getInt(4));
         }
     }
 
@@ -259,7 +408,7 @@ class WorldTrimCommandTest {
         bukkit.when(() -> Bukkit.getWorld(f.uuid())).thenAnswer(call -> live.loaded().get() ? live.target() : null);
     }
 
-    private record Fixture(WorldTrimCommand command,WorldService worlds,ChunkEditTracker tracker,UUID uuid,Path region,byte[] original,
+    private record Fixture(WorldTrimCommand command,WorldService worlds,ChunkEditTracker tracker,ConfigFile commandSettings,UUID uuid,Path region,byte[] original,
                            List<ChunkEditTracker.Entry> eligible) {}
 
     private Fixture fixture(boolean enabled) throws Exception {
@@ -295,16 +444,24 @@ class WorldTrimCommandTest {
         when(tracker.entries(uuid)).thenReturn(eligible);
         var command = new WorldTrimCommand(api,worlds,tracker,temporary,temporary.resolve("plugin"),
             Logger.getAnonymousLogger(),Clock.fixed(Instant.parse("2027-03-01T01:00:00Z"),ZoneOffset.UTC));
-        return new Fixture(command,worlds,tracker,uuid,region,bytes,eligible);
+        return new Fixture(command,worlds,tracker,config,uuid,region,bytes,eligible);
     }
 
-    private static CommandContext command(String... suffix) {
+    private static CommandContext invocation(String... args) {
         var ctx = mock(CommandContext.class);
         when(ctx.isConsole()).thenReturn(true);
         when(ctx.hasPermission("stemcraft.command.world.trim")).thenReturn(true);
-        when(ctx.numArgs()).thenReturn(2+suffix.length);
-        when(ctx.getArg(1,"")).thenReturn("survival");
-        when(ctx.getArg(2,"")).thenReturn(suffix.length==0 ? "" : suffix[0]);
+        when(ctx.numArgs()).thenReturn(args.length + 1);
+        when(ctx.getArg(0,"")).thenReturn("trim");
+        for (int i = 0; i < args.length; i++) when(ctx.getArg(i + 1,"")).thenReturn(args[i]);
         return ctx;
+    }
+
+    private static CommandContext command(String... args) {
+        var all = new java.util.ArrayList<String>();
+        all.add("world:survival");
+        if (args.length == 0) all.add("preview");
+        else all.addAll(List.of(args));
+        return invocation(all.toArray(String[]::new));
     }
 }

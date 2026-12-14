@@ -6,9 +6,11 @@ import dev.stemcraft.api.service.world.WorldService;
 import dev.stemcraft.api.util.chatmenu.ChatMenuStyle;
 import dev.stemcraft.api.util.chatmenu.ChatMenuUtil;
 import net.kyori.adventure.audience.Audience;
+import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
+import org.bukkit.entity.Player;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -20,6 +22,8 @@ import java.time.Instant;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Set;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -30,7 +34,6 @@ public final class WorldTrimCommand {
     private static final String PERMISSION = "stemcraft.command.world.trim";
     private static final Duration PREVIEW_LIFETIME = Duration.ofMinutes(5);
     private static final int MAX_PENDING = 32;
-    private static final int MAX_COORDINATE = 1_875_000;
     private final STEMCraftAPI api;
     private final WorldService worlds;
     private final ChunkEditTracker tracker;
@@ -45,9 +48,11 @@ public final class WorldTrimCommand {
         ChunkTrimPolicy policy() { return new ChunkTrimPolicy(ageMonths,bufferChunks,maxChunks); }
     }
     private record Author(String sender,String world) {}
-    private record Draft(OfflineTrimWorld.Target target,Settings settings,ChunkTrimPolicy.Selection candidates,
-                         AnvilChunkTrimmer.Plan files,boolean loaded) {}
-    private record Preview(Instant expires,Draft draft) {}
+    private record Candidates(Set<AnvilChunkTrimmer.Chunk> coordinates, int eligible, int protectedCount,
+                              int withinBuffer, int generated, int unknown, int unknownInBatch) {}
+    private record Draft(OfflineTrimWorld.Target target, Settings settings, GeneratedChunkTrimPolicy.Options options,
+                         Candidates candidates, AnvilChunkTrimmer.Plan files, boolean loaded) {}
+    private record Preview(UUID id, Instant expires,Draft draft) {}
 
     public WorldTrimCommand(STEMCraftAPI api,WorldService worlds,ChunkEditTracker tracker,Path worldContainer,
                             Path dataFolder,Logger logger) {
@@ -67,38 +72,54 @@ public final class WorldTrimCommand {
 
     public void execute(CommandContext ctx) {
         if (!Bukkit.isPrimaryThread() || (!ctx.isPlayer() && !ctx.isConsole()) || !ctx.hasPermission(PERMISSION)) {
-            ctx.error("Only an authorised administrator or the server console can trim worlds.");
+            ctx.error("Only an authorised administrator or the server console can manage world trim.");
             return;
         }
-
-        String world = ctx.getArg(1,"");
-        String action = ctx.getArg(2,"").toLowerCase(java.util.Locale.ROOT);
-        if (!world.matches("[A-Za-z0-9_-]{1,64}") || !worlds.listWorlds().contains(world)) {
-            ctx.error("Choose a known world by name. Usage: /world trim <world> [confirm|keep|unkeep]");
-            return;
-        }
-        if (confirming) {
-            ctx.warn("A world trim is already being confirmed. Wait for it to finish.");
-            return;
-        }
+        String world = null;
         try {
-            switch (action) {
-                case "", "preview" -> {
-                    if (ctx.numArgs() != (action.isEmpty() ? 2 : 3)) throw usage();
-                    preview(ctx,world);
+            var args = WorldTrimArguments.parse(ctx);
+            world = args.resolveWorld(ctx);
+            if (!worlds.listWorlds().contains(world)) throw new IllegalArgumentException("Choose a known world by name.");
+            List<String> operands = args.operands();
+            switch (args.action()) {
+                case "" -> {
+                    if (!operands.isEmpty()) throw usage();
+                    showInfo(ctx,world);
+                }
+                case "list" -> showRecords(ctx,world,operands);
+                case "preview" -> {
+                    ensureNotConfirming();
+                    pending.remove(author(ctx,world));
+                    if (operands.isEmpty()) {
+                        preview(ctx,world,null);
+                        return;
+                    }
+                    if (operands.size() > 2) throw usage();
+                    var options = new GeneratedChunkTrimPolicy.Options(mode(operands.getFirst()),
+                        retention(operands.size() == 2 ? operands.get(1) : "",settings()));
+                    preview(ctx,world,options);
                 }
                 case "confirm" -> {
-                    if (ctx.numArgs() != 3) throw usage();
+                    ensureNotConfirming();
+                    String approvedId = args.confirmation();
                     confirming = true;
                     try {
-                        confirm(ctx,world);
+                        confirm(ctx,world,approvedId);
                     } finally {
                         confirming = false;
                     }
                 }
                 case "keep", "unkeep" -> {
-                    if (ctx.numArgs() != 5) throw usage();
-                    protect(ctx,world,coordinate(ctx.getArg(3)),coordinate(ctx.getArg(4)),action.equals("keep"));
+                    ensureNotConfirming();
+                    var chunk = args.protectedChunk(ctx,world);
+                    protect(ctx,world,chunk.x(),chunk.z(),args.action().equals("keep"));
+                }
+                case "enable", "disable" -> {
+                    ensureNotConfirming();
+                    if (!operands.isEmpty()) throw usage();
+                    tracker.setWorldOverride(world,args.action().equals("enable"));
+                    invalidate(world);
+                    ctx.info(world + " edit tracking: " + tracker.status(world) + ". Existing records kept.");
                 }
                 default -> throw usage();
             }
@@ -110,16 +131,109 @@ public final class WorldTrimCommand {
         }
     }
 
-    private IllegalArgumentException usage() {
-        return new IllegalArgumentException("Use /world trim <world> [confirm] or /world trim <world> <keep|unkeep> <chunk-x> <chunk-z>.");
+    private void ensureNotConfirming() {
+        if (confirming) throw new IllegalStateException("A world trim is already being confirmed. Wait for it to finish.");
     }
 
-    private static int coordinate(String text) {
-        try {
-            int value = Integer.parseInt(text);
-            if (value >= -MAX_COORDINATE && value <= MAX_COORDINATE) return value;
-        } catch (NumberFormatException ignored) {}
-        throw new IllegalArgumentException("Enter valid whole chunk coordinates (not block coordinates).");
+    private void invalidate(String world) {
+        pending.keySet().removeIf(key -> key.world().equals(world));
+    }
+
+    private static GeneratedChunkTrimPolicy.Mode mode(String arg) {
+        return switch (arg.toLowerCase(Locale.ROOT)) {
+            case "modified" -> GeneratedChunkTrimPolicy.Mode.MODIFIED;
+            case "seen" -> GeneratedChunkTrimPolicy.Mode.SEEN;
+            default -> throw new IllegalArgumentException("Choose modified or seen.");
+        };
+    }
+
+    private static GeneratedChunkTrimPolicy.Retention retention(String arg, Settings settings) {
+        return arg.isBlank()
+            ? new GeneratedChunkTrimPolicy.Retention(settings.ageMonths(), GeneratedChunkTrimPolicy.Retention.Unit.MONTHS)
+            : GeneratedChunkTrimPolicy.Retention.parse(arg);
+    }
+
+    private List<ChunkEditTracker.Entry> records(String name) throws IOException {
+        World live = Bukkit.getWorld(name);
+        if (live != null) return tracker.entries(liveTarget(name, live).uuid());
+        var target = offline(name);
+        // Only the tracker database is read; no world file is opened.
+        return tracker.entries(target.uuid());
+    }
+
+    private void showInfo(CommandContext ctx, String world) throws IOException {
+        var keepFor = retention("",settings());
+        var entries = records(world);
+        long modified = entries.stream().filter(row -> row.lastEditMillis() > 0).count();
+        long seen = entries.stream().filter(row -> row.lastSeenMillis() > 0).count();
+        boolean active = tracker.tracks(world);
+        String audience = " world:" + world;
+        String prefix = "/world trim ";
+        String toggle = active ? "disable" : "enable";
+        var sender = ctx.getSender();
+        if (!(sender instanceof Player)) {
+            ctx.info(world + ": " + modified + " chunks modified; " + seen + " seen (includes modified).");
+            ctx.info("Recording: " + tracker.status(world) + ". Change with " + prefix + toggle + audience + ".");
+            ctx.info("Preview with " + prefix + "preview <modified|seen> [duration]" + audience
+                + " (default " + keepFor.arg() + ").");
+            return;
+        }
+        ChatMenuUtil.render(sender, "World Trim: " + world, "world trim" + audience,
+            1, 5, (start, count, isPlayer) -> List.of(
+                trimLink("Recording: " + tracker.status(world), active ? "[Disable]" : "[Enable]",
+                    prefix + toggle + audience, "Change recording for this world only"),
+                trimLink("Chunks Modified: " + modified, "[List]", prefix + "list modified" + audience, "List recorded edits"),
+                trimLink("Chunks Seen: " + seen, "[List]", prefix + "list seen" + audience, "List visits and edits"),
+                ChatMenuUtil.text("Keep for: " + keepFor.arg() + " by default", ChatMenuStyle.KEY)
+                    .hoverEvent(net.kyori.adventure.text.event.HoverEvent.showText(Component.text(
+                        "Give a duration in the preview command, such as 90d or forever."))),
+                active ? trimLink("Trim preview:", "[Keep modified]", prefix + "preview modified" + audience, "Preview only")
+                    .append(Component.space()).append(ChatMenuUtil.actionButton("[Keep seen]", ChatMenuStyle.ACTION_VIEW,
+                        ClickEvent.runCommand(prefix + "preview seen" + audience), "Preview only"))
+                    : ChatMenuUtil.text("Recording is off; previews unavailable.", ChatMenuStyle.MUTED)
+            ), "WORLD_NONE");
+    }
+
+    private static Component trimLink(String title, String label, String command, String hover) {
+        return ChatMenuUtil.text(title + " ", ChatMenuStyle.KEY).append(ChatMenuUtil.actionButton(
+            label, ChatMenuStyle.ACTION_VIEW, ClickEvent.runCommand(command), hover));
+    }
+
+    private static long timestamp(ChunkEditTracker.Entry row, GeneratedChunkTrimPolicy.Mode mode) {
+        return mode == GeneratedChunkTrimPolicy.Mode.MODIFIED ? row.lastEditMillis() : row.lastSeenMillis();
+    }
+
+    private void showRecords(CommandContext ctx, String world, List<String> operands) throws IOException {
+        if (operands.isEmpty() || operands.size() > 2) throw usage();
+        var mode = mode(operands.getFirst());
+        int page = 1;
+        if (operands.size() == 2) {
+            try {
+                page = Integer.parseInt(operands.get(1));
+                if (page < 1) throw new NumberFormatException();
+            } catch (NumberFormatException invalid) {
+                throw new IllegalArgumentException("Use a positive whole page number.");
+            }
+        }
+        var matches = records(world).stream().filter(row -> timestamp(row,mode) > 0)
+            .sorted(Comparator.comparingLong((ChunkEditTracker.Entry row) -> timestamp(row,mode)).reversed()
+                .thenComparingInt(ChunkEditTracker.Entry::chunkX).thenComparingInt(ChunkEditTracker.Entry::chunkZ)).toList();
+        if (matches.isEmpty()) {
+            ctx.info("No chunks have been recorded as " + mode.label() + " in " + world + ".");
+            return;
+        }
+        String prefix = "world trim list " + mode.label() + " world:" + world;
+        ChatMenuUtil.render(ctx.getSender(), world + ": chunks " + mode.label(), prefix,
+            page, matches.size(), (start,count,isPlayer) ->
+                matches.subList(start, Math.min(start + count, matches.size())).stream().map(row ->
+                    ChatMenuUtil.text("(" + row.chunkX() + ", " + row.chunkZ() + ") "
+                        + Instant.ofEpochMilli(timestamp(row,mode)) + (row.keep() ? " [Keep]" : ""),
+                        ChatMenuStyle.KEY)).toList(), "WORLD_NONE");
+    }
+
+    private static IllegalArgumentException usage() {
+        return new IllegalArgumentException("Use /world trim [world:<name>], or add preview <modified|seen> [duration], "
+            + "list <modified|seen> [page], confirm, keep [x z], unkeep [x z], enable or disable.");
     }
 
     private void protect(CommandContext ctx,String world,int x,int z,boolean keep) throws IOException {
@@ -160,20 +274,34 @@ public final class WorldTrimCommand {
             config.getInt("world-trim.max-chunks",ChunkTrimPolicy.DEFAULT_MAX_CHUNKS));
     }
 
-    private ChunkTrimPolicy.Selection candidates(OfflineTrimWorld.Target target,Settings settings,Instant now) {
-        var marks = tracker.entries(target.uuid()).stream().map(row ->
-            new ChunkTrimPolicy.Mark(new ChunkTrimPolicy.Key(row.chunkX(),row.chunkZ()),row.lastEditMillis(),row.keep())).toList();
-        return settings.policy().select(marks,now);
+    private Candidates candidates(OfflineTrimWorld.Target target, Settings settings,
+                                  GeneratedChunkTrimPolicy.Options options, Instant now) throws IOException {
+        var records = tracker.entries(target.uuid());
+        if (options == null) {
+            var marks = records.stream().map(row ->
+                new ChunkTrimPolicy.Mark(new ChunkTrimPolicy.Key(row.chunkX(),row.chunkZ()),row.lastEditMillis(),row.keep())).toList();
+            var legacy = settings.policy().select(marks,now);
+            var coordinates = legacy.chunks().stream().map(key -> new AnvilChunkTrimmer.Chunk(key.x(),key.z()))
+                .collect(Collectors.toUnmodifiableSet());
+            return new Candidates(coordinates,legacy.eligible(),legacy.protectedMarks(),legacy.withinBuffer(),0,0,0);
+        }
+
+        long deadline = System.nanoTime() + Duration.ofSeconds(2).toNanos();
+        var marks = new HashMap<AnvilChunkTrimmer.Chunk, ChunkEditTracker.Entry>();
+        for (var record : records) marks.put(new AnvilChunkTrimmer.Chunk(record.chunkX(),record.chunkZ()),record);
+        var selection = new GeneratedChunkTrimPolicy(options,settings.bufferChunks(),settings.maxChunks())
+            .select(marks,AnvilChunkTrimmer.inventory(target.dimension(),deadline),now,deadline);
+        return new Candidates(selection.chunks(),selection.eligible(),selection.protectedChunks(),selection.withinBuffer(),
+            selection.generated(),selection.unrecorded(),selection.inBatchUnrecorded());
     }
 
-    private Draft draft(OfflineTrimWorld.Target target,Settings settings,Instant now,boolean loaded) throws IOException {
-        var selection = candidates(target,settings,now);
-        var coordinates = selection.chunks().stream().map(key -> new AnvilChunkTrimmer.Chunk(key.x(),key.z()))
-            .collect(Collectors.toSet());
-        return new Draft(target,settings,selection,AnvilChunkTrimmer.preview(target.dimension(),coordinates),loaded);
+    private Draft draft(OfflineTrimWorld.Target target,Settings settings,GeneratedChunkTrimPolicy.Options options,
+                        Instant now,boolean loaded) throws IOException {
+        var selection = candidates(target,settings,options,now);
+        return new Draft(target,settings,options,selection,AnvilChunkTrimmer.preview(target.dimension(),selection.coordinates()),loaded);
     }
 
-    private void preview(CommandContext ctx,String world) throws IOException {
+    private void preview(CommandContext ctx,String world,GeneratedChunkTrimPolicy.Options options) throws IOException {
         Author author = author(ctx,world);
         pending.remove(author);
         requireTracking(world);
@@ -183,10 +311,10 @@ public final class WorldTrimCommand {
         if (loaded != null) {
             // Only read the currently saved data. Paper owns its lock until confirmation saves and unloads it.
             var target = liveTarget(world,loaded);
-            showPreview(ctx,author,draft(target,settings,now,true),now);
+            showPreview(ctx,author,draft(target,settings,options,now,true),now);
         } else {
             var target = offline(world);
-            showPreview(ctx,author,OfflineTrimWorld.withLock(target,() -> draft(target,settings,now,false)),now);
+            showPreview(ctx,author,OfflineTrimWorld.withLock(target,() -> draft(target,settings,options,now,false)),now);
         }
     }
 
@@ -213,12 +341,17 @@ public final class WorldTrimCommand {
         return fallback;
     }
 
-    private void confirm(CommandContext ctx,String world) throws IOException {
+    private void confirm(CommandContext ctx,String world,String approvedId) throws IOException {
         Author author = author(ctx,world);
         Instant now = clock.instant();
-        var previous = pending.remove(author);
+        var previous = pending.get(author);
+        if (approvedId != null && (previous == null || !previous.id().toString().equals(approvedId))) {
+            ctx.warn("This button belongs to an earlier preview. It did not confirm the current preview.");
+            return;
+        }
+        pending.remove(author);
         if (previous == null || !now.isBefore(previous.expires())) {
-            ctx.warn("No current preview. Run /world trim " + world + " and review it first.");
+            ctx.warn("No current preview. Open /world trim world:" + world + " and review a preview first.");
             return;
         }
         requireTracking(world);
@@ -236,7 +369,7 @@ public final class WorldTrimCommand {
 
         if (loaded != null) {
             var target = liveTarget(world,loaded);
-            if (!approved.target().equals(target) || !approved.candidates().equals(candidates(target,settings,now))) {
+            if (!approved.target().equals(target) || !approved.candidates().equals(candidates(target,settings,approved.options(),now))) {
                 ctx.warn("The world or candidate list changed. Review a fresh preview. No players were moved.");
                 return;
             }
@@ -263,18 +396,18 @@ public final class WorldTrimCommand {
             OfflineTrimWorld.withLock(target,() -> {
                 var currentSettings = settings();
                 requireTracking(world);
-                Draft current = draft(target,currentSettings,clock.instant(),false);
+                Draft current = draft(target,currentSettings,approved.options(),clock.instant(),false);
                 boolean sameFiles = approved.loaded() ? approved.files().sameSelection(current.files())
                     : approved.files().sameAs(current.files());
                 if (!approved.target().equals(current.target()) || !approved.settings().equals(currentSettings)
                     || !approved.candidates().equals(current.candidates()) || !sameFiles) {
-                    ctx.warn("The world or candidate list changed. Run /world trim " + world + " for a fresh preview.");
+                    ctx.warn("The world or candidate list changed. Open /world trim world:" + world + " for a fresh preview.");
                     return null;
                 }
                 Path backup = directory("chunk-trim/backups").resolve(world + "-" + UUID.randomUUID());
                 var retired = current.files().selectedChunks().stream()
                     .map(chunk -> new ChunkEditTracker.Chunk(chunk.x(),chunk.z())).toList();
-                // Crash recovery must not make regenerated chunks immediately eligible again.
+                // Remove old records only after complete backups are staged, immediately before replacement.
                 applying[0] = true;
                 var result = AnvilChunkTrimmer.apply(current.files(),backup,
                     () -> tracker.forgetTrimmed(target.uuid(),retired));
@@ -302,18 +435,33 @@ public final class WorldTrimCommand {
         var settings = draft.settings();
         var selection = draft.candidates();
         var files = draft.files();
-        ctx.info("Trim preview for " + author.world() + ": " + files.chunks() + " on-disk chunks across " + files.files()
-            + " region files. " + selection.eligible() + " eligible records, " + selection.protectedMarks()
-            + " recent or manually protected, " + selection.withinBuffer() + " older records inside the buffer.");
-        ctx.info("Rules: at least " + settings.ageMonths() + " months since the last edit, outside "
-            + settings.bufferChunks() + " complete chunk rings around protected chunks. Unknown chunks are excluded.");
-        ctx.info("Bulk WorldEdit and edits made while tracking was off are not covered. Protect those builds manually.");
-        if (files.chunks() == 0) return;
+        if (draft.options() == null) {
+            ctx.info("Trim preview for " + author.world() + ": " + files.chunks()
+                + " chunks to trim; " + selection.protectedCount() + " recent or marked Keep"
+                + (selection.withinBuffer() == 0 ? "." : "; " + selection.withinBuffer() + " within the protection buffer."));
+            if (files.chunks() == 0) return;
+            ctx.info("Legacy preview: only recorded edits at least " + settings.ageMonths() + " months old and outside the "
+                + settings.bufferChunks() + "-chunk buffer qualify. Unrecorded chunks are excluded.");
+        } else {
+            var options = draft.options();
+            ctx.info(author.world() + ": keep " + options.mode().label() + " for " + options.retention().arg()
+                + "; " + files.chunks() + " to trim in this batch (" + selection.eligible() + " eligible of "
+                + selection.generated() + " generated).");
+            ctx.info(selection.protectedCount() + " kept; " + selection.withinBuffer() + " protected by the "
+                + settings.bufferChunks() + "-chunk buffer.");
+            if (selection.unknown() > 0)
+                ctx.warn(selection.unknown() + " chunks have no tracking record; " + selection.unknownInBatch()
+                    + " are in this batch. Unrecorded terrain may contain builds from before tracking began.");
+            if (files.chunks() == 0) return;
+        }
         Path report = directory("chunk-trim/previews").resolve(author.world()+ "-" + UUID.randomUUID() + ".txt");
         List<AnvilChunkTrimmer.Chunk> ordered = files.selectedChunks().stream()
             .sorted(Comparator.comparingInt(AnvilChunkTrimmer.Chunk::x).thenComparingInt(AnvilChunkTrimmer.Chunk::z)).toList();
         String coordinates = ordered.stream().map(chunk -> chunk.x() + "\t" + chunk.z()).collect(Collectors.joining("\n"));
-        Files.writeString(report,"World: " + author.world() + "\nPreviewed: "+ now + "\nchunk_x\tchunk_z\n" + coordinates + "\n",
+        Files.writeString(report,"World: " + author.world() + "\nPreviewed: "+ now
+            + "\nRetention: " + (draft.options() == null ? "legacy " + settings.ageMonths() + "mo"
+                : draft.options().mode().label() + " " + draft.options().retention().arg())
+            + "\nUnrecorded in batch: " + selection.unknownInBatch() + "\nchunk_x\tchunk_z\n" + coordinates + "\n",
             StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);
         ctx.info("Full candidate coordinates: " + report);
         ctx.warn("Deletion removes terrain, builds, containers, entities and points of interest in these chunks. They regenerate when explored again.");
@@ -326,12 +474,13 @@ public final class WorldTrimCommand {
             ctx.warn("Too many active previews. Try again once one expires.");
             return;
         }
-        pending.put(author,new Preview(now.plus(PREVIEW_LIFETIME),draft));
+        var approval = new Preview(UUID.randomUUID(), now.plus(PREVIEW_LIFETIME), draft);
+        pending.put(author,approval);
         if (draft.loaded())
             ctx.warn("Confirming moves anyone in this world to the default world's spawn and saves and unloads it before trimming.");
-        ctx.info("A backup is verified before deletion. Confirm within five minutes with /world trim " + author.world() + " confirm.");
+        ctx.info("A backup is verified before deletion. Confirm within five minutes with /world trim confirm world:" + author.world() + ".");
         if (ctx.isPlayer()) ((Audience)ctx.getSender()).sendMessage(ChatMenuUtil.actionButton("[Confirm trim]",ChatMenuStyle.ACTION_DELETE,
-            ClickEvent.runCommand("/world trim " + author.world() + " confirm"),
+            ClickEvent.runCommand("/world trim confirm world:" + author.world() + " preview:" + approval.id()),
             draft.loaded() ? "Move players, save and unload, then delete the previewed chunks" : "Delete only the chunks in this preview"));
     }
 
