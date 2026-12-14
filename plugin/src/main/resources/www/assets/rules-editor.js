@@ -2260,7 +2260,8 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                             const result = chips ? 'Chips: ' + chips : isSpawn(id) ? 'mob chip (Entity)' :
                                 [callResult,procedureParameter].includes(id) || id==='get-variable' ? 'Depends on the value type' :
                                 block.outputConnection ? types(block.outputConnection) : 'No value';
-                            rows.push({id,category,label,help:block.getTooltip(),inputs:slots.join('; '),result,limits});
+                            rows.push({id,category,label,help:block.getTooltip(),inputs:slots.join('; '),result,limits,
+                                preview:referencePreview(block,workspace)});
                         } finally { block.dispose(false); }
                     }
                 } finally {
@@ -3551,6 +3552,31 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
             dispose();
             mounts.delete(root);
         }
+    }
+
+    // Reuse the renderer's own SVG (including the toolbox's default inputs),
+    // but leave all workspace state, listeners and keyboard interaction behind.
+    function referencePreview(block,workspace) {
+        const source = block.getSvgRoot();
+        if (!source) return null;
+        let bounds;
+        try { bounds = source.getBBox(); }
+        catch { return null; } // The row's text remains available if SVG measurement is unavailable.
+        const {x,y,width,height} = bounds;
+        if (![x,y,width,height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+        const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+        const classes = [...workspace.getInjectionDiv().classList].filter(name => /-(renderer|theme)$/.test(name));
+        svg.classList.add('reference-block-preview',...classes);
+        svg.setAttribute('viewBox',[x-2,y-2,width+4,height+4].join(' '));
+        svg.setAttribute('width',Math.ceil(width+4));
+        svg.setAttribute('height',Math.ceil(height+4));
+        svg.setAttribute('aria-hidden','true');
+        svg.setAttribute('focusable','false');
+        const art = source.cloneNode(true);
+        art.removeAttribute('transform');
+        for (const node of [art,...art.querySelectorAll('[tabindex]')]) node.removeAttribute('tabindex');
+        svg.append(art);
+        return svg;
     }
 
     function referenceRows(attributes) {

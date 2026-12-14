@@ -5,13 +5,15 @@
 #reference-filters :is(input,select) { min-width:0; width:100%; }
 #reference-status { color:var(--muted); }
 .reference-table { overflow:auto; border:1px solid var(--line); border-radius:var(--radius); background:var(--surface); }
-.reference-table table { width:100%; min-width:55rem; border-collapse:collapse; text-align:start; line-height:1.42; }
+.reference-table table { width:100%; min-width:61rem; border-collapse:collapse; text-align:start; line-height:1.42; }
 .reference-table :is(th,td) { padding:.65rem .8rem; border-bottom:1px solid var(--line); vertical-align:top; text-align:start; }
 .reference-table thead { background:var(--surface-soft); }
 .reference-table tbody tr:hover { background: var(--surface-soft); }
-.reference-table tbody th { width:20%; overflow-wrap:anywhere; }
-.reference-table td:nth-child(2) { width:32%; }
-.reference-table td:last-child { width:18%; }
+.reference-table tbody th { width:34%; overflow-wrap:anywhere; }
+.reference-block-preview { display:block; max-width:100%; height:auto; pointer-events:none; }
+.reference-block-preview :is(.scratch_event,.scratch_control,.scratch_condition) > g > text.blocklyText { fill:#252633; }
+.reference-table td:nth-child(2) { width:27%; }
+.reference-table td:last-child { width:17%; }
 .reference-table small { display:block; margin-top:.25rem; color:var(--muted); font-weight:400; }
 .reference-table tr:last-child > * { border-bottom:0; }
 .reference-workbench { position:fixed; inset:0 auto auto -3000px; width:900px; height:550px; pointer-events:none; visibility:hidden; }

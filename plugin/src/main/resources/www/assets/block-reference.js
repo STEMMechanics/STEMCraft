@@ -68,7 +68,9 @@
         const groups = new Map();
         for (const row of rows) {
             const tr = body.insertRow();
-            const label = create('th', row.label || row.id, {scope:'row'});
+            const label = create('th', null, {scope:'row'});
+            if (row.preview) label.append(row.preview);
+            label.append(create('span', row.label || row.id, row.preview ? {class:'visually-hidden'} : {}));
             label.append(create('small', row.category));
             tr.append(label);
             tr.append(create('td',row.help),create('td',row.inputs || 'None'),create('td',row.result));

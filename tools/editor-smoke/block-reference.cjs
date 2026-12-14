@@ -83,6 +83,15 @@ const html = process.env.REFERENCE_HTML ? fs.readFileSync(process.env.REFERENCE_
     assert.match(await waitRow.first().innerText(),/Pauses this stack/);
     assert.match(await waitRow.first().innerText(),/Number/);
     assert.match(await waitRow.first().innerText(),/No value/);
+    const preview = waitRow.first().locator('svg.reference-block-preview');
+    await preview.waitFor();
+    assert.deepEqual(await preview.evaluate(svg => ({
+      coloured: [...svg.querySelectorAll('.blocklyPath')].some(path=>path.getAttribute('fill')==='#ffab19'),
+      shadow: [...svg.querySelectorAll('text')].some(text=>text.textContent==='1'),
+      width: svg.getBoundingClientRect().width > 80,
+      themed: svg.classList.contains('stemcraft_scratch-theme'),
+      tabbable: svg.querySelectorAll('[tabindex]').length
+    })),{coloured:true,shadow:true,width:true,themed:true,tabbable:0});
     await reference.getByRole('combobox',{name:'Editor',exact:true}).selectOption('Armour');
     assert.match(await waitRow.innerText(),/walk or wear event/i);
     await page.reload();
