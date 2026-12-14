@@ -5,6 +5,7 @@ import dev.stemcraft.api.command.CommandContext;
 import dev.stemcraft.integration.worldedit.WorldEditJournalBridge;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
+import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockState;
@@ -41,6 +42,7 @@ public final class WorldJournal {
     private static final int MAX_CELLS_PER_TICK = 4000;
     private final STEMCraftAPI api;
     private final JournalStore store;
+    private final JournalWaterOrigins waterOrigins=new JournalWaterOrigins();
     private final ExternalJournalQueue externalQueue=new ExternalJournalQueue();
     private WorldEditJournalBridge externalBridge;
     private final Set<UUID> externalGaps=new HashSet<>();
@@ -110,8 +112,11 @@ public final class WorldJournal {
         },EventPriority.MONITOR,false);
         events.register(BlockBurnEvent.class,e -> block("burn",e.getBlock()),EventPriority.MONITOR,true);
         events.register(BlockIgniteEvent.class,e -> observe(e.getPlayer(),"ignite",List.of(e.getBlock().getState())),EventPriority.MONITOR,true);
-        events.register(BlockFromToEvent.class,e -> block("flow",e.getToBlock()),EventPriority.MONITOR,true);
-        events.register(FluidLevelChangeEvent.class,e -> block("fluid-level",e.getBlock()),EventPriority.MONITOR,true);
+        events.register(BlockFromToEvent.class,this::waterFlow,EventPriority.MONITOR,true);
+        events.register(FluidLevelChangeEvent.class,e -> {
+            if (e.getNewData().getMaterial()!=Material.WATER) waterOrigins.forget(waterCell(e.getBlock()));
+            block("fluid-level",e.getBlock());
+        },EventPriority.MONITOR,true);
         events.register(SpongeAbsorbEvent.class,e -> observe(null,"sponge",e.getBlocks().stream()
             .map(s -> s.getBlock().getState()).toList()),EventPriority.MONITOR,true);
         events.register(BlockPistonExtendEvent.class,e ->
@@ -130,7 +135,13 @@ public final class WorldJournal {
         events.register(StructureGrowEvent.class,e -> observe(e.getPlayer(),"structure-growth",e.getBlocks().stream()
             .map(s -> s.getBlock().getState()).toList()),EventPriority.MONITOR,true);
         events.register(PlayerBucketFillEvent.class,e -> observe(e.getPlayer(),"bucket-fill",List.of(e.getBlock().getState())),EventPriority.MONITOR,true);
-        events.register(PlayerBucketEmptyEvent.class,e -> observe(e.getPlayer(),"bucket-empty",List.of(e.getBlock().getState())),EventPriority.MONITOR,true);
+        events.register(PlayerBucketEmptyEvent.class,e -> {
+            Block target=e.getBlock();
+            boolean fresh=target.getType().isAir();
+            observe(e.getPlayer(),"bucket-empty",List.of(target.getState()));
+            if (ready && !failed && matches(target.getWorld()) && fresh && e.getBucket()==Material.WATER_BUCKET)
+                waterOrigins.bucket(waterCell(target),waterActor(e.getPlayer()),System.currentTimeMillis());
+        },EventPriority.MONITOR,true);
         events.register(InventoryClickEvent.class,e -> observe(e.getWhoClicked() instanceof Player p ? p : null,
             "container-click", inventory(e.getView().getTopInventory())),EventPriority.MONITOR,true);
         events.register(InventoryDragEvent.class,e -> observe(e.getWhoClicked() instanceof Player p ? p : null,
@@ -158,6 +169,7 @@ public final class WorldJournal {
         ready=false;
         api.tasks().cancel(EXTERNAL_TASK);
         approvals.clear();
+        waterOrigins.clear();
         api.tasks().cancel(MAINTENANCE);
     }
     public void flush() {
@@ -196,6 +208,7 @@ public final class WorldJournal {
             }
             var ordered=new ArrayList<>(operations.reversed());
             for (var batch:outside) {
+                for (var block:batch.cells()) waterOrigins.forget(new JournalWaterOrigins.Cell(batch.world(),block.x(),block.y(),block.z()));
                 var actor=batch.actor();
                 ordered.add(new JournalStore.PendingOperation(batch.world(),batch.time(),
                     actor==null ? null : actor.name(),actor==null ? null : actor.id(),
@@ -260,7 +273,28 @@ public final class WorldJournal {
         }
         observe(null,action,blocks);
     }
+    private static JournalWaterOrigins.Actor waterActor(Player actor) {
+        return new JournalWaterOrigins.Actor(actor.getUniqueId(),actor.getName(),actor.getGameMode().name());
+    }
+    private static JournalWaterOrigins.Cell waterCell(Block block) {
+        return new JournalWaterOrigins.Cell(block.getWorld().getUID(),block.getX(),block.getY(),block.getZ());
+    }
+    private void waterFlow(BlockFromToEvent event) {
+        var source=event.getBlock();
+        var target=event.getToBlock();
+        if (!ready || failed || !matches(target.getWorld())) return;
+        JournalWaterOrigins.Actor attributed=null;
+        if (source.getType()==Material.WATER && target.getType().isAir()) {
+            attributed=waterOrigins.flow(waterCell(source),waterCell(target),System.currentTimeMillis());
+        } else if (target.getType()!=Material.WATER) {
+            waterOrigins.forget(waterCell(target));
+        }
+        observeAttributed(attributed,"flow",List.of(target.getState()));
+    }
     private void observe(Player actor,String action,List<BlockState> states) {
+        observeAttributed(actor==null ? null : waterActor(actor),action,states);
+    }
+    private void observeAttributed(JournalWaterOrigins.Actor actor,String action,List<BlockState> states) {
         if (!ready || failed || states.isEmpty() || !matches(states.getFirst().getWorld())) return;
         if (queuedCells+states.size()>MAX_CELLS_PER_TICK) {
             failure("Journal observation limit exceeded. Capture is paused until restart.",new IllegalStateException("Journal tick too large."));
@@ -271,13 +305,15 @@ public final class WorldJournal {
             for (BlockState state: states) {
                 if (!state.getWorld().equals(states.getFirst().getWorld())) throw new IllegalStateException("Cross-world observation.");
                 var entry=snapshot(state);
+                if (!"flow".equals(action) && !"fluid-level".equals(action))
+                    waterOrigins.forget(new JournalWaterOrigins.Cell(entry.cell().world(),entry.cell().x(),entry.cell().y(),entry.cell().z()));
                 distinct.putIfAbsent(entry.cell(),entry);
             }
             var batch=List.copyOf(distinct.values());
             queuedCells+=batch.size();
             batch.forEach(s -> observed.merge(s.cell(),1,Integer::sum));
-            pending.add(new Observation(actor==null ? null : actor.getName(),actor==null ? null : actor.getUniqueId(),
-                actor==null ? null : actor.getGameMode().name(),action,System.currentTimeMillis(),batch));
+            pending.add(new Observation(actor==null ? null : actor.name(),actor==null ? null : actor.id(),
+                actor==null ? null : actor.gameMode(),action,System.currentTimeMillis(),batch));
             if (!queued) { queued=true; api.tasks().runLater(1,this::flush); }
         } catch (RuntimeException e) { failure("Journal could not capture a starting state.",e); }
     }
