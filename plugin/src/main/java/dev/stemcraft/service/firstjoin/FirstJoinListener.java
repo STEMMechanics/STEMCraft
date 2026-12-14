@@ -22,7 +22,6 @@ import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerKickEvent;
-import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerPortalEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 
@@ -45,7 +44,7 @@ public final class FirstJoinListener {
             if(service.hasActiveSession(event.getPlayer().getUniqueId()))
                 event.getPlayer().getScheduler().run(plugin,
                     task -> service.resumeWelcome(event.getPlayer()),
-                    () -> service.removeSession(event.getPlayer().getUniqueId()));
+                    null);
         }, EventPriority.MONITOR, false);
         api.events().register(PlayerQuitEvent.class, event -> service.removeSession(event.getPlayer().getUniqueId()));
         api.events().register(PlayerKickEvent.class, event -> service.removeSession(event.getPlayer().getUniqueId()));
@@ -60,10 +59,9 @@ public final class FirstJoinListener {
             event.viewers().clear();
             if(service.guideHandlesChat(player.getUniqueId())) return;
             String input = PLAIN.serialize(event.message()).trim();
-            player.getScheduler().run(plugin, task -> service.processChatResponse(player, input), () -> service.removeSession(player.getUniqueId()));
+            player.getScheduler().run(plugin, task -> service.processChatResponse(player, input), null);
         }, EventPriority.LOWEST, false);
 
-        api.events().register(PlayerMoveEvent.class, service::handleMove, EventPriority.HIGHEST, false);
         api.events().register(PlayerCommandPreprocessEvent.class, service::handleCommand, EventPriority.HIGHEST, false);
         api.events().register(BlockBreakEvent.class, event -> service.cancelIfActive(event.getPlayer(), event), EventPriority.HIGHEST, false);
         api.events().register(BlockPlaceEvent.class, event -> service.cancelIfActive(event.getPlayer(), event), EventPriority.HIGHEST, false);
@@ -108,6 +106,5 @@ public final class FirstJoinListener {
             }
         }, EventPriority.HIGHEST, false);
         api.events().register(PlayerPortalEvent.class, event -> service.cancelIfActive(event.getPlayer(), event), EventPriority.HIGHEST, false);
-        api.events().register(org.bukkit.event.player.PlayerTeleportEvent.class, event -> service.handleTeleport(event.getPlayer(), event.getTo()), EventPriority.MONITOR, false);
     }
 }
