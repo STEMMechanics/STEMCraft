@@ -58,6 +58,10 @@ final class JournalStore {
                 s.execute("CREATE INDEX IF NOT EXISTS world_journal_water_chain ON world_journal_water_causes(cause,op)");
                 s.execute("CREATE INDEX IF NOT EXISTS world_journal_op ON world_journal_changes(op)");
                 s.execute("CREATE INDEX IF NOT EXISTS world_journal_position ON world_journal_changes(x,y,z,op)");
+                s.execute("CREATE TABLE IF NOT EXISTS world_journal_player_transfers(op INTEGER PRIMARY KEY, player TEXT NOT NULL,"
+                    +" source TEXT NOT NULL, slot INTEGER NOT NULL, player_before TEXT NOT NULL, player_after TEXT NOT NULL)");
+                s.execute("CREATE TRIGGER IF NOT EXISTS world_journal_player_transfer_retention AFTER DELETE ON world_journal_operations"
+                    +" BEGIN DELETE FROM world_journal_player_transfers WHERE op=OLD.id; END");
                 s.execute("CREATE TABLE IF NOT EXISTS world_journal_recovery(id TEXT PRIMARY KEY, world TEXT NOT NULL UNIQUE, stamp INTEGER NOT NULL)");
                 s.execute("CREATE TABLE IF NOT EXISTS world_journal_world_overrides(world TEXT NOT NULL PRIMARY KEY COLLATE BINARY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))");
                 s.execute("CREATE TABLE IF NOT EXISTS world_journal_checkpoints(world TEXT NOT NULL, name TEXT NOT NULL, op INTEGER NOT NULL, stamp INTEGER NOT NULL, PRIMARY KEY(world,name))");
@@ -78,11 +82,11 @@ final class JournalStore {
                 operation.actorId(),operation.mode(),operation.action(),operation.changes(),operation.incidentId());
         });
     }
-    void append(java.sql.Connection c, UUID world,long time,String actor,UUID actorId,String mode,String action,List<Change> changes) throws SQLException {
-        append(c,world,time,actor,actorId,mode,action,changes,null);
+    long append(java.sql.Connection c, UUID world,long time,String actor,UUID actorId,String mode,String action,List<Change> changes) throws SQLException {
+        return append(c,world,time,actor,actorId,mode,action,changes,null);
     }
 
-    private void append(java.sql.Connection c, UUID world,long time,String actor,UUID actorId,String mode,String action,
+    private long append(java.sql.Connection c, UUID world,long time,String actor,UUID actorId,String mode,String action,
                         List<Change> changes,UUID incidentId) throws SQLException {
             try (var s = c.prepareStatement("INSERT INTO world_journal_operations(world,stamp,actor,actor_uuid,mode,action) VALUES(?,?,?,?,?,?)")) {
                 s.setString(1, world.toString());
@@ -120,7 +124,54 @@ final class JournalStore {
                 }
                 s.executeBatch();
             }
+            return operation;
     }
+
+    long appendPlayerTransfer(long stamp,String actor,String mode,JournalPlayerTransfer.Transfer move) {
+        long[] id=new long[1];
+        transaction(c -> {
+            var p=move.cell();
+            var change=new Change(p.x(),p.y(),p.z(),move.chestData(),move.chestData(),
+                decodeStorage(move.before().chestStorage()),decodeStorage(move.after().chestStorage()),false);
+            id[0]=append(c,p.world(),stamp,actor,move.player(),mode,"player-container-transfer",List.of(change));
+            try (var row=c.prepareStatement("INSERT INTO world_journal_player_transfers(op,player,source,slot,player_before,player_after) VALUES(?,?,?,?,?,?)")) {
+                row.setLong(1,id[0]);
+                row.setString(2,move.player().toString());
+                row.setString(3,move.source().name());
+                row.setInt(4,move.sourceSlot());
+                row.setString(5,move.before().playerStorage());
+                row.setString(6,move.after().playerStorage());
+                row.executeUpdate();
+            }
+        });
+        return id[0];
+    }
+
+    JournalPlayerTransfer.Transfer playerTransfer(UUID world,long operation) {
+        var moves=new ArrayList<JournalPlayerTransfer.Transfer>();
+        transaction(c -> {
+            try (var q=c.prepareStatement("SELECT t.player,t.source,t.slot,t.player_before,t.player_after,b.x,b.y,b.z,"
+                +"b.before_data,b.before_items,b.after_items FROM world_journal_player_transfers t "
+                +"JOIN world_journal_operations o ON o.id=t.op JOIN world_journal_changes b ON b.op=t.op "
+                +"WHERE o.world=? AND o.id=? AND o.action='player-container-transfer'")) {
+                q.setString(1,world.toString());
+                q.setLong(2,operation);
+                try (var r=q.executeQuery()) {
+                    while (r.next()) {
+                        var cell=new JournalRollbackPlanner.Cell(world,r.getInt(6),r.getInt(7),r.getInt(8));
+                        var before=new JournalPlayerTransfer.Snapshot(r.getString(4),encodeStorage(r.getBytes(10)));
+                        var after=new JournalPlayerTransfer.Snapshot(r.getString(5),encodeStorage(r.getBytes(11)));
+                        moves.add(new JournalPlayerTransfer.Transfer(UUID.fromString(r.getString(1)),cell,r.getString(9),
+                            JournalPlayerTransfer.Side.valueOf(r.getString(2)),r.getInt(3),before,after));
+                    }
+                }
+            }
+        });
+        return moves.size()==1 ? moves.getFirst() : null;
+    }
+
+    private static byte[] decodeStorage(String contents) { return java.util.Base64.getDecoder().decode(contents); }
+    private static String encodeStorage(byte[] bytes) { return java.util.Base64.getEncoder().encodeToString(bytes); }
 
     List<Entry> find(Filter f, long after, int limit) {
         return find(f,after,limit,false);
@@ -250,7 +301,7 @@ final class JournalStore {
     }
 
     record RecoveryCell(int x,int y,int z,String expected,String replacement) {}
-    record Recovery(UUID id,long time,List<RecoveryCell> cells,int drops) {}
+    record Recovery(UUID id,long time,List<RecoveryCell> cells,int drops,UUID player) {}
 
     /** Read interruption evidence without adopting a disk state or modifying the recovery lock. */
     Recovery recovery(UUID world) {
@@ -282,7 +333,13 @@ final class JournalStore {
                 q.setString(1,id.toString());
                 try (var rows=q.executeQuery()) { if (rows.next()) drops=rows.getInt(1); }
             }
-            result[0]=new Recovery(id,stamp,List.copyOf(cells),drops);
+            UUID player=null;
+            if (hasTable(c,"world_journal_recovery_players")) try (var q=c.prepareStatement(
+                "SELECT player FROM world_journal_recovery_players WHERE intent=?")) {
+                q.setString(1,id.toString());
+                try (var rows=q.executeQuery()) { if (rows.next()) player=UUID.fromString(rows.getString(1)); }
+            }
+            result[0]=new Recovery(id,stamp,List.copyOf(cells),drops,player);
         });
         return result[0];
     }

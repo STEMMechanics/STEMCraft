@@ -13,19 +13,21 @@ rollback row count is not evidence that the blocks were restored.
 | --- | --- | --- |
 | Straight normal piston push, then de-power | Two #piston changes; gold moved back to source, destination cleared | Same final world on real Paper through `/world audit piston operation:<id>` then `confirm`; exact-state recheck retained |
 | Sticky piston pulling one plain block | Clears the head cell and restores gold two blocks away; base stays retracted | Matched the final cells on real Paper through piston preview and confirm; does not reconstruct the redstone signal |
+| Ordinary piston pushes a lateral payload via slime or honey | Both two-block assemblies returned their original blocks and cleared moved destinations after de-powering | Matched all four affected cells in separate native slime and honey fixtures; rejected the powered preview |
 | Same push with actuator still powered | Two rollback rows reported but the payload stayed displaced and head stayed extended | Preview refuses, no writes. This is an explicit safety difference, not a claim the rollback succeeded |
 | Bucket flood washing away a torch | Restores torch and drains tracked wet cells on the tested fixture | Matched dry-world and torch state with block drops disabled; plain floor torch only; normal-drops attribution is still required |
 | Normal bucket flood washing away one floor torch | Restores the torch and drains the spill, but leaves its original torch drop on the ground | Same final block states; reclaims precisely the original live torch entity. A physically separate second spill stays wet. Missing, collected, merged or unverified drops cause refusal |
 | Two directly observed sources meet | No safe independent ownership established for the overlap | Both player-scoped rollback previews refuse with no writes; this is containment, not reconstruction of overlapping spills |
 | Hopper push | Native container command removed destination item without restoring the source in the fixture | Existing verified paired-transfer guard maintains total; no attempt to reproduce item loss |
 | TNT destroys one chest | Block-only restore re-creates an empty shell; follow-up container restore can duplicate contents while original drops remain | Native zero-yield fixture restored the empty 27-slot shell without changing the five original ingots or their drop entity UUID; default-yield TNT remains unsupported |
-| FAWE same-shape plain sign paste | Reference parity not yet assessed for FAWE tiles | Real FAWE 2.16.3 paste on Paper 26.3-273 produced one reversible row and restored both plain text faces, dye, glow and wax |
+| FAWE same-shape plain sign paste | Reference parity not yet assessed for FAWE tiles | Real FAWE 2.16.3 paste on Paper 26.3-273 produced one reversible SQLite row. Audit rollback/confirm restored both plain text faces, dye, glow and wax and recorded completion |
+| One Survival player ↔ chest shift-click | Not compared for player-held inventory; the earlier hopper fixture only covered containers | Real Paper player and chest Inventories with a synthetic accepted click: both directions conserved exact named items through audit preview/confirm. A later edit revoked the witness even when the slot bytes changed back |
 
 ## Not yet ready
 
 The draft is not a CoreProtect replacement until the parity suite covers
-wider piston geometry and moving block entities, more washed-away block types,
-reconstruction of mixed sources and later independent edits, chest and player inventory
+larger and multi-axis piston mechanisms and moving block entities, more washed-away block types,
+reconstruction of mixed sources and later independent edits, wider chest and player inventory
 transactions and Survival drop provenance, other editor tile data, and
 rollback/restore lifecycle across restart or interruption. Compare exact
 production Paper/FAWE versions before rollout. Reject unproved states instead

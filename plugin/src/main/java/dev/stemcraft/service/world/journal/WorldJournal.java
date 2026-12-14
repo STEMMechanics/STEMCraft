@@ -82,6 +82,9 @@ public final class WorldJournal {
     private record ApprovedRollback(UUID id,JournalStore.Filter filter,long after,boolean strict,long expires,
                                     JournalRollbackPlanner.Plan plan) {}
     private final Map<ApprovalKey,ApprovedRollback> approvals = new HashMap<>();
+    private final JournalInventoryTransfers playerTransfers;
+    private record ApprovedInventory(UUID id,long expires,JournalInventoryTransfers.Verified checked) {}
+    private final Map<ApprovalKey,ApprovedInventory> inventoryApprovals=new HashMap<>();
     private record ApprovedWater(UUID id,UUID cause,long expires,JournalWaterRollback.Candidate candidate) {}
     private final Map<ApprovalKey,ApprovedWater> waterApprovals=new HashMap<>();
     private record ApprovedPiston(UUID id,long operation,long expires,JournalPistonRollback.Candidate candidate) {}
@@ -116,6 +119,7 @@ public final class WorldJournal {
     public WorldJournal(STEMCraftAPI api) {
         this.api=api;
         store=new JournalStore(api);
+        playerTransfers=new JournalInventoryTransfers(api,store);
         fallingBlocks=new JournalFallingBlocks(world -> ready && !failed && matches(world),operation -> {
             flush();
             World world=Bukkit.getWorld(operation.world());
@@ -261,10 +265,32 @@ public final class WorldJournal {
             if (origin!=null) singleWaterSource(target,origin,now);
             observeAttributed(actor,"bucket-empty",List.of(target.getState()),origin==null ? null : origin.chain());
         },EventPriority.MONITOR,true);
-        events.register(InventoryClickEvent.class,e -> observe(e.getWhoClicked() instanceof Player p ? p : null,
-            "container-click", inventory(e.getView().getTopInventory())),EventPriority.MONITOR,true);
-        events.register(InventoryDragEvent.class,e -> observe(e.getWhoClicked() instanceof Player p ? p : null,
-            "container-drag",inventory(e.getView().getTopInventory())),EventPriority.MONITOR,true);
+        events.register(InventoryClickEvent.class,e -> {
+            var player=e.getWhoClicked() instanceof Player p ? p : null;
+            var states=inventory(e.getView().getTopInventory());
+            observe(player,"container-click",states);
+            if (player!=null) {
+                World world=player.getWorld();
+                var position=states.size()==1 ? snapshotCell(states.getFirst()) : null;
+                playerTransfers.click(e,position!=null && Integer.valueOf(1).equals(observed.get(position)),
+                    () -> ready && !failed && matches(world),this::flush);
+            }
+        },EventPriority.MONITOR,true);
+        events.register(InventoryDragEvent.class,e -> {
+            var player=e.getWhoClicked() instanceof Player p ? p : null;
+            if (player!=null) playerTransfers.playerChanged(player.getUniqueId());
+            observe(player,"container-drag",inventory(e.getView().getTopInventory()));
+        },EventPriority.MONITOR,true);
+        events.register(io.papermc.paper.event.player.PlayerInventorySlotChangeEvent.class,
+            e -> playerTransfers.slotChanged(e.getPlayer()),EventPriority.MONITOR,true);
+        events.register(org.bukkit.event.player.PlayerQuitEvent.class,e -> playerTransfers.playerChanged(e.getPlayer().getUniqueId()),EventPriority.MONITOR,true);
+        events.register(org.bukkit.event.player.PlayerDropItemEvent.class,e -> playerTransfers.playerChanged(e.getPlayer().getUniqueId()),EventPriority.MONITOR,true);
+        events.register(org.bukkit.event.player.PlayerTeleportEvent.class,e -> playerTransfers.playerChanged(e.getPlayer().getUniqueId()),EventPriority.MONITOR,true);
+        events.register(org.bukkit.event.player.PlayerGameModeChangeEvent.class,e -> playerTransfers.playerChanged(e.getPlayer().getUniqueId()),EventPriority.MONITOR,true);
+        events.register(org.bukkit.event.entity.PlayerDeathEvent.class,e -> playerTransfers.playerChanged(e.getEntity().getUniqueId()),EventPriority.MONITOR,true);
+        events.register(EntityPickupItemEvent.class,e -> {
+            if (e.getEntity() instanceof Player player) playerTransfers.playerChanged(player.getUniqueId());
+        },EventPriority.MONITOR,true);
         events.register(InventoryMoveItemEvent.class,e -> {
             var states=new ArrayList<>(inventory(e.getSource()));
             states.addAll(inventory(e.getDestination()));
@@ -289,6 +315,8 @@ public final class WorldJournal {
         api.tasks().cancel(EXTERNAL_TASK);
         approvals.clear();
         purgeApprovals.clear();
+        inventoryApprovals.clear();
+        playerTransfers.clear();
         captureBoundaries.clear();
         observedWorldNames.clear();
         worldOverrides.clear();
@@ -357,6 +385,7 @@ public final class WorldJournal {
                     waterOrigins.forget(new JournalWaterOrigins.Cell(batch.world(),block.x(),block.y(),block.z()));
                     var position=new JournalRollbackPlanner.Cell(batch.world(),block.x(),block.y(),block.z());
                     incidentOrigins.invalidate(position,null);
+                    playerTransfers.blockTouched(position);
                     fallingBlocks.invalidate(position);
                 }
                 if (batch.source().equals("fawe")) recentFawe.put(batch.world(),System.nanoTime());
@@ -453,6 +482,8 @@ public final class WorldJournal {
         pistonApprovals.keySet().removeIf(key -> key.world().equals(id));
         incidentApprovals.keySet().removeIf(key -> key.world().equals(id));
         purgeApprovals.keySet().removeIf(key -> key.world().equals(id));
+        inventoryApprovals.keySet().removeIf(key -> key.world().equals(id));
+        playerTransfers.clear(world);
         waterOrigins.forgetWorld(id);
         waterDrops.clearWorld(id);
         incidentOrigins.forgetWorld(id);
@@ -487,6 +518,7 @@ public final class WorldJournal {
                 var position=new JournalRollbackPlanner.Cell(c.world(),c.x(),c.y(),c.z());
                 fallingBlocks.invalidate(position);
                 incidentOrigins.invalidate(position,null);
+                playerTransfers.blockTouched(position);
             });
             for (var earlier:pistonStrokes) {
                 if (earlier.before.stream().anyMatch(entry -> positions.contains(entry.cell()))) {
@@ -679,6 +711,7 @@ public final class WorldJournal {
                     waterOrigins.forget(new JournalWaterOrigins.Cell(entry.cell().world(),entry.cell().x(),entry.cell().y(),entry.cell().z()));
                 var position=new JournalRollbackPlanner.Cell(entry.cell().world(),entry.cell().x(),entry.cell().y(),entry.cell().z());
                 incidentOrigins.invalidate(position,incidentId);
+                playerTransfers.blockTouched(position);
                 fallingBlocks.invalidate(position);
                 distinct.putIfAbsent(entry.cell(),entry);
             }
@@ -691,6 +724,9 @@ public final class WorldJournal {
                 actor==null ? null : actor.gameMode(),action,System.currentTimeMillis(),batch,incidentId));
             if (!queued) { queued=true; api.tasks().runLater(1,this::flush); }
         } catch (RuntimeException e) { failure("Journal could not capture a starting state.",e); }
+    }
+    private static Cell snapshotCell(BlockState state) {
+        return new Cell(state.getWorld().getUID(),state.getX(),state.getY(),state.getZ());
     }
     private static Snapshot snapshot(BlockState state) {
         byte[] items= state instanceof Container c ? ItemStack.serializeItemsAsBytes(c.getSnapshotInventory().getContents()) : null;
@@ -758,7 +794,8 @@ public final class WorldJournal {
                     if (permit==null) throw new IllegalArgumentException("FAWE is still writing in this world. Wait and try again.");
                     // The FAWE hook queues its completed observation before releasing its permit.
                     flush(world.getUID());
-                    if (pistonApprovals.containsKey(key)) confirmPiston(ctx,world,player);
+                    if (inventoryApprovals.containsKey(key)) confirmInventory(ctx,world,player);
+                    else if (pistonApprovals.containsKey(key)) confirmPiston(ctx,world,player);
                     else if (incidentApprovals.containsKey(key)) confirmIncident(ctx,world,player);
                     else if (waterApprovals.containsKey(key)) confirmWater(ctx,world,player);
                     else confirm(ctx,world,player);
@@ -778,6 +815,13 @@ public final class WorldJournal {
                     || rows.stream().anyMatch(row -> !JournalPlacementRollback.undoable(row)))
                     throw new IllegalArgumentException("Use a completed plain-block rollback from this recording session.");
                 preview(ctx,world,player,filter,0,since,true);
+                return;
+            }
+            if (!record && action.equals("inventory")) {
+                String raw=options.remove("operation");
+                if (!options.isEmpty() || raw==null || !raw.matches("[1-9][0-9]{0,17}"))
+                    throw new IllegalArgumentException("Use /world audit inventory operation:<number> [world:<name>].");
+                previewInventory(ctx,world,player,Long.parseLong(raw));
                 return;
             }
             if (!record && action.equals("piston")) {
@@ -991,6 +1035,8 @@ public final class WorldJournal {
         if (recovery==null) { ctx.info("No unfinished rollback in "+world.getName()+"."); return; }
         ctx.warn("Rollback paused in "+world.getName()+". Recovery: "+recovery.id()+".");
         ctx.info("Started "+Instant.ofEpochMilli(recovery.time())+". Recorded drops: "+recovery.drops()+".");
+        if (recovery.player()!=null)
+            ctx.warn("This rollback also touched player "+recovery.player()+". Check both saved inventories before changing either.");
         int before=0,after=0,changed=0,unloaded=0;
         var lines=new ArrayList<Component>();
         for (var cell:recovery.cells()) {
@@ -1001,7 +1047,8 @@ public final class WorldJournal {
                 unloaded++;
             } else {
                 var block=world.getBlockAt(cell.x(),cell.y(),cell.z());
-                String current=block.getBlockData().getAsString();
+                String current=recovery.player()==null ? block.getBlockData().getAsString()
+                    : new JournalPlacementRollback(world).read(new JournalRollbackPlanner.Cell(world.getUID(),cell.x(),cell.y(),cell.z()));
                 if (cell.expected().equals(current) && !cell.replacement().equals(current)) { state="before"; before++; }
                 else if (cell.replacement().equals(current) && !cell.expected().equals(current)) { state="after"; after++; }
                 else { state="unverified"; changed++; }
@@ -1070,6 +1117,7 @@ public final class WorldJournal {
     }
 
     private String previewAction(World world,JournalStore.Entry row) {
+        if (row.action().equals("player-container-transfer")) return "inventory";
         if (JournalFallingBlocks.ACTION.equals(row.action())) return "falling";
         if (row.time()>=captureSince(world) && JournalPlacementRollback.undoable(row)) return "undo";
         if (JournalPistonRollback.supportedAction(row.action()) && row.change().reversible()) return "piston";
@@ -1102,6 +1150,8 @@ public final class WorldJournal {
     }
 
     private String approvalId(ApprovalKey key) {
+        var inv=inventoryApprovals.get(key);
+        if (inv!=null) return inv.id().toString();
         var piston=pistonApprovals.get(key);
         if (piston!=null) return piston.id().toString();
         var incident=incidentApprovals.get(key);
@@ -1132,6 +1182,7 @@ public final class WorldJournal {
         waterApprovals.remove(key);
         incidentApprovals.remove(key);
         pistonApprovals.remove(key);
+        inventoryApprovals.remove(key);
         var plan=plan(world,filter,after);
         String summary="Journal preview: "+plan.changes().size()+" block positions to restore; "+plan.skippedOperations().size()+" skipped.";
         var radius=filter.radius();
@@ -1211,6 +1262,7 @@ public final class WorldJournal {
         waterApprovals.remove(key);
         incidentApprovals.remove(key);
         pistonApprovals.remove(key);
+        inventoryApprovals.remove(key);
         var preview=planPiston(world,operation);
         ctx.info("Piston preview: "+preview.candidate().plan().changes().size()+" positions to restore.");
         if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback")
@@ -1252,6 +1304,7 @@ public final class WorldJournal {
         waterApprovals.remove(key);
         incidentApprovals.remove(key);
         pistonApprovals.remove(key);
+        inventoryApprovals.remove(key);
         var seed=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,null,null,null,null,operation),0,1);
         if (seed.isEmpty() || seed.getFirst().incidentId()==null
             || JournalIncidentRollback.incidentAction(seed.getFirst().action()))
@@ -1347,6 +1400,7 @@ public final class WorldJournal {
         waterApprovals.remove(key);
         incidentApprovals.remove(key);
         pistonApprovals.remove(key);
+        inventoryApprovals.remove(key);
         var seed=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,null,null,null,null,operation),0,1);
         if (seed.isEmpty() || seed.getFirst().incidentId()==null)
             throw new IllegalArgumentException("That operation is not linked to an observed "+kind.command+" incident.");
@@ -1410,6 +1464,43 @@ public final class WorldJournal {
         if (!JournalIncidentRollback.closedBoundary(kind,footprint,access::boundaryState))
             throw new IllegalArgumentException("The incident borders untracked fire, vines, or an unloaded area.");
         return plan;
+    }
+
+    private void requireInventoryRollback(CommandContext ctx,World world) {
+        if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback") || failed || !matches(world))
+            throw new IllegalArgumentException("Inventory rollback requires permission and healthy recording in this world.");
+        if (pistonApplyBlocked(world))
+            throw new IllegalArgumentException("Wait for piston or falling-block activity to settle first.");
+        requireExternalApply(world);
+    }
+
+    private void previewInventory(CommandContext ctx,World world,Player player,long operation) {
+        requireInventoryRollback(ctx,world);
+        var checked=playerTransfers.verify(world,operation);
+        var key=approvalKey(player,world);
+        approvals.remove(key);
+        waterApprovals.remove(key);
+        incidentApprovals.remove(key);
+        pistonApprovals.remove(key);
+        inventoryApprovals.values().removeIf(approval -> approval.expires()<System.currentTimeMillis());
+        if (inventoryApprovals.size()>=64) throw new IllegalArgumentException("Too many pending inventory previews.");
+        var id=UUID.randomUUID();
+        inventoryApprovals.put(key,new ApprovedInventory(id,checked.expires(),checked));
+        var move=checked.material();
+        var cell=move.cell();
+        ctx.info("Inventory preview: reverse one verified transfer between "+checked.session().getName()+" and chest at "
+            +cell.x()+","+cell.y()+","+cell.z()+". Both inventories must stay unchanged.");
+        showConfirm(ctx,world,player,id);
+    }
+
+    private void confirmInventory(CommandContext ctx,World world,Player player) {
+        var approval=inventoryApprovals.remove(approvalKey(player,world));
+        requireInventoryRollback(ctx,world);
+        if (approval==null || approval.expires()<System.currentTimeMillis())
+            throw new IllegalArgumentException("No current inventory rollback preview.");
+        playerTransfers.apply(world,approval.checked(),ctx.getSenderName(),
+            player==null ? null : player.getUniqueId(),player==null ? null : player.getGameMode().name());
+        ctx.info("Restored one verified player-to-chest transfer and recorded it in the journal.");
     }
 
     private void confirm(CommandContext ctx,World world,Player player) {

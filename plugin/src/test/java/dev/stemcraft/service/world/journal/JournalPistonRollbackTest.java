@@ -43,6 +43,27 @@ class JournalPistonRollbackTest {
         assertFalse(JournalPistonRollback.canCapture(WORLD,gap.stream().map(JournalStore.Entry::change).toList(),1,true));
     }
 
+    @Test void provesAndReversesLateralPayloadWithoutGuessingMissingDestinations() {
+        String slime="minecraft:slime_block";
+        var rows=List.of(row(1,1,"piston-extend",4,REST,ON,true),row(2,1,"piston-extend",5,slime,HEAD,true),
+            row(3,1,"piston-extend",6,AIR,slime,true),lateral(4,5,GOLD,AIR),lateral(5,6,AIR,GOLD));
+        var changes=rows.stream().map(JournalStore.Entry::change).toList();
+        assertTrue(JournalPistonRollback.canCapture(WORLD,changes,2,true));
+        assertFalse(JournalPistonRollback.canCapture(WORLD,changes.subList(0,4),2,true));
+        assertFalse(JournalPistonRollback.canCapture(WORLD,changes,3,true));
+        var sideSource=new Cell(WORLD,5,200,5);
+        var sideDestination=new Cell(WORLD,6,200,5);
+        var live=Map.of(BASE,REST,FIRST,AIR,SECOND,slime,sideSource,AIR,sideDestination,GOLD);
+        var plan=JournalPistonRollback.plan(WORLD,rows,List.of(),live::get);
+        assertEquals(List.of(new Change(SECOND,slime,AIR),new Change(sideDestination,GOLD,AIR),
+            new Change(FIRST,AIR,slime),new Change(sideSource,AIR,GOLD)),plan.plan().changes());
+    }
+
+    private static JournalStore.Entry lateral(long id,int x,String before,String after) {
+        return new JournalStore.Entry(id,1,WORLD,id,null,null,"piston-extend",
+            new JournalStore.Change(x,200,5,before,after,null,null,true));
+    }
+
     @Test void stickyRetractionRestoresPayloadWithoutResurrectingTheActuatorHead() {
         String resting="minecraft:sticky_piston[extended=false,facing=east]";
         String moving="minecraft:moving_piston[facing=east,type=sticky]";

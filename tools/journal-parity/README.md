@@ -45,3 +45,15 @@ from the plugin source sets and are not production plugins.
   rollback and undo via the journal command handler, checks that newer
   history blocks replay, then verifies that recovery inspection leaves
   the prepared SQLite record and the real block unchanged.
+
+- `FaweJournalCommandIntegration` tests the full FAWE → SQLite → journal
+  command path on loopback, including the post-write cooling guard.
+- `PlayerTransferLoopback` uses native inventories and a synthetic accepted
+  shift-click (not a logged-in client). It exercises both transfer directions
+  and refusal after a player slot changed and returned to the same value.
+  Its compile classpath also needs the Paper server jar for the embedded fixture player.
+
+- `CoreProtectLateralReference` and `StemcraftLateralReference` test a
+  two-block slime payload, then honey with `-Dstem.parity.honey=true`.
+  They check source and destination cells; the STEMCraft fixture first
+  verifies refusal while powered.
