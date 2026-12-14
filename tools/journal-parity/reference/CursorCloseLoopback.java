@@ -49,7 +49,7 @@ public final class CursorCloseLoopback extends JavaPlugin {
             case "events" -> proxy(EventService.class,(method,values) -> {
                 Listener listener=new Listener(){};
                 Bukkit.getPluginManager().registerEvent((Class)values[0],listener,(EventPriority)values[2],
-                    (l,e) -> ((EventHandler)values[1]).handle(e),this,(boolean)values[3]);
+                    (l,e) -> { if(((Class)values[0]).isInstance(e)) ((EventHandler)values[1]).handle(e); },this,(boolean)values[3]);
                 return listener;
             });
             case "messages" -> proxy(MessageService.class,(method,values) -> {
@@ -97,11 +97,12 @@ public final class CursorCloseLoopback extends JavaPlugin {
             Bukkit.getPluginManager().registerEvent(org.bukkit.event.inventory.InventoryCloseEvent.class,watcher,EventPriority.MONITOR,
                 (l,event)->getLogger().info("STEM_CURSOR_NATIVE_CLOSE reason="+((org.bukkit.event.inventory.InventoryCloseEvent)event).getReason()),this,false);
             cursorCase(nms,player,chest,ore,sentinel,0,()->cursorCase(nms,player,chest,ore,sentinel,1,()->cursorCase(
-                nms,player,chest,ore,sentinel,2,()->cursorCase(nms,player,chest,ore,sentinel,3,()->{
+                nms,player,chest,ore,sentinel,2,()->cursorCase(nms,player,chest,ore,sentinel,3,()->cursorCase(nms,player,chest,ore,sentinel,4,()->{
                     server.getPlayerList().getPlayersByUUID().remove(profile.id());
                     connection.channel.close();
+                    getLogger().info("STEM_CURSOR_CLOSE_MERGES_ALL_PASS");
                     Bukkit.shutdown();
-                }))));
+                })))));
         } catch(Throwable error) {
             server.getPlayerList().getPlayersByUUID().remove(profile.id());
             connection.channel.close();
@@ -115,7 +116,10 @@ public final class CursorCloseLoopback extends JavaPlugin {
         int slot=23;
         player.getInventory().setStorageContents(new org.bukkit.inventory.ItemStack[36]);
         player.getInventory().setItem(35,sentinel);
-        if (scenario==1) player.getInventory().setItem(0,ore.asQuantity(2));
+        if (scenario==1 || scenario==4) {
+            player.getInventory().setHeldItemSlot(0);
+            player.getInventory().setItem(0,ore.asQuantity(2));
+        }
         chest.getBlockInventory().clear();
         chest.getBlockInventory().setItem(slot,ore);
         var provider=nms.level().getBlockEntity(new net.minecraft.core.BlockPos(chest.getX(),chest.getY(),chest.getZ()));
@@ -133,7 +137,7 @@ public final class CursorCloseLoopback extends JavaPlugin {
             check(player.getItemOnCursor()==null || player.getItemOnCursor().getType().isAir(),"Closing left a nonempty cursor.");
             check(chest.getBlockInventory().getItem(slot)==null,"Native close did not leave the original chest slot empty.");
             var rows=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,null,null,null,"player-container-transfer",null),0,8);
-            check(rows.size()==1,"Expected only the one non-merged, uninterrupted native close: "+rows);
+            check(rows.size()==(scenario==0?1:scenario==4?3:2),"Wrong exact typed cursor-close operation count: "+rows);
             if (scenario==0) {
                 var move=store.playerTransfer(world.getUID(),rows.getFirst().operation());
                 check(move!=null && move.source()==JournalPlayerTransfer.Side.CURSOR_CLOSE && move.sourceSlot()==slot,
@@ -148,11 +152,31 @@ public final class CursorCloseLoopback extends JavaPlugin {
                 getLogger().info("STEM_CURSOR_CLOSE_NATIVE_OK original five named ingots restored; sentinel unchanged");
             } else if (scenario==1) {
                 check(ore.asQuantity(7).equals(player.getInventory().getItem(0)),"Native did not perform the comparison merge.");
-                getLogger().info("STEM_CURSOR_CLOSE_MERGE_AUDIT_ONLY");
+                var move=store.playerTransfer(world.getUID(),rows.getFirst().operation());
+                check(move!=null && move.source()==JournalPlayerTransfer.Side.CURSOR_CLOSE && move.sourceSlot()==slot,
+                    "Wrong typed merge evidence.");
+                execute("audit","inventory","operation:"+rows.getFirst().operation(),"world:"+world.getName());
+                check(messages.stream().anyMatch(m->m.contains("Inventory preview:")),messages.toString());
+                execute("audit","confirm","world:"+world.getName());
+                check(messages.stream().anyMatch(m->m.startsWith("Restored one verified")),messages.toString());
+                check(ore.equals(chest.getBlockInventory().getItem(slot))
+                    && ore.asQuantity(2).equals(player.getInventory().getItem(0))
+                    && sentinel.equals(player.getInventory().getItem(35)), "Exact original holdings not conserved.");
+                getLogger().info("STEM_CURSOR_CLOSE_MERGE_RESTORED_TWO_AND_FIVE");
             } else if (scenario==2) {
                 getLogger().info("STEM_CURSOR_CLOSE_INTERVENING_CLICK_AUDIT_ONLY");
-            } else {
+            } else if (scenario==3) {
                 getLogger().info("STEM_CURSOR_CLOSE_PLUGIN_CLOSE_AUDIT_ONLY");
+            } else {
+                execute("audit","inventory","operation:"+rows.getFirst().operation(),"world:"+world.getName());
+                check(messages.stream().anyMatch(m->m.contains("Inventory preview:")),messages.toString());
+                chest.getBlockInventory().setItem(26,sentinel);
+                execute("audit","confirm","world:"+world.getName());
+                check(messages.stream().noneMatch(m->m.startsWith("Restored one verified"))
+                    && chest.getBlockInventory().getItem(slot)==null
+                    && sentinel.equals(chest.getBlockInventory().getItem(26))
+                    && ore.asQuantity(7).equals(player.getInventory().getItem(0)), "Stale confirmation mutated one endpoint.");
+                getLogger().info("STEM_CURSOR_CLOSE_MERGE_STALE_CONFIRM_REFUSED");
             }
             done.run();
         }),4);

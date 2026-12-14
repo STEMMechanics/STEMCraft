@@ -462,7 +462,7 @@ final class JournalPlayerTransfer {
         if (source==Side.CURSOR_CLOSE)
             return exactCursorClose(decode(before.chestStorage(),27),decode(after.chestStorage(),27),
                 decodePlayer(before.playerStorage(),false),decodePlayer(after.playerStorage(),false),
-                slot,JournalPlayerTransfer::amount);
+                slot,ItemStack::isSimilar,JournalPlayerTransfer::amount);
         if (source==Side.OFFHAND_SWAP)
             return exactOffhandSwap(decodePlayer(before.playerStorage(),true),decodePlayer(after.playerStorage(),true),
                 decode(before.chestStorage(),27),decode(after.chestStorage(),27),slot,JournalPlayerTransfer::amount);
@@ -579,16 +579,21 @@ final class JournalPlayerTransfer {
         return received==collected;
     }
 
-    static <T> boolean exactCursorClose(T[] chest,T[] afterChest,T[] player,T[] afterPlayer,int slot,Amount<T> amount) {
+    static <T> boolean exactCursorClose(T[] chest,T[] afterChest,T[] player,T[] afterPlayer,int slot,
+                                       Similar<T> like,Amount<T> amount) {
         if (slot<0 || slot>=27 || chest.length!=27 || afterChest.length!=27
             || player.length!=36 || afterPlayer.length!=36) return false;
         var item=chest[slot];
-        if (amount.of(item)<=0 || amount.of(afterChest[slot])!=0) return false;
+        int moved=amount.of(item);
+        if (moved<=0 || amount.of(afterChest[slot])!=0) return false;
         for (int i=0;i<chest.length;i++) if (i!=slot && !Objects.equals(chest[i],afterChest[i])) return false;
         int insertion=-1;
         for (int i=0;i<player.length;i++) {
-            if (Objects.equals(player[i],afterPlayer[i])) continue;
-            if (insertion!=-1 || amount.of(player[i])!=0 || !Objects.equals(item,afterPlayer[i])) return false;
+            var before=player[i];
+            var after=afterPlayer[i];
+            if (Objects.equals(before,after)) continue;
+            if (insertion!=-1 || amount.of(after)-amount.of(before)!=moved
+                || !like.test(item,after) || amount.of(before)>0 && !like.test(item,before)) return false;
             insertion=i;
         }
         return insertion!=-1;

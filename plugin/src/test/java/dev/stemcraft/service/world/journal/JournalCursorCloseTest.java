@@ -18,9 +18,16 @@ class JournalCursorCloseTest {
     }
 
     @Test void oneWholeExactStackInOnePreviouslyEmptyMainSlot() { assertTrue(valid(17)); }
-    @Test void refusesMergeEvenWithExactConservation() {
+    @Test void acceptsOneMatchingPartialStackWhenExactlyConserved() {
         player[3]=INGOT;
         afterPlayer[3]=new Stack("iron","Journal",10);
+        assertTrue(valid(17));
+        afterPlayer[3]=new Stack("iron","Journal",11);
+        assertFalse(valid(17));
+    }
+    @Test void refusesToTreatPreviouslyDifferentMetadataAsAConservedMerge() {
+        player[3]=new Stack("iron","Other",2);
+        afterPlayer[3]=new Stack("iron","Journal",7);
         assertFalse(valid(17));
     }
     @Test void refusesSplitsAndItemLoss() {
@@ -39,6 +46,7 @@ class JournalCursorCloseTest {
     }
     private boolean valid(int slot) {
         return JournalPlayerTransfer.exactCursorClose(chest,afterChest,player,afterPlayer,slot,
+            (a,b) -> a.type().equals(b.type()) && java.util.Objects.equals(a.name(),b.name()),
             item -> item==null ? 0 : item.quantity());
     }
 }

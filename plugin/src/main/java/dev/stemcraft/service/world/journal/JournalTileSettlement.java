@@ -15,15 +15,16 @@ import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.Cell;
 import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.Change;
 import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.Plan;
 
-/** Reconciles a saved supported block entity or paired door rollback without applying its data twice. */
+/** Reconciles a saved supported block entity or standalone structure rollback without applying its data twice. */
 final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
     private static final String TABLE="world_journal_recovery_verified_tiles";
     private static final String ACTION=JournalPlacementRollback.APPLIED_ACTION;
     record Receipt(UUID intent,UUID world,long time,String actor,UUID player,String mode) {}
-    enum Kind { TILE, CONTAINER, DOOR }
+    enum Kind { TILE, CONTAINER, DOOR, CHEST_SHELL }
     record Candidate(Receipt receipt,JournalStore.Recovery recovery,Kind kind) {
         boolean inventory() { return kind==Kind.CONTAINER; }
         boolean door() { return kind==Kind.DOOR; }
+        boolean chestShell() { return kind==Kind.CHEST_SHELL; }
     }
 
     private final STEMCraftAPI api;
@@ -44,8 +45,7 @@ final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
 
     @Override public void finish(UUID id,Plan plan) {
         world.save(true);
-        var access=new JournalPlacementRollback(world);
-        if (plan.changes().stream().anyMatch(change->!change.replacement().equals(access.read(change.cell()))))
+        if (!matchesSaved(world,kind(plan.changes()),plan.changes()))
             throw new IllegalStateException("The saved block states changed. Recovery stays locked.");
         var receipt=new Receipt(id,world.getUID(),System.currentTimeMillis(),actor,player,mode);
         if (!api.database().transaction(c -> {
@@ -75,6 +75,7 @@ final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
         if (changes.stream().allMatch(change -> supported(change.expected(),change.replacement()))) return Kind.TILE;
         if (pairedContainers(changes)) return Kind.CONTAINER;
         if (pairedDoors(changes)) return Kind.DOOR;
+        if (changes.size()==1 && JournalEmptyChest.restoration(changes.getFirst())) return Kind.CHEST_SHELL;
         return null;
     }
 
@@ -106,6 +107,21 @@ final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
         return from.block().equals(to.block()) && WorldEditTileSnapshot.sameSupportedTile(from.block(),from.items(),to.items());
     }
 
+    private static boolean matchesSaved(World world,Kind kind,List<Change> changes) {
+        if (kind==null) return false;
+        var access=new JournalPlacementRollback(world);
+        for (var change:changes) {
+            var cell=change.cell();
+            if (!change.replacement().equals(access.read(cell))) return false;
+            if (kind==Kind.CHEST_SHELL) {
+                var state=world.getBlockAt(cell.x(),cell.y(),cell.z()).getState();
+                if (!JournalEmptyChest.ordinary(state) || !(state instanceof org.bukkit.block.Chest chest)
+                    || !chest.getInventory().getViewers().isEmpty()) return false;
+            }
+        }
+        return true;
+    }
+
     private static JournalStore.Change change(int x,int y,int z,String before,String after) {
         var from=JournalInventoryState.decode(before); var to=JournalInventoryState.decode(after);
         return new JournalStore.Change(x,y,z,from.block(),to.block(),from.items(),to.items(),false);
@@ -125,15 +141,15 @@ final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
         if (recovery==null || recovery.drops()!=0 || recovery.player()!=null || recovery.plainAfterOperation()!=null
             || recovery.cells().isEmpty() || recovery.cells().size()>JournalRollbackExecutor.MAX_CHANGES)
             throw new IllegalArgumentException("No supported saved block entity rollback. Recovery stays locked.");
-        var kind=kind(recovery.cells().stream().map(row ->
-            new Change(new Cell(world.getUID(),row.x(),row.y(),row.z()),row.expected(),row.replacement())).toList());
+        var changes=recovery.cells().stream().map(row ->
+            new Change(new Cell(world.getUID(),row.x(),row.y(),row.z()),row.expected(),row.replacement())).toList();
+        var kind=kind(changes);
         if (kind==null)
-            throw new IllegalArgumentException("The recovery does not describe a verified tile, container pair or door.");
+            throw new IllegalArgumentException("The recovery does not describe a verified tile, container pair, door or empty chest.");
         var receipt=receipt(api,world);
         if (receipt==null || !receipt.intent().equals(recovery.id()))
             throw new IllegalArgumentException("This tile rollback has no confirmed saved outcome. Recovery stays locked.");
-        var access=new JournalPlacementRollback(world);
-        if (recovery.cells().stream().anyMatch(row -> !row.replacement().equals(access.read(new Cell(world.getUID(),row.x(),row.y(),row.z())))))
+        if (!matchesSaved(world,kind,changes))
             throw new IllegalArgumentException("Restored block data is unavailable or no longer matches the saved outcome.");
         return new Candidate(receipt,recovery,kind);
     }
@@ -150,6 +166,7 @@ final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
                 case TILE -> "journal-tile-reconciled";
                 case CONTAINER -> "journal-container-reconciled";
                 case DOOR -> "journal-door-reconciled";
+                case CHEST_SHELL -> "journal-chest-shell-reconciled";
             },List.of());
             deleteReceipt(c,r.intent());
             try (var cells=c.prepareStatement("DELETE FROM world_journal_recovery_cells WHERE intent=?");
