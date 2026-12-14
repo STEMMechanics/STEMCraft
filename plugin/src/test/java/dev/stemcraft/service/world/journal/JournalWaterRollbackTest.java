@@ -40,6 +40,20 @@ class JournalWaterRollbackTest {
             JournalWaterRollback.plan(rows,rows,CAUSE,live::get).changes());
     }
 
+    @Test void directionalWallTorchesRestoreExactFacingButReclaimTheirActualItem() {
+        String wall="minecraft:wall_torch[facing=west]";
+        assertEquals(org.bukkit.Material.TORCH,JournalWaterRollback.washoutDrop(wall));
+        assertEquals(org.bukkit.Material.SOUL_TORCH,JournalWaterRollback.washoutDrop(
+            "minecraft:soul_wall_torch[facing=north]"));
+        assertNull(JournalWaterRollback.washoutDrop("minecraft:redstone_wall_torch[facing=west,lit=true]"));
+        assertNull(JournalWaterRollback.washoutDrop("minecraft:wall_torch[facing=up]"));
+        var proved=new JournalStore.Entry(2,2,WORLD,102,null,null,JournalWaterRollback.WASHOUT_DROP,
+            new JournalStore.Change(FLOW.x(),FLOW.y(),FLOW.z(),wall,LEVEL3,null,null,true),CAUSE);
+        var rows=List.of(row(1,CAUSE,"bucket-empty",ROOT,AIR,SOURCE),proved);
+        assertEquals(List.of(new Change(ROOT,SOURCE,AIR),new Change(FLOW,LEVEL3,wall)),
+            JournalWaterRollback.plan(rows,rows,CAUSE,Map.of(ROOT,SOURCE,FLOW,LEVEL3)::get).changes());
+    }
+
     @Test void onlyStatelessSupportedWashoutsCanRecreateAOneItemBlock() {
         assertTrue(JournalWaterRollback.washable("minecraft:torch"));
         assertTrue(JournalWaterRollback.washable("minecraft:poppy"));

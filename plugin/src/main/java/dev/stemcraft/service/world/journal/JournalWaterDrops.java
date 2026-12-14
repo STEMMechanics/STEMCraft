@@ -19,18 +19,20 @@ final class JournalWaterDrops {
     private static final int MAX_PROOFS=1024;
     private static final int TTL_TICKS=4800;
     private record Key(UUID spill,JournalWaterOrigins.Cell cell) {}
-    private record Pending(UUID marker,JournalWaterOrigins.Cell source,Material material,int tick) {}
+    private record Pending(UUID marker,JournalWaterOrigins.Cell source,String blockData,Material material,int tick) {}
     record Proof(UUID spill,JournalWaterOrigins.Cell cell,UUID entity,Material material,int tick) {}
 
     private final HashMap<Key,Pending> pending=new HashMap<>();
     private final HashMap<Key,Proof> proofs=new HashMap<>();
 
-    void expect(UUID spill,JournalWaterOrigins.Cell cell,JournalWaterOrigins.Cell source,Material material,int tick) {
+    void expect(UUID spill,JournalWaterOrigins.Cell cell,JournalWaterOrigins.Cell source,String blockData,int tick) {
+        var material=JournalWaterRollback.washoutDrop(blockData);
+        if (material==null) return;
         pending.values().removeIf(p -> p.tick()!=tick);
         proofs.values().removeIf(p -> Integer.toUnsignedLong(tick-p.tick())>TTL_TICKS);
         var key=new Key(spill,cell);
         if (pending.size()<MAX_PROOFS && proofs.size()<MAX_PROOFS && !proofs.containsKey(key))
-            pending.putIfAbsent(key,new Pending(UUID.randomUUID(),source,material,tick));
+            pending.putIfAbsent(key,new Pending(UUID.randomUUID(),source,blockData,material,tick));
     }
 
     void breaking(BlockBreakBlockEvent event,JournalWaterOrigins.Cell cell,JournalWaterOrigins.Cell source,int tick) {
@@ -38,7 +40,7 @@ final class JournalWaterDrops {
         for (var entry:pending.entrySet()) {
             var expectation=entry.getValue();
             if (!entry.getKey().cell().equals(cell) || !expectation.source().equals(source) || expectation.tick()!=tick
-                || expectation.material()!=event.getBlock().getType()) continue;
+                || !expectation.blockData().equals(event.getBlock().getBlockData().getAsString())) continue;
             if (!plainDrop(event.getDrops().getFirst(),expectation.material())) return;
             var tagged=event.getDrops().getFirst().clone();
             if (tagged.editPersistentDataContainer(data -> data.set(MARKER,PersistentDataType.STRING,expectation.marker().toString())))

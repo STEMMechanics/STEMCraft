@@ -30,6 +30,8 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
         "minecraft:poppy","minecraft:blue_orchid","minecraft:allium","minecraft:azure_bluet","minecraft:red_tulip",
         "minecraft:orange_tulip","minecraft:white_tulip","minecraft:pink_tulip","minecraft:oxeye_daisy",
         "minecraft:cornflower","minecraft:lily_of_the_valley");
+    private static final Pattern WALL_TORCH=Pattern.compile(
+        "minecraft:(wall_torch|soul_wall_torch)\\[facing=(north|east|south|west)\\]");
     private static final Pattern WATER = Pattern.compile("minecraft:water\\[level=([0-9]|1[0-5])\\]");
     private static final Pattern SLAB=Pattern.compile("minecraft:[a-z0-9_]+_slab\\[type=(top|bottom),waterlogged=(true|false)\\]");
     private static final Pattern STAIRS=Pattern.compile(
@@ -97,7 +99,15 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
         return "minecraft:air".equals(data) || "minecraft:cave_air".equals(data) || "minecraft:void_air".equals(data);
     }
 
-    static boolean washable(String state) { return state!=null && WASHABLE.contains(state); }
+    static boolean washable(String state) { return washoutDrop(state)!=null; }
+
+    static Material washoutDrop(String state) {
+        if (state==null) return null;
+        if (WASHABLE.contains(state)) return Material.matchMaterial(state);
+        var wall=WALL_TORCH.matcher(state);
+        if (!wall.matches()) return null;
+        return "wall_torch".equals(wall.group(1)) ? Material.TORCH : Material.SOUL_TORCH;
+    }
 
     static int level(String data) {
         if ("minecraft:water".equals(data)) return 0;

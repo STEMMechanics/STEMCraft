@@ -744,7 +744,7 @@ public final class WorldJournal {
                 action=JournalWaterRollback.WASHOUT;
             } else {
                 action=JournalWaterRollback.WASHOUT_DROP;
-                waterDrops.expect(attributed.chain(),waterCell(target),waterCell(source),target.getType(),Bukkit.getCurrentTick());
+                waterDrops.expect(attributed.chain(),waterCell(target),waterCell(source),target.getBlockData().getAsString(),Bukkit.getCurrentTick());
             }
         }
         observeWater(attributed,action,target);
@@ -1998,7 +1998,7 @@ public final class WorldJournal {
                 && c.cell().z()==cell.z() && change.before().equals(c.replacement())))
                 throw new IllegalArgumentException("A recorded washout no longer matches the planned restoration.");
             var drop=waterDrops.proof(cause,cell,Bukkit.getCurrentTick());
-            if (drop==null || !drop.material().getKey().toString().equals(change.before())
+            if (drop==null || drop.material()!=JournalWaterRollback.washoutDrop(change.before())
                 || JournalWaterDrops.live(drop,world)==null || !entities.add(drop.entity()))
                 throw new IllegalArgumentException("An original washout drop was collected, merged or is no longer available.");
             drops.add(drop);
