@@ -61,6 +61,27 @@ class JournalPlacementRollbackTest {
         }
     }
 
+    @Test void explicitBlockRepairExcludesInventoriesAndNeverEnablesImplicitSurvivalRollback() {
+        String log="minecraft:birch_log[axis=x]",air="minecraft:air";
+        for (String action:List.of("break","explosion",JournalEmptyChest.NO_DROPS_EXPLOSION)) {
+            var eligible=row(action,log,air,true);
+            assertTrue(JournalPlacementRollback.blocksOnly(eligible));
+            assertFalse(JournalPlacementRollback.reversible(eligible));
+            assertFalse(JournalPlacementRollback.blocksOnly(row(action,log,air,false)));
+            assertFalse(JournalPlacementRollback.blocksOnly(row(action,log,"minecraft:stone",true)));
+            assertFalse(JournalPlacementRollback.blocksOnly(row(action,"minecraft:chest",air,true)));
+            assertFalse(JournalPlacementRollback.blocksOnly(new JournalStore.Entry(1,1,ID,1,"Alex","SURVIVAL",action,
+                new JournalStore.Change(4,60,4,log,air,new byte[]{42},null,true))));
+        }
+        var witness=new JournalStore.Entry(1,1,ID,1,"Alex","SURVIVAL",JournalSurvivalBreak.ACTION,
+            new JournalStore.Change(4,60,4,log,air,null,null,true),UUID.randomUUID());
+        assertTrue(JournalPlacementRollback.blocksOnly(witness));
+        assertFalse(JournalPlacementRollback.blocksOnly(row(JournalSurvivalBreak.ACTION,log,air,true)));
+        assertFalse(JournalPlacementRollback.blocksOnly(row("container-transfer",log,air,true)));
+        assertTrue(JournalPlacementRollback.undoable(row(JournalPlacementRollback.BLOCK_ONLY_ACTION,log,air,false)));
+        assertFalse(JournalPlacementRollback.undoable(row("journal-survival-break-rollback",log,air,false)));
+    }
+
     @Test void explicitUndoOnlyAcceptsCompletedPlainBlockRollbacks() {
         assertTrue(JournalPlacementRollback.undoable(row("journal-rollback","minecraft:stone","minecraft:air",false)));
         assertFalse(JournalPlacementRollback.undoable(row("place","minecraft:stone","minecraft:air",true)));

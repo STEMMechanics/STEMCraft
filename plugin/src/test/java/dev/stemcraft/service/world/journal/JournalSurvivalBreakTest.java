@@ -87,6 +87,15 @@ class JournalSurvivalBreakTest {
         assertTrue(JournalSurvivalBreak.expectedDrop("minecraft:deepslate","minecraft:cobbled_deepslate"));
     }
 
+    @Test void orientedBlocksKeepTheirOriginalStateButDropsArePlainMaterials() {
+        assertTrue(JournalSurvivalBreak.expectedDrop("minecraft:birch_log[axis=x]","minecraft:birch_log"));
+        assertTrue(JournalSurvivalBreak.expectedDrop("minecraft:deepslate[axis=z]","minecraft:cobbled_deepslate"));
+        assertTrue(JournalSurvivalBreak.expectedDrop("minecraft:light_blue_wool","minecraft:light_blue_wool"));
+        assertFalse(JournalSurvivalBreak.expectedDrop("minecraft:oak_log[axis=bad]","minecraft:oak_log"));
+        assertFalse(JournalSurvivalBreak.expectedDrop("minecraft:birch_log[axis=y]","minecraft:oak_log"));
+        assertFalse(JournalSurvivalBreak.expectedDrop("minecraft:chest","minecraft:chest"));
+    }
+
     @Test void rejectsExperienceLateOrMultipleDropsAndSameTickCompetingBreaks() {
         var witness=new JournalSurvivalBreak();
         var f=fixture();

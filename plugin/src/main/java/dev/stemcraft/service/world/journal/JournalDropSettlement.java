@@ -68,13 +68,14 @@ final class JournalDropSettlement implements JournalRollbackExecutor.Journal {
 
     static Candidate preview(STEMCraftAPI api,JournalStore store,World world) {
         var recovery=store.recovery(world.getUID());
-        if (recovery==null || recovery.drops()!=1 || recovery.player()!=null || recovery.cells().size()!=1)
+        if (recovery==null || recovery.player()!=null || recovery.drops()<1
+            || recovery.drops()>JournalPlainRecovery.MAX_BUILD_CHANGES || recovery.cells().size()!=recovery.drops())
             throw new IllegalArgumentException("No supported saved item rollback. Recovery stays locked.");
         var value=new Receipt[1];
         var items=new ArrayList<UUID>();
         if (!api.database().transaction(c -> {
             value[0]=read(c,world.getUID());
-            if (value[0]!=null) try (var q=c.prepareStatement("SELECT entity FROM world_journal_recovery_drops WHERE intent=?")) {
+            if (value[0]!=null) try (var q=c.prepareStatement("SELECT entity FROM world_journal_recovery_drops WHERE intent=? ORDER BY entity")) {
                 q.setString(1,value[0].intent().toString());
                 try(var rows=q.executeQuery()) { while(rows.next()) items.add(UUID.fromString(rows.getString(1))); }
             }
@@ -104,7 +105,7 @@ final class JournalDropSettlement implements JournalRollbackExecutor.Journal {
                  var header=c.prepareStatement("DELETE FROM world_journal_recovery WHERE id=? AND world=?")) {
                 items.setString(1,r.intent().toString()); cells.setString(1,r.intent().toString());
                 header.setString(1,r.intent().toString()); header.setString(2,r.world().toString());
-                if (items.executeUpdate()!=1 || cells.executeUpdate()!=1 || header.executeUpdate()!=1)
+                if (items.executeUpdate()!=expected.originalDrops().size() || cells.executeUpdate()!=expected.recovery().cells().size() || header.executeUpdate()!=1)
                     throw new SQLException("The item recovery record changed.");
             }
         })) throw new IllegalStateException("Could not record the recovered item outcome. Lock stays.");

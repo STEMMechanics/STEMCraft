@@ -12,7 +12,8 @@ import org.bukkit.plugin.java.JavaPlugin;
 public final class CoreProtectMobRevivalReference extends JavaPlugin implements Listener {
     private static final boolean COLLECT=Boolean.getBoolean("journal.mob.collected");
     private World world;
-    private Sheep sheep;
+    private Animals victim;
+    private static final boolean HORSE=Boolean.getBoolean("journal.mob.horse");
     private EntitySnapshot alive;
     private final List<UUID> observedDrops=new ArrayList<>();
     private int loot, xp;
@@ -39,13 +40,20 @@ public final class CoreProtectMobRevivalReference extends JavaPlugin implements 
         nms.connection.handleAcceptPlayerLoad(new net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket());
         if (COLLECT) { level.addNewPlayer(nms); nms.setNoGravity(true); }
         var at=new Location(world,6.5,200,6.5);
-        sheep=world.spawn(at,Sheep.class,c->{c.customName(net.kyori.adventure.text.Component.text("Clover")); c.setAI(false); c.setHealth(4); c.setColor(DyeColor.RED);});
-        sheep.damage(20,attacker);
+        if (HORSE) {
+            victim=world.spawn(at,Horse.class,c->{
+                c.setAdult(); c.setAgeLock(true); c.setOwner(attacker);
+                c.customName(net.kyori.adventure.text.Component.text("Clover"));
+                c.setAI(false); c.setHealth(4); c.setColor(Horse.Color.CHESTNUT); c.setStyle(Horse.Style.WHITE_DOTS);
+                c.setJumpStrength(0.72);
+            });
+        } else victim=world.spawn(at,Sheep.class,c->{c.customName(net.kyori.adventure.text.Component.text("Clover")); c.setAI(false); c.setHealth(4); c.setColor(DyeColor.RED);});
+        victim.damage(20,attacker);
         nms.setPos(14.5,230,14.5);
         Bukkit.getScheduler().runTaskLater(this,()->check(()->{
             var items=world.getNearbyEntities(at,4,3,4).stream().filter(e->e instanceof Item).map(Entity::getUniqueId).toList();
             var orbs=world.getNearbyEntities(at,4,3,4).stream().filter(e->e instanceof ExperienceOrb).map(e->(ExperienceOrb)e).toList();
-            require(alive!=null && sheep.isDead(),"Need native loot and XP");
+            require(alive!=null && victim.isDead(),"Need native loot and XP");
             if (COLLECT) {
                 var first=(Item)Bukkit.getEntity(items.getFirst());
                 var stack=first.getItemStack().clone();
@@ -60,12 +68,15 @@ public final class CoreProtectMobRevivalReference extends JavaPlugin implements 
             require(Bukkit.dispatchCommand(Bukkit.getConsoleSender(),
                 "co rollback u:DeathFixture t:5m r:#"+world.getName()+" a:kill"),"CoreProtect command not dispatched");
             Bukkit.getScheduler().runTaskLater(this,()->check(()->{
-                var restored=world.getNearbyEntities(at,4,3,4).stream().filter(e->e instanceof Sheep && !e.isDead())
-                    .map(e->(Sheep)e).toList();
-                require(restored.size()==1,"CoreProtect did not restore exactly one sheep");
+                var restored=world.getNearbyEntities(at,4,3,4).stream().filter(e->e.getType()==victim.getType() && !e.isDead())
+                    .map(e->(Animals)e).toList();
+                require(restored.size()==1,"CoreProtect did not restore exactly one animal");
                 var result=restored.getFirst();
+                if(result instanceof Horse horse)
+                    getLogger().info("CP_HORSE_OWNER_MATCH="+attacker.getUniqueId().equals(horse.getOwnerUniqueId())
+                        +" style="+horse.getStyle()+" jump="+horse.getJumpStrength()+" ageLock="+horse.getAgeLock());
                 getLogger().info("CP_MOB_REVIVAL_NATIVE_REFERENCE name="+result.customName()+" hp="+result.getHealth()
-                    +" colour="+result.getColor()+" AI="+result.hasAI()
+                    +" colour="+(result instanceof Horse horse ? horse.getColor() : ((Sheep)result).getColor())+" AI="+result.hasAI()
                     +" startingDrops="+items.size()+" startingOrbs="+orbs.size()+" originalDropsRemaining="+items.stream().filter(i->Bukkit.getEntity(i)!=null).count()
                     +" originalOrbsRemaining="+orbs.stream().filter(Entity::isValid).count());
                 if (COLLECT) getLogger().info("CP_COLLECT_AFTER "+attacker.getInventory().getItem(2)+" XP="+attacker.getTotalExperience());
@@ -76,26 +87,26 @@ public final class CoreProtectMobRevivalReference extends JavaPlugin implements 
     }
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
     public void before(EntityDamageEvent e) {
-        if(e.getEntity()!=sheep) return;
-        getLogger().info("DAMAGE health="+sheep.getHealth()+" final="+e.getFinalDamage());
-        alive=sheep.createSnapshot();
+        if(e.getEntity()!=victim) return;
+        getLogger().info("DAMAGE health="+victim.getHealth()+" final="+e.getFinalDamage());
+        alive=victim.createSnapshot();
     }
     @EventHandler(priority=EventPriority.NORMAL,ignoreCancelled=true)
     public void death(EntityDeathEvent e) {
-        if(e.getEntity()!=sheep) return;
-        if (COLLECT) e.setDroppedExp(3);
+        if(e.getEntity()!=victim) return;
+        if (COLLECT || HORSE) e.setDroppedExp(3);
         loot=e.getDrops().size(); xp=e.getDroppedExp();
         getLogger().info("DEATH loot="+loot+" xp="+xp);
     }
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
     public void drop(EntityDropItemEvent e) {
-        if(e.getEntity()!=sheep) return;
+        if(e.getEntity()!=victim) return;
         observedDrops.add(e.getItemDrop().getUniqueId());
         getLogger().info("DROP "+e.getItemDrop().getUniqueId()+" "+e.getItemDrop().getItemStack());
     }
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
     public void add(com.destroystokyo.paper.event.entity.EntityAddToWorldEvent e) {
-        if(e.getEntity() instanceof ExperienceOrb x && sheep!=null)
+        if(e.getEntity() instanceof ExperienceOrb x && victim!=null)
             getLogger().info("ORB "+x.getUniqueId()+" xp="+x.getExperience()+" source="+x.getSourceEntityId()+" trigger="+x.getTriggerEntityId());
     }
     private static void require(boolean condition,String label){if(!condition)throw new IllegalStateException(label);}

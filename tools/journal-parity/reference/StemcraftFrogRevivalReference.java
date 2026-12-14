@@ -19,8 +19,10 @@ import java.sql.*;
 import java.util.*;
 
 public final class StemcraftFrogRevivalReference extends JavaPlugin {
+    private static final boolean HORSE=Boolean.getBoolean("journal.mob.horse");
     private static final boolean PANDA=Boolean.getBoolean("journal.mob.panda");
-    private static final Class<? extends org.bukkit.entity.Animals> SPECIES=PANDA
+    private static final Class<? extends org.bukkit.entity.Animals> SPECIES=HORSE
+        ? org.bukkit.entity.Horse.class : PANDA
         ? org.bukkit.entity.Panda.class : org.bukkit.entity.Frog.class;
     private World world;
     private WorldJournal journal;
@@ -119,11 +121,23 @@ public final class StemcraftFrogRevivalReference extends JavaPlugin {
                 panda.setMainGene(cold ? org.bukkit.entity.Panda.Gene.NORMAL : org.bukkit.entity.Panda.Gene.BROWN);
                 panda.setHiddenGene(org.bukkit.entity.Panda.Gene.BROWN);
             }
+            if (animal instanceof org.bukkit.entity.Horse horse) {
+                horse.setOwner(player);
+                horse.setColor(cold ? org.bukkit.entity.Horse.Color.GRAY : org.bukkit.entity.Horse.Color.CHESTNUT);
+                horse.setStyle(cold ? org.bukkit.entity.Horse.Style.BLACK_DOTS : org.bukkit.entity.Horse.Style.WHITE_DOTS);
+                horse.setJumpStrength(cold ? 0.83 : 0.72);
+            }
             animal.setHealth(4);
             animal.customName(named);
         });
         var before=JournalMobDeath.passiveState(original);
-        check(before!=null && (PANDA ? before.panda().hidden()==org.bukkit.entity.Panda.Gene.BROWN
+        if (HORSE) {
+            check(before!=null && player.getUniqueId().equals(before.horse().owner()),"Missing owner or ordinary horse state");
+            var inventory=((org.bukkit.entity.Horse)original).getInventory();
+            inventory.setSaddle(new org.bukkit.inventory.ItemStack(Material.SADDLE));
+            check(JournalMobDeath.passiveState(original)==null,"Saddled horse accepted");
+            inventory.setSaddle(null);
+        } else check(before!=null && (PANDA ? before.panda().hidden()==org.bukkit.entity.Panda.Gene.BROWN
             : before.frog().equals(((org.bukkit.entity.Frog)original).getVariant().getKey())),"Unexpected witness: "+before);
         original.damage(25,player);
         ((org.bukkit.craftbukkit.entity.CraftPlayer)player).getHandle().setPos(14.5,Y+30,14.5);
@@ -151,6 +165,8 @@ public final class StemcraftFrogRevivalReference extends JavaPlugin {
                         if (spawn.getSpawnReason()==org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.CUSTOM
                             && spawn.getEntity() instanceof org.bukkit.entity.Panda panda)
                             panda.setHiddenGene(org.bukkit.entity.Panda.Gene.NORMAL);
+                        if (spawn.getSpawnReason()==org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.CUSTOM
+                            && spawn.getEntity() instanceof org.bukkit.entity.Horse horse) horse.setOwner(null);
                     },this,false);
             }
             execute("audit","entity-revive-confirm","world:"+world.getName(),token);
@@ -160,19 +176,19 @@ public final class StemcraftFrogRevivalReference extends JavaPlugin {
                 check(replacements.isEmpty() && orbs.stream().allMatch(org.bukkit.entity.Entity::isValid)
                     && store.recovery(world.getUID())!=null && messages.stream().anyMatch(m->m.contains("passive mob changed during spawn")),
                     "A changed animal was revived or its XP was changed.");
-                getLogger().info(PANDA?"STEM_PANDA_CHANGED_GENE_REFUSED":"STEM_FROG_REVIVAL_CHANGED_VARIANT_REFUSED");
+                getLogger().info(HORSE?"STEM_HORSE_CHANGED_OWNER_REFUSED":PANDA?"STEM_PANDA_CHANGED_GENE_REFUSED":"STEM_FROG_REVIVAL_CHANGED_VARIANT_REFUSED");
             } else if(scenario==2) {
                 check(replacements.isEmpty() && messages.stream().anyMatch(line->line.contains("Nothing restored")),messages.toString());
-                getLogger().info(PANDA?"STEM_PANDA_MISSING_ORB_REFUSED":"STEM_FROG_REVIVAL_MISSING_ORB_REFUSED");
+                getLogger().info(HORSE?"STEM_HORSE_MISSING_ORB_REFUSED":PANDA?"STEM_PANDA_MISSING_ORB_REFUSED":"STEM_FROG_REVIVAL_MISSING_ORB_REFUSED");
             } else {
                 check(replacements.size()==1 && !replacements.getFirst().getUniqueId().equals(original.getUniqueId())
-                    && orbs.stream().noneMatch(org.bukkit.entity.Entity::isValid),"Need one frog and no original XP: "+messages);
+                    && orbs.stream().noneMatch(org.bukkit.entity.Entity::isValid),"Need one animal and no original XP: "+messages);
                 var restored=SPECIES.cast(replacements.getFirst());
                 check(before.equals(JournalMobDeath.passiveState(restored)),"Age, lock, variant, name, AI or health changed");
                 check(store.recovery(world.getUID())==null && store.entities(world.getUID(),null,null,null,null,20).stream()
                     .anyMatch(e -> e.action().equals("entity-revive-complete") && e.entity().equals(restored.getUniqueId())),
                     "Durable completion missing");
-                getLogger().info(PANDA?"STEM_PANDA_REVIVAL_NATIVE_PASS "+before.panda():"STEM_FROG_REVIVAL_NATIVE_PASS "+(cold?"COLD":"WARM")+" exact age/lock/variant/name/AI/health; XP reclaimed");
+                getLogger().info(HORSE?"STEM_HORSE_REVIVAL_NATIVE_PASS "+before.horse():PANDA?"STEM_PANDA_REVIVAL_NATIVE_PASS "+before.panda():"STEM_FROG_REVIVAL_NATIVE_PASS "+(cold?"COLD":"WARM")+" exact age/lock/variant/name/AI/health; XP reclaimed");
             }
             done.run();
         }),100);

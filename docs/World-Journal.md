@@ -28,12 +28,12 @@ Rollback commands preview first. For example, `/world audit rollback since:30m r
 
 In-game audit results have **View** and, when supported, **Preview** links. **Confirm** only applies the specific preview the link came from; old links cannot confirm newer previews. The console uses the same typed commands without click links.
 
-With `world-journal.rollback-enabled: true`, an authorised administrator can confirm their own preview in the same world within five minutes using `/world audit confirm world:survival`. The command refuses stale histories or changed blocks and will not run with legacy recording active. Rollback only covers the current uninterrupted recording period. A batch of ordinary building blocks can change up to 256 positions. Other general rollback batches still have a 12-position limit. The in-game preview shows the total and the first 12 positions. Use a smaller radius or a shorter timeframe for a closer look. The console lists every position.
+With `world-journal.rollback-enabled: true`, an authorised administrator can confirm their own preview in the same world within five minutes using `/world audit confirm world:survival`. The command refuses stale histories or changed blocks and will not run with legacy recording active. Rollback only covers the current uninterrupted recording period. If a timeframe starts earlier, the preview can narrow it to the current session only when there are no matching earlier rows. The preview reports that boundary. A batch of ordinary building blocks can change up to 256 positions. Other general rollback batches still have a 12-position limit. The in-game preview shows the total and the first 12 positions. Use a smaller radius or a shorter timeframe for a closer look. The console lists every position.
 
 - Ordinary building blocks include all colours of wool, concrete, terracotta and stained glass, planks, logs and a selection of masonry and mineral blocks. Log orientation is preserved. Concrete powder, connected shapes and containers do not qualify for this larger batch.
-- Block rollback covers ordinary placements, Creative breaks and specific simple fire or water changes (for example, replacing a plain burned block or removing a remaining isolated fluid block). It will not replay physics, refill water, restore entities, or refund items. Most Survival breaks and blocks with special data stay read-only; exact one-drop plain breaks use the separate reclaim command.
+- Block rollback covers ordinary placements, Creative breaks and specific simple fire or water changes (for example, replacing a plain burned block or removing a remaining isolated fluid block). It will not replay physics, refill water, restore entities, or refund items. For Survival damage, choose how to handle the drops as described below.
 - Inventory rollback covers exactly one isolated transfer between two supported block containers, selected with `operation:<number>`. It checks both live snapshots, rejects open or changed containers, and requires one identical stack type to balance across both endpoints. It removes the items from the receiving side first, then restores the source. Use `/world audit inventory operation:<number>` for one verified Survival shift-click between an online player and one ordinary single chest, or one exact number-key or offhand swap (one side may initially be empty). Both shift-click directions are supported, while both inventories are unchanged and the original player is in the same session with the chest closed. The witness is limited to five minutes and is not retained across restart. One exact whole-stack chest withdrawal via an empty cursor is also supported if a normal player close places the whole stack into one empty or matching partially filled main slot. Split returns, intervening clicks, non-player closes, other cursor actions, ground pickups, offline players, multi-inventory chains and same-tick collisions remain unsupported.
-- Use `/world audit undo operation:<number>` to preview reversing a completed plain-block rollback from the current recording session. It still needs the normal confirmation and refuses if newer history affected any selected cell. Rollbacks involving inventories, drops, fluids or tile metadata are not undoable with this command.
+- Use `/world audit undo operation:<number>` to preview reversing a completed plain-block rollback from the current recording session. It still needs the normal confirmation and refuses if newer history affected any selected cell. Block-only repairs are undoable. Repairs that reclaim items, or involve inventories, fluids or tile metadata, cannot be undone with this command.
 - A checkpoint rewind refuses apply if any of its operations would be skipped. Bare World Record and legacy minigame rollback still use the original snapshot service.
 
 
@@ -71,15 +71,23 @@ A piston stroke is journaled as one audit operation after its base, head, moved 
 Use an operation number marked `[water chain]` in the audit log with `/world audit water operation:<number> [world:<name>]`, then review and confirm it as usual. The preview includes the bucket source, observed spread and level changes linked to it, only when the entire affected area can be returned to its original dry state. It refuses mixed or pre-existing water, unattached damage, later edits, unloaded edges, past recording sessions and spills over 256 positions. It can restore a plain floor torch or supported single-block flower. Crops, special block data and multi-block plants stay unsupported. With block drops enabled, the original drop must still exist without merging, pickup or alteration, and the proof is valid for up to four minutes in the same recording session. It does not refill the bucket or support lava. The same external editor safeguards apply.
 
 
-### Roll back an ordinary Survival break
+### Repair Survival and explosion damage
 
-Use `/world audit reclaim operation:<number>` on a recent verified plain-block break with a single ordinary item drop and no XP. The event must match the expected original material/drop pair and safe plain neighbors; its preview binds the exact Paper drop entity. Confirm reclaims only that entity and restores the original block. A picked-up, merged, unloaded, missing or changed drop, newer block activity or unsafe surroundings cause refusal. It does not refund tool durability or recreate a drop.
+Start with `/world audit rollback player:Alex since:5m radius:12`. A selection made up entirely of recent, individually witnessed Survival breaks can restore up to 256 ordinary building blocks. The preview shows how many original loose drops will be reclaimed. Each break must have one distinct, unchanged drop and no XP. If a drop disappears or is replaced between preview and confirmation, the entire batch is refused. Drop evidence lasts up to 4,800 ticks.
+
+For block repair alone, explicitly add `drops:keep`. Examples include `/world audit rollback player:Alex since:5m radius:12 drops:keep` and `/world audit rollback action:explosion since:5m radius:12 drops:keep`. Confirm only after reviewing the affected positions and skipped operations.
+
+**Keeping drops can leave extra materials.** As in a CoreProtect block rollback, this restores ordinary blocks even when drops have been collected. It leaves ground items, XP, chest contents and player inventories alone. It cannot restore block entities, containers or unsupported shapes. An explosion is selected as a whole, so a radius that cuts through its footprint or an unsupported block can exclude the entire operation. Use `action:explosion-no-drops` for zero-yield explosions.
+
+### Reclaim one original drop
+
+Use `/world audit reclaim operation:<number>` on a recent verified plain-block break with a single ordinary item drop and no XP. The event must match the expected original material/drop pair and safe surroundings; its preview binds the exact Paper drop entity. Confirm reclaims only that entity and restores the original block. A picked-up, merged, unloaded, missing or changed drop, newer block activity or unsafe surroundings cause refusal. It does not refund tool durability or recreate a drop.
 
 ### Roll back one source in a confined pool
 
 Use `/world audit basin operation:<number> [world:<name>]` with the bucket operation for the source to remove, or use **Basin** on that operation's audit page. Preview first, then confirm while the placements are recent (within two minutes of capture). It keeps the other recorded bucket sources and adjusts or dries only affected water cells.
 
-This supports up to 32 cells in a single-level enclosed pool, including branches, with two to four directly observed bucket sources, an unchanged plain floor and walls, and air or a plain full-block roof directly above. The journal verifies that each wet cell started dry and that the live levels match the recorded sources. It does not reconstruct open terrain, waterfalls, unrecorded or converted sources, washouts, or waterlogged blocks. Breaching a wall, water entering through the roof, or losing history invalidates the confirmation.
+This supports up to 32 cells in a flat enclosed pool with two to four recorded bucket sources, or a stepped channel with one top and one bottom source. Each upper run must be straight and have a single outlet. One or two consecutive one-block falls are supported. The journal checks the floor, walls, roof, original dry cells and live water levels against the recorded sources. Open terrain, unrecorded or converted sources, washouts and waterlogged blocks are outside this basin command. Breaching a wall, water entering through the roof, or losing history invalidates the confirmation.
 
 ### Roll back a verified vine, fire, or falling-block incident
 
@@ -109,10 +117,10 @@ cancelled spawn. Confirm to finish its audit record. This does not spawn a
 mob, remove loot or change blocks. If the outcome cannot be proved, the
 recovery record remains locked for inspection instead of replaying the restore.
 
-The same recovery command can finish the audit of a saved single-block
-Survival reclaim after a failed audit write. It requires that the restored
-block still matches and that the original item entity is absent. It never
-recreates or reclaims the item again.
+The same recovery command can finish the audit of a saved Survival reclaim
+after a failed audit write. It requires a saved receipt, an exact match for
+every restored block and the absence of every recorded original item entity.
+It never recreates or reclaims an item during recovery.
 
 A verified transfer can include either one ordinary chest or a native
 double chest shift-click. A double-chest preview includes both physical
@@ -128,6 +136,11 @@ A recently killed, eligible tamed wolf or cat can be restored to its
 original owner even when the killer was another player. The command
 requires the original tame state and uncollected rewards to be verifiable;
 custom data, armour or an owner change during spawn causes refusal.
+
+Adult tamed horses must have an empty inventory, no riders and no active
+interaction. The journal verifies the original owner, coat, markings,
+domestication, jump strength, speed, health, age, name and AI. Saddled or
+equipped horses are excluded.
 
 For a supported FAWE block entity, the recovery preview can also finish
 the audit of a saved result after an interruption. It rechecks the exact

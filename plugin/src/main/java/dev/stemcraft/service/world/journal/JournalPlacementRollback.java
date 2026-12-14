@@ -35,10 +35,16 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
     private static final int[][] NEIGHBORS = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
     private final World world;
 
-    JournalPlacementRollback(World world) { this.world = world; }
+    private final boolean keepDrops;
+
+    JournalPlacementRollback(World world) { this(world,false); }
+    JournalPlacementRollback(World world,boolean keepDrops) {
+        this.world=world;
+        this.keepDrops=keepDrops;
+    }
 
     static boolean observedBlockAction(String action) {
-        return action.equals("place") || action.equals("break") || action.equals("bucket-empty")
+        return explosion(action) || action.equals("place") || action.equals("break") || action.equals("bucket-empty")
             || action.equals("grow") || NATURAL.contains(action);
     }
 
@@ -56,10 +62,33 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
 
     static final String APPLIED_ACTION="journal-rollback";
 
+    static final String BLOCK_ONLY_ACTION="journal-blocks-only";
+
+    static boolean explosion(String action) {
+        return "explosion".equals(action) || JournalEmptyChest.NO_DROPS_EXPLOSION.equals(action);
+    }
+
+    static boolean applied(String action) {
+        return APPLIED_ACTION.equals(action) || BLOCK_ONLY_ACTION.equals(action);
+    }
+
+    /** Explicit block-only mode never reclaims an item or changes a container, even in a mixed selection. */
+    static boolean blocksOnly(JournalStore.Entry row) {
+        var c=row.change();
+        if (!c.reversible() || c.beforeItems()!=null || c.afterItems()!=null
+            || !buildingOrAir(c.before()) || !buildingOrAir(c.after()) || c.before().equals(c.after())) return false;
+        boolean broken=JournalBuildingBlocks.supported(c.before()) && JournalWaterRollback.air(c.after());
+        if (JournalSurvivalBreak.ACTION.equals(row.action()))
+            return broken && "SURVIVAL".equals(row.mode()) && row.incidentId()!=null;
+        if (row.incidentId()!=null) return false;
+        if (explosion(row.action()) || "break".equals(row.action()) && "SURVIVAL".equals(row.mode())) return broken;
+        return reversible(row);
+    }
+
     /** Only explicitly selected block-only inverses; never undo or recreate an inventory or item entity. */
     static boolean undoable(JournalStore.Entry row) {
         var change=row.change();
-        return APPLIED_ACTION.equals(row.action()) && row.incidentId()==null
+        return applied(row.action()) && row.incidentId()==null
             && change.beforeItems()==null && change.afterItems()==null
             && !change.before().equals(change.after())
             && buildingOrAir(change.before()) && buildingOrAir(change.after());
@@ -133,6 +162,7 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
         var cell = change.cell();
         Block block = existing(cell);
         if (block == null) return false;
+        if (keepDrops && (!buildingOrAir(change.expected()) || !buildingOrAir(change.replacement()))) return false;
         var replacement=JournalInventoryState.decode(change.replacement());
         if (JournalEmptyChest.restoration(change)) return canRestoreEmptyChest(change,block);
         if (WorldEditTileSnapshot.isTypedTile(replacement.items())) {
@@ -196,7 +226,7 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
     private boolean noEntities(Cell cell,Set<UUID> exactItems) {
         return world.getNearbyEntities(new BoundingBox(cell.x()-1,cell.y()-1,cell.z()-1,
             cell.x()+2,cell.y()+2,cell.z()+2)).stream()
-            .noneMatch(entity -> !(entity instanceof Item) || !exactItems.contains(entity.getUniqueId()));
+            .noneMatch(entity -> !(entity instanceof Item) || !keepDrops && !exactItems.contains(entity.getUniqueId()));
     }
 
     @Override public void write(Cell cell, String value) {
@@ -243,7 +273,9 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
     }
 
     static void apply(STEMCraftAPI api, JournalStore store, World world, Plan plan,
-                      String actor, UUID playerId, String gameMode) {
+                      String actor, UUID playerId, String gameMode, boolean keepDrops) {
+        if (keepDrops && !JournalPlainRecovery.ordinary(plan))
+            throw new IllegalArgumentException("Block-only rollback requires ordinary building blocks.");
         if (!Bukkit.isPrimaryThread() || Bukkit.isTickingWorlds() || api.worlds().changes(world).isRecording())
             throw new IllegalArgumentException("Rollback must run on the server thread with no active legacy world recording.");
         if (JournalFallingBlocks.order(plan.changes()).filter(plan.changes()::equals).isEmpty())
@@ -253,7 +285,7 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
             throw new IllegalArgumentException("Empty chest restoration cannot be mixed with inventory writes.");
         if (!JournalBlockPair.complete(plan.changes()))
             throw new IllegalArgumentException("Both matching halves of a door or bed must be present in the same rollback.");
-        var access = new JournalPlacementRollback(world);
+        var access = new JournalPlacementRollback(world,keepDrops);
         JournalRollbackExecutor.Journal persistence = JournalTileSettlement.supported(plan)
             ? new JournalTileSettlement(api,store,world,actor,playerId,gameMode)
             : new JournalRollbackIntents(api, world.getUID(), (connection, committed) -> {
@@ -265,7 +297,7 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
                     before.items(),after.items(),false);
             }).toList();
             store.append(connection, world.getUID(), System.currentTimeMillis(), actor, playerId, gameMode,
-                APPLIED_ACTION, changes);
+                keepDrops ? BLOCK_ONLY_ACTION : APPLIED_ACTION, changes);
         },JournalPlainRecovery.ordinary(plan));
         JournalRollbackExecutor.apply(UUID.randomUUID(), plan, access, persistence, JournalPlainRecovery.limit(plan));
     }

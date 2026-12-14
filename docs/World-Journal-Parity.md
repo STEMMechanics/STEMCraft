@@ -14,6 +14,13 @@ rollback row count is not evidence that the blocks were restored.
 | Creative player breaks a 96-block build | Rollback restored all 96 states and restore cleared the build | Before this fix all 96 recorded breaks were skipped. Preview, confirm and undo now match both worlds, including 24 oriented logs. Changing one cell after preview blocked the entire confirmation. |
 | Creative player places the same build | Rollback cleared the build and restore returned all 96 states | Native item placement, rollback and undo matched. The adjacent bricks remained in place and no item entities appeared. |
 | WorldEdit 7.4.6 and FAWE 2.16.3 clear the same build | Each editor run restored all 96 states on rollback and cleared them again on restore | Separate standard and asynchronous sessions attributed the edits to the player. Both matched the full palette and air states, kept the neighbour intact, created no drops and rejected a stale preview. This covers one chunk. |
+| 16 Survival breaks followed by a merged pickup | Restored all blocks then cleared them on restore. The eight cobblestone in the player slot and all 15 remaining drops stayed unchanged. | Explicit `drops:keep` matched both states, including the log axes, deepslate, inventory slots and loose stack UUIDs and contents. A stale confirmation wrote nothing. |
+| Same pickup deposited into a chest before repair | Standalone transfer and block repair test | Pickup UUID linked to the deposit. Seven existing cobblestone plus one pickup merged with three in the chest. Repair and undo left all 11 there, the player inventory unchanged and the other 15 drops intact. |
+| 16 Survival breaks, all original drops loose | Existing reference retains loose drops | Default rollback reclaimed 16 verified original items and restored all 16 blocks. A byte-identical substitution with a different UUID after preview prevented every write. |
+| Normal-yield TNT blast destroying 16 wool blocks | Restored all blocks and cleared them on restore while retaining loose drops | Explicit block-only repair and undo matched all block states. The original stack identities, contents and the obsidian neighbour were unchanged. |
+| Two bucket sources and two successive falls across three levels | Removing the top bucket left level 8 at the bottom fall. Removing the bottom bucket cleared the bottom three cells. | Both selections matched all 135 positions of a separate Paper channel after native withdrawal. The bottom fall became level 2 after removal of the upper bucket. The upper flow continued when the lower bucket was removed. A waterlogged roof invalidated confirmation. |
+| Adult tamed horse | Restored chestnut coat, markings and 0.72 jump strength. Owner did not match the test player. Health was 25, AI was enabled and original loot and XP remained. | Chestnut and grey horses retained owner UUID, markings, speed, jump, health, AI, age lock and name. Both original rewards were reclaimed when present. Missing XP, a saddle or a changed owner prevented restoration. |
+| Abrupt exit after the 16-block reclaim | Standalone recovery tests | The same saved blocks and absent item UUIDs were observed in both restarted worlds. With a committed receipt, confirmation finished one audit without edits. Without it the lock remained and no completion was written. |
 | Straight normal piston push, then de-power | Two #piston changes; gold moved back to source, destination cleared | Same final world on real Paper through `/world audit piston operation:<id>` then `confirm`; exact-state recheck retained |
 | Sticky piston pulling one plain block | Clears the head cell and restores gold two blocks away; base stays retracted | Matched the final cells on real Paper through piston preview and confirm; does not reconstruct the redstone signal |
 | Ordinary piston pushes a lateral payload via slime or honey | Both two-block assemblies returned their original blocks and cleared moved destinations after de-powering | Matched all four affected cells in separate native slime and honey fixtures; rejected the powered preview |
@@ -156,7 +163,7 @@ player. The UUID changes. It reclaims the original item and XP entities only;
 picked-up, merged, missing or changed rewards fail closed. Scope is a small set of passive and hostile mobs without passengers,
 conversions, effects or plugin data. Ordinary hostile gear is allowed only
 when every equipped item was observed as a separately accounted original
-drop. Native fixtures include sheep, equipped adult zombies, adult frogs and idle adult pandas.
+drop. Native fixtures include sheep, equipped adult zombies, adult frogs, idle adult pandas and adult tamed horses with empty inventories.
 Once rewards enter inventory or the XP balance, matching amounts cannot
 identify them. The journal refuses revival even if the total still matches.
 An unresolved restore keeps the world rollback lock and reports its mob IDs.
@@ -176,7 +183,7 @@ Use the actual outcome on CoreProtect CE 25.0 to judge parity. Separate behaviou
 | Workstream | Remaining limits and differences |
 | --- | --- |
 | Items and inventories | Offline and partially collected death inventories remain read-only. A recorded pickup trail helps investigation but cannot authorise taking identical items from later holders. |
-| World damage | Open overlapping spills, multiple falls, wider waterlogging and collateral damage, and additional editor block entities remain outside the tested shapes. |
+| World damage | Open overlapping spills, more than two consecutive falls, additional waterlogging and collateral damage, and untested editor block entities remain outside the verified cases. |
 | Mob deaths | Pet states, equipment and mob variants have limited coverage. Revival after reward collection is deliberately refused. |
 | Interrupted rollback | Verified saved outcomes can complete their audit. An interruption without evidence remains locked for review. There is no automatic replay. |
 
@@ -188,7 +195,7 @@ safety differences. Historical CoreProtect record import is not part of this wor
 
 The draft is not a CoreProtect replacement until the parity suite covers
 larger and multi-axis piston mechanisms and moving block entities, more washed-away block types,
-reconstruction of general mixed floods outside small enclosed pools and the tested step, wider chest and player inventory
+reconstruction of general mixed floods outside small enclosed pools and the tested stepped channels, wider chest and player inventory
 transactions and Survival drop provenance, other editor tile data, and
 rollback/restore lifecycle across restart or interruption. Compare exact
 production Paper/FAWE versions before rollout. Reject unproved states instead

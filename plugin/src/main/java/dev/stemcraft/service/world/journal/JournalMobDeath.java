@@ -15,6 +15,8 @@ import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntitySnapshot;
 import org.bukkit.entity.ExperienceOrb;
 import org.bukkit.entity.Goat;
+import org.bukkit.entity.Horse;
+import org.bukkit.attribute.Attribute;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Mob;
 import org.bukkit.entity.Player;
@@ -44,7 +46,9 @@ final class JournalMobDeath {
     record Pet(UUID owner,DyeColor collar,boolean sitting,Component name,NamespacedKey variant,
                NamespacedKey sound,boolean ai,double health) {}
     record Passive(int age,boolean ageLocked,boolean canBreed,Component name,boolean ai,double health,GoatTraits goat,NamespacedKey frog,
-                   SheepTraits sheep,PandaTraits panda) {}
+                   SheepTraits sheep,PandaTraits panda,HorseTraits horse) {}
+    record HorseTraits(UUID owner,Horse.Color colour,Horse.Style style,int temper,int maxTemper,
+                       double jump,double speed,double maxHealth) {}
     record PandaTraits(org.bukkit.entity.Panda.Gene main,org.bukkit.entity.Panda.Gene hidden) {}
     record SheepTraits(DyeColor colour,boolean sheared) {}
     record GoatTraits(boolean leftHorn,boolean rightHorn,boolean screaming) {}
@@ -109,7 +113,7 @@ final class JournalMobDeath {
             default -> false;
         };
         if (!hostile && switch(mob.getType()) {
-            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM,GOAT,FROG,PANDA,WOLF,CAT,CREEPER -> false;
+            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM,GOAT,FROG,PANDA,HORSE,WOLF,CAT,CREEPER -> false;
             default -> true;
         }) return null;
         if (mob.isInsideVehicle() || !mob.getPassengers().isEmpty() || mob.isLeashed()
@@ -151,7 +155,7 @@ final class JournalMobDeath {
 
     private static boolean ordinaryPassive(Mob mob) {
         return switch(mob.getType()) {
-            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM,GOAT,FROG,PANDA -> true;
+            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM,GOAT,FROG,PANDA,HORSE -> true;
             default -> false;
         };
     }
@@ -178,8 +182,19 @@ final class JournalMobDeath {
                 || panda.getSneezeTicks()!=0 || panda.getEatingTicks()!=0) return null;
             genes=new PandaTraits(panda.getMainGene(),panda.getHiddenGene());
         }
+        HorseTraits mount=null;
+        if (mob instanceof Horse horse) {
+            if (!horse.isAdult() || !horse.isTamed() || horse.getOwnerUniqueId()==null || horse.getTarget()!=null
+                || horse.getLoveModeTicks()!=0 || horse.isEating() || horse.isEatingGrass() || horse.isRearing()
+                || !horse.getInventory().isEmpty() || !horse.getInventory().getViewers().isEmpty()) return null;
+            var speed=horse.getAttribute(Attribute.MOVEMENT_SPEED);
+            var health=horse.getAttribute(Attribute.MAX_HEALTH);
+            if (speed==null || health==null) return null;
+            mount=new HorseTraits(horse.getOwnerUniqueId(),horse.getColor(),horse.getStyle(),horse.getDomestication(),
+                horse.getMaxDomestication(),horse.getJumpStrength(),speed.getValue(),health.getValue());
+        }
         var fleece=mob instanceof org.bukkit.entity.Sheep sheep ? new SheepTraits(sheep.getColor(),sheep.isSheared()) : null;
-        return new Passive(ageable.getAge(),ageable.getAgeLock(),ageable.canBreed(),mob.customName(),mob.hasAI(),mob.getHealth(),traits,variant,fleece,genes);
+        return new Passive(ageable.getAge(),ageable.getAgeLock(),ageable.canBreed(),mob.customName(),mob.hasAI(),mob.getHealth(),traits,variant,fleece,genes,mount);
     }
 
     /** Recreate no pending fuse or custom blast configuration, and separately attest the charge bit. */
@@ -305,7 +320,7 @@ final class JournalMobDeath {
         // Paper can omit the age lock from passive snapshots. Reinstate the recorded flag before spawn,
         // then check the complete state both here and again after other spawn handlers.
         if (mob instanceof Ageable ageable && proof.passive()!=null
-            && (proof.passive().frog()!=null || proof.passive().panda()!=null))
+            && (proof.passive().frog()!=null || proof.passive().panda()!=null || proof.passive().horse()!=null))
             ageable.setAgeLock(proof.passive().ageLocked());
         if (!samePet(proof,mob))
             throw new IllegalArgumentException("The pet snapshot did not preserve its verified owner, collar and state.");

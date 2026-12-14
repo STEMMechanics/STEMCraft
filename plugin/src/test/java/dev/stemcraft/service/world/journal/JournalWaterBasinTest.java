@@ -103,6 +103,37 @@ class JournalWaterBasinTest {
         assertThrows(IllegalArgumentException.class,plan::get);
     }
 
+    @Test void threeLevelsMustHaveBothRecordedFallsAndOneOutletPerRun() {
+        var pool=new java.util.LinkedHashSet<Cell>();
+        var rows=new java.util.HashMap<Cell,JournalStore.Entry>();
+        int[] levels={0,1,2,8,1,2,8,1,0};
+        for (int i=0;i<levels.length;i++) {
+            int x=4+2*(i/3)+i%3, y=60-i/3;
+            var point=new Cell(WORLD,x,y,1);
+            pool.add(point);
+            rows.put(point,new JournalStore.Entry(i+1,i+1,WORLD,i+1,"Test","SURVIVAL",
+                levels[i]==0 ? "bucket-empty" : "flow",
+                new JournalStore.Change(x,y,1,AIR,water(levels[i]),null,null,true),
+                i==0 ? A : i==8 ? B : null));
+        }
+        var cells=List.copyOf(pool);
+        var roots=List.of(rows.get(cells.getFirst()),rows.get(cells.getLast()));
+        java.util.function.IntFunction<Plan> remove=which->JournalWaterBasin.provePool(pool,roots.get(which),roots,
+            c->rows.containsKey(c) ? List.of(rows.get(c)) : List.of(),
+            c->rows.containsKey(c) ? rows.get(c).change().after() : AIR);
+        var upper=remove.apply(0);
+        assertEquals(7,upper.changes().size());
+        assertTrue(upper.changes().contains(new Change(cells.get(3),water(8),AIR)));
+        assertTrue(upper.changes().contains(new Change(cells.get(6),water(8),water(2))));
+        assertEquals(List.of(new Change(cells.getLast(),water(0),water(2))),remove.apply(1).changes());
+        var outlet=new Cell(WORLD,7,58,1);
+        pool.add(outlet);
+        assertThrows(IllegalArgumentException.class,()->remove.apply(0));
+        pool.remove(outlet);
+        rows.remove(cells.get(3));
+        assertThrows(IllegalArgumentException.class,()->remove.apply(1));
+    }
+
     private static int level(int x) { return Math.min(x-4,8-x); }
     private static String water(int level) { return "minecraft:water[level="+level+"]"; }
     private static List<JournalStore.Entry> rows(int x) {

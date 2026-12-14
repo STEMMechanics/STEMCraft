@@ -91,8 +91,9 @@ public final class WorldJournal {
     private record PurgeApproval(UUID id,JournalStore.PurgePlan plan,boolean disable,long expires) {}
     private final Map<ApprovalKey,PurgeApproval> purgeApprovals=new HashMap<>();
     private record ApprovalKey(String subject,UUID world) {}
-    private record ApprovedRollback(UUID id,JournalStore.Filter filter,long after,boolean strict,long expires,
-                                    JournalRollbackPlanner.Plan plan) {}
+    private record ReviewedRollback(JournalRollbackPlanner.Plan plan,List<JournalSurvivalBreak.Proof> drops) {}
+    private record ApprovedRollback(UUID id,JournalStore.Filter filter,long after,boolean strict,boolean keepDrops,long expires,
+                                    ReviewedRollback reviewed) {}
     private final Map<ApprovalKey,ApprovedRollback> approvals = new HashMap<>();
     private final JournalHopperWitness hopperWitness=new JournalHopperWitness();
     private final JournalInventoryTransfers playerTransfers;
@@ -491,6 +492,11 @@ public final class WorldJournal {
                 observed.merge(new Cell(batch.world(),block.x(),block.y(),block.z()),1,Integer::sum);
             var shadow = new HashMap<Cell,Snapshot>();
             for (var event: pending.reversed()) {
+                // A missing drop witness still leaves the ordinary block observation, never a right to reclaim.
+                boolean witnessed=JournalSurvivalBreak.ACTION.equals(event.action())
+                    && survivalBreaks.observed(event.incidentId(),Bukkit.getCurrentTick());
+                boolean onlyBlock=JournalSurvivalBreak.ACTION.equals(event.action()) && !witnessed;
+                String action=onlyBlock ? "break" : event.action();
                 var changes = new ArrayList<JournalStore.Change>();
                 for (var before: event.snapshots()) {
                     Cell cell = before.cell();
@@ -513,10 +519,9 @@ public final class WorldJournal {
                     if (before.data().equals(after.data()) && Arrays.equals(before.items(),after.items())) continue;
                     boolean unambiguous = observed.get(cell)==1;
                     boolean reversible = unambiguous && ((!before.tile() && !after.tile()
-                        && (JournalPlacementRollback.observedBlockAction(event.action())
+                        && (JournalPlacementRollback.observedBlockAction(action)
                             || JournalIncidentRollback.incidentAction(event.action()) || proof
-                            || JournalSurvivalBreak.ACTION.equals(event.action()) && JournalWaterRollback.air(after.data())
-                                && survivalBreaks.observed(event.incidentId(),Bukkit.getCurrentTick())))
+                            || witnessed && JournalWaterRollback.air(after.data())))
                         || (event.action().equals("container-transfer") && before.items()!=null
                             && after.items()!=null && before.data().equals(after.data()))
                         || (event.action().equals(JournalEmptyChest.NO_DROPS_EXPLOSION) && before.ordinaryChest() && before.items()!=null
@@ -525,7 +530,7 @@ public final class WorldJournal {
                         before.items(),after.items(),reversible));
                 }
                 if (!changes.isEmpty()) operations.add(new JournalStore.PendingOperation(event.snapshots().getFirst().cell().world(),
-                    event.time(),event.actor(),event.actorId(),event.mode(),event.action(),changes,event.incidentId()));
+                    event.time(),event.actor(),event.actorId(),event.mode(),action,changes,onlyBlock ? null : event.incidentId()));
             }
             var ordered=new ArrayList<>(operations.reversed());
             for (var batch:outside) {
@@ -1023,12 +1028,14 @@ public final class WorldJournal {
                 long operation=Long.parseLong(raw);
                 long since=captureSince(world);
                 var filter=new JournalStore.Filter(world.getUID(),since,null,null,null,null,null,null,
-                    JournalPlacementRollback.APPLIED_ACTION,operation);
+                    null,operation);
                 var rows=store.find(filter,0,JournalPlainRecovery.MAX_BUILD_CHANGES+1);
                 if (rows.isEmpty() || rows.size()>JournalPlainRecovery.MAX_BUILD_CHANGES
                     || rows.stream().anyMatch(row -> !JournalPlacementRollback.undoable(row)))
                     throw new IllegalArgumentException("Use a completed plain-block rollback from this recording session.");
-                preview(ctx,world,player,filter,0,since,true);
+                String applied=rows.getFirst().action();
+                preview(ctx,world,player,new JournalStore.Filter(world.getUID(),since,null,null,null,null,null,null,
+                    applied,operation),0,since,true,JournalPlacementRollback.BLOCK_ONLY_ACTION.equals(applied));
                 return;
             }
             if (!record && action.equals("inventory")) {
@@ -1137,6 +1144,9 @@ public final class WorldJournal {
             String operationId=options.remove("operation");
             Long operation=operationId==null ? null : Long.valueOf(operationId);
             if (operation!=null && operation<=0) throw new IllegalArgumentException("Choose a positive operation number from the audit log.");
+            String drops=action.equals("rollback") ? options.remove("drops") : null;
+            if (drops!=null && !"keep".equals(drops))
+                throw new IllegalArgumentException("Use drops:keep for explicit block-only repair, or omit drops.");
             String radiusArg=options.remove("radius");
             JournalStore.Radius radius=null;
             if (radiusArg!=null) {
@@ -1153,11 +1163,19 @@ public final class WorldJournal {
             if (from!=null && to!=null && from>to) throw new IllegalArgumentException("The since time must precede the until time.");
             if (!options.isEmpty()) throw new IllegalArgumentException("Unknown filter: " + options.keySet().iterator().next());
             if (action.equals("rollback")) {
-                if (JournalPlacementRollback.APPLIED_ACTION.equals(source))
+                if (JournalPlacementRollback.applied(source))
                     throw new IllegalArgumentException("Use /world audit undo operation:<number> for a completed rollback.");
                 if (from==null) throw new IllegalArgumentException("A rollback preview requires an explicit since: timeframe.");
+                long boundary=captureSince(world);
+                if (from<boundary && (to==null || to>=boundary)) {
+                    var older=new JournalStore.Filter(world.getUID(),from,boundary-1,actor,mode,null,null,null,source,operation);
+                    if (store.find(older.withRadius(radius),0,1).isEmpty()) {
+                        ctx.info("Only the current recording session is covered, from "+Instant.ofEpochMilli(boundary)+".");
+                        from=boundary;
+                    }
+                }
                 preview(ctx,world,player,new JournalStore.Filter(world.getUID(),from,to,actor,mode,null,null,null,source,operation).withRadius(radius),
-                    0,from,false);
+                    0,from,false,drops!=null);
                 return;
             }
             Block block=null;
@@ -1833,6 +1851,11 @@ public final class WorldJournal {
 
     private void preview(CommandContext ctx,World world,Player player,JournalStore.Filter filter,long after,
                          long since,boolean strict) {
+        preview(ctx,world,player,filter,after,since,strict,false);
+    }
+
+    private void preview(CommandContext ctx,World world,Player player,JournalStore.Filter filter,long after,
+                         long since,boolean strict,boolean keepDrops) {
         var key=approvalKey(player,world);
         approvals.remove(key);
         waterApprovals.remove(key);
@@ -1841,11 +1864,18 @@ public final class WorldJournal {
         incidentApprovals.remove(key);
         pistonApprovals.remove(key);
         inventoryApprovals.remove(key);
-        var plan=plan(world,filter,after);
+        var reviewed=plan(world,filter,after,keepDrops);
+        var plan=reviewed.plan();
         String summary="Journal preview: "+plan.changes().size()+" block positions to restore; "+plan.skippedOperations().size()+" skipped.";
         var radius=filter.radius();
         if (radius!=null) summary+=" Radius "+radius.blocks()+" at "+radius.x()+","+radius.y()+","+radius.z()+".";
         ctx.info(summary);
+        if (!reviewed.drops().isEmpty())
+            ctx.info("Confirmation will also remove "+reviewed.drops().size()+" original loose drops. Inventories stay unchanged.");
+        if (!keepDrops && !plan.skippedOperations().isEmpty())
+            ctx.info("For ordinary Survival or explosion damage, preview with drops:keep to leave all items in place.");
+        if (keepDrops) ctx.info("Blocks only. All dropped and collected items stay with their holders or in the world. "
+            +"Restoring a mined block can leave an extra copy of its materials.");
         if (pistonApplyBlocked(world)) {
             ctx.info("Preview only: piston or falling-block activity has not settled, or piston capture has an audit gap.");
             return;
@@ -1859,8 +1889,10 @@ public final class WorldJournal {
                 + "or goes back before continuous capture began.");
             return;
         }
-        var access = new JournalPlacementRollback(world);
-        if (plan.changes().stream().anyMatch(change -> !access.canWrite(change))) {
+        var access = new JournalPlacementRollback(world,keepDrops);
+        var exactItems=new HashSet<UUID>();
+        reviewed.drops().forEach(p -> exactItems.add(p.item()));
+        if (plan.changes().stream().anyMatch(change -> !access.canWriteIgnoring(change,exactItems))) {
             ctx.info("Preview only: at least one block is near an entity, attached block, liquid or unloaded neighbour.");
             return;
         }
@@ -1868,7 +1900,7 @@ public final class WorldJournal {
         approvals.values().removeIf(approval -> approval.expires()<now);
         if (approvals.size()>=32) throw new IllegalStateException("Too many pending rollback previews.");
         UUID id=UUID.randomUUID();
-        approvals.put(key,new ApprovedRollback(id,filter,after,strict,now+300_000L,plan));
+        approvals.put(key,new ApprovedRollback(id,filter,after,strict,keepDrops,now+300_000L,reviewed));
         int shown=0;
         for (var change : plan.changes()) {
             if (player!=null && shown++==12) {
@@ -2285,35 +2317,41 @@ public final class WorldJournal {
         var saved=approvals.remove(approvalKey(player,world));
         if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback") || saved==null || saved.expires()<System.currentTimeMillis())
             throw new IllegalArgumentException("There is no current rollback preview for you in this world.");
-        var live=plan(world,saved.filter(),saved.after());
-        if (!saved.plan().equals(live) || (saved.strict() && !live.skippedOperations().isEmpty()))
+        var reviewed=plan(world,saved.filter(),saved.after(),saved.keepDrops());
+        var live=reviewed.plan();
+        if (!saved.reviewed().equals(reviewed) || (saved.strict() && !live.skippedOperations().isEmpty()))
             throw new IllegalArgumentException("The journal or current blocks changed. Review a fresh preview.");
         if (pistonApplyBlocked(world))
             throw new IllegalArgumentException("Piston or falling-block activity has not settled, or piston capture has an audit gap.");
         requireExternalApply(world);
-        JournalPlacementRollback.apply(api,store,world,live,ctx.getSenderName(),player==null ? null : player.getUniqueId(),
-            player==null ? null : player.getGameMode().name());
+        var admin=player==null ? null : player.getUniqueId();
+        var mode=player==null ? null : player.getGameMode().name();
+        if (reviewed.drops().isEmpty())
+            JournalPlacementRollback.apply(api,store,world,live,ctx.getSenderName(),admin,mode,saved.keepDrops());
+        else survivalBreaks.apply(api,store,world,live,reviewed.drops(),ctx.getSenderName(),admin,mode);
         ctx.info("Restored " + live.changes().size() + " block positions. The journal saved this rollback.");
     }
 
-    private JournalRollbackPlanner.Plan plan(World world,JournalStore.Filter filter,long after) {
+    private ReviewedRollback plan(World world,JournalStore.Filter filter,long after,boolean keepDrops) {
         if (failed || !matches(world)) throw new IllegalArgumentException("Journal capture is not healthy for this world.");
         var selected=store.find(filter,after,ROLLBACK_PREVIEW_LIMIT+1);
-        if (selected.isEmpty()) return new JournalRollbackPlanner.Plan(List.of(),List.of(),Map.of());
+        if (selected.isEmpty()) return new ReviewedRollback(new JournalRollbackPlanner.Plan(List.of(),List.of(),Map.of()),List.of());
         if (selected.size()>ROLLBACK_PREVIEW_LIMIT)
             throw new IllegalArgumentException("Too many matching edits for a preview. Narrow the timeframe.");
         long oldest=selected.stream().mapToLong(JournalStore.Entry::operation).min().orElseThrow();
         var all=store.findRollbackHistory(world.getUID(),oldest-1,filter.radius(),ROLLBACK_PREVIEW_LIMIT+1);
         if (all.size()>ROLLBACK_PREVIEW_LIMIT)
             throw new IllegalArgumentException("Too much intervening history to verify a complete preview.");
-        boolean inverse=filter.operation()!=null && JournalPlacementRollback.APPLIED_ACTION.equals(filter.action());
+        List<JournalSurvivalBreak.Proof> drops=keepDrops ? List.of() : survivalBreaks.batch(world,selected);
+        boolean inverse=filter.operation()!=null && JournalPlacementRollback.applied(filter.action());
         var edits=all.stream().map(row -> {
             var c=row.change();
             return new JournalRollbackPlanner.Edit(row.id(),row.operation(),new JournalRollbackPlanner.Cell(row.world(),c.x(),c.y(),c.z()),
                 JournalInventoryState.encode(c.before(),JournalPlacementRollback.chestShell(row) ? JournalEmptyChest.emptyContents() : c.beforeItems()),
                 JournalInventoryState.encode(c.after(),c.afterItems()),
-                row.incidentId()==null && (JournalPlacementRollback.reversible(row)
-                    || inverse && filter.operation()==row.operation() && JournalPlacementRollback.undoable(row)));
+                (keepDrops || !drops.isEmpty() ? JournalPlacementRollback.blocksOnly(row)
+                    : row.incidentId()==null && JournalPlacementRollback.reversible(row))
+                    || inverse && filter.operation()==row.operation() && JournalPlacementRollback.undoable(row));
         }).toList();
         var ids=new HashSet<Long>(); selected.forEach(row -> ids.add(row.id()));
         var live=new HashMap<JournalRollbackPlanner.Cell,String>();
@@ -2327,6 +2365,8 @@ public final class WorldJournal {
             }
         }
         var plan=JournalRollbackPlanner.plan(edits,ids,live);
+        if (!drops.isEmpty() && (plan.changes().size()!=drops.size() || !plan.skippedOperations().isEmpty()))
+            throw new IllegalArgumentException("A selected break has newer activity or no longer matches. No items were reclaimed.");
         if (!JournalBlockPair.complete(plan.changes()))
             throw new IllegalArgumentException("A door or bed is missing its matching half. No rollback was prepared.");
         boolean inventory=plan.changes().stream().anyMatch(change -> JournalInventoryState.hasInventory(change.expected())
@@ -2337,7 +2377,7 @@ public final class WorldJournal {
             if (ordered.stream().anyMatch(change -> JournalFallingBlocks.supported(change.expected())
                 || JournalFallingBlocks.supported(change.replacement())) && ordered.stream().anyMatch(change -> !access.canWrite(change)))
                 throw new IllegalArgumentException("The falling block needs solid plain support at both ends and safe surroundings.");
-            return new JournalRollbackPlanner.Plan(ordered,plan.appliedEditIds(),plan.skippedOperations());
+            return new ReviewedRollback(new JournalRollbackPlanner.Plan(ordered,plan.appliedEditIds(),plan.skippedOperations()),drops);
         }
         var applied=new HashSet<>(plan.appliedEditIds());
         var operations=edits.stream().filter(edit -> applied.contains(edit.id())).map(JournalRollbackPlanner.Edit::operation)
@@ -2349,7 +2389,7 @@ public final class WorldJournal {
             throw new IllegalArgumentException("An empty chest cannot be restored safely at its recorded position.");
         var ordered=JournalEmptyChest.order(plan.changes()).or(() -> JournalInventoryState.orderPair(plan.changes())).orElseThrow(() ->
             new IllegalArgumentException("Select one complete, conserved container transfer or one explosion affecting only ordinary single chests."));
-        return new JournalRollbackPlanner.Plan(ordered,plan.appliedEditIds(),plan.skippedOperations());
+        return new ReviewedRollback(new JournalRollbackPlanner.Plan(ordered,plan.appliedEditIds(),plan.skippedOperations()),drops);
     }
 
     private static long time(String value) {

@@ -11,6 +11,8 @@ import org.bukkit.event.block.BlockDropItemEvent;
 
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -18,7 +20,7 @@ import java.util.UUID;
 
 import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.*;
 
-/** Proves one ordinary Survival break using Paper's exact block-to-item entity event. */
+/** Proves ordinary Survival breaks using Paper's exact block-to-item entity event. */
 final class JournalSurvivalBreak {
     static final String ACTION="survival-break-drop";
     private static final int MAX_CAPTURES=512, TTL=4_800;
@@ -35,7 +37,7 @@ final class JournalSurvivalBreak {
             || event.getExpToDrop()!=0) return null;
         var block=event.getBlock();
         String data=block.getBlockData().getAsString();
-        if (!JournalPlacementRollback.isPlain(data) || !hasStableNeighbors(block)) return null;
+        if (!JournalBuildingBlocks.supported(data) || !hasStableNeighbors(block)) return null;
         pending.values().removeIf(c -> c.tick()!=tick);
         proofs.values().removeIf(c -> expired(c.tick(),tick));
         var cell=new Cell(block.getWorld().getUID(),block.getX(),block.getY(),block.getZ());
@@ -62,9 +64,12 @@ final class JournalSurvivalBreak {
     }
 
     static boolean expectedDrop(String original,String actual) {
-        return original.equals(actual)
-            || "minecraft:stone".equals(original) && "minecraft:cobblestone".equals(actual)
-            || "minecraft:deepslate".equals(original) && "minecraft:cobbled_deepslate".equals(actual);
+        if (!JournalBuildingBlocks.supported(original)) return false;
+        int properties=original.indexOf('[');
+        String block=properties<0 ? original : original.substring(0,properties);
+        return block.equals(actual)
+            || "minecraft:stone".equals(block) && "minecraft:cobblestone".equals(actual)
+            || "minecraft:deepslate".equals(block) && "minecraft:cobbled_deepslate".equals(actual);
     }
 
     private static boolean hasStableNeighbors(Block block) {
@@ -73,7 +78,7 @@ final class JournalSurvivalBreak {
             int x=block.getX()+face[0],y=block.getY()+face[1],z=block.getZ()+face[2];
             if (y<world.getMinHeight() || y>=world.getMaxHeight() || !world.isChunkLoaded(x>>4,z>>4)) return false;
             var data=world.getBlockAt(x,y,z).getBlockData().getAsString();
-            if (!JournalWaterRollback.air(data) && !JournalPlacementRollback.isPlain(data)) return false;
+            if (!JournalWaterRollback.air(data) && !JournalBuildingBlocks.supported(data)) return false;
         }
         return true;
     }
@@ -125,26 +130,63 @@ final class JournalSurvivalBreak {
         return new Candidate(operation,p,new Plan(List.of(change),List.of(row.id()),Map.of()));
     }
 
+    /** Only an entire selection of distinct, witnessed breaks can reclaim items in a general rollback. */
+    List<Proof> batch(World world,List<JournalStore.Entry> rows) {
+        if (rows.isEmpty() || rows.size()>JournalPlainRecovery.MAX_BUILD_CHANGES) return List.of();
+        var items=new HashSet<UUID>();
+        var cells=new HashSet<Cell>();
+        var result=new ArrayList<Proof>();
+        int tick=Bukkit.getCurrentTick();
+        for (var row:rows) {
+            if (!ACTION.equals(row.action()) || !JournalPlacementRollback.blocksOnly(row)) return List.of();
+            var c=row.change();
+            var p=proof(row.incidentId(),tick);
+            if (p==null || !p.cell().equals(new Cell(world.getUID(),c.x(),c.y(),c.z()))
+                || !p.original().equals(c.before()) || current(world,p)==null
+                || !items.add(p.item()) || !cells.add(p.cell())) return List.of();
+            result.add(p);
+        }
+        return List.copyOf(result);
+    }
+
     void apply(STEMCraftAPI api,JournalStore store,World world,Candidate candidate,String actor,UUID player,String mode) {
+        apply(api,store,world,candidate.plan(),List.of(candidate.proof()),actor,player,mode);
+    }
+
+    void apply(STEMCraftAPI api,JournalStore store,World world,Plan plan,List<Proof> selected,String actor,UUID player,String mode) {
         if (!Bukkit.isPrimaryThread() || Bukkit.isTickingWorlds() || api.worlds().changes(world).isRecording())
             throw new IllegalArgumentException("Survival block rollback requires the main thread and no active recording.");
-        var proof=candidate.proof();
-        var position=proof.cell();
+        var byCell=new HashMap<Cell,Proof>();
+        var ids=new HashSet<UUID>();
+        var drops=new ArrayList<JournalRollbackIntents.Drop>();
+        for (var p:selected) {
+            var position=p.cell();
+            if (byCell.put(position,p)!=null || !ids.add(p.item()) || current(world,p)==null) throw unsupported();
+            drops.add(new JournalRollbackIntents.Drop(p.item(),position.x(),position.y(),position.z(),
+                Base64.getDecoder().decode(p.stack())));
+        }
+        if (plan.changes().size()!=selected.size() || !plan.skippedOperations().isEmpty()) throw unsupported();
+        for (var change:plan.changes()) {
+            var p=byCell.get(change.cell());
+            if (p==null || !JournalWaterRollback.air(change.expected()) || !change.replacement().equals(p.original()))
+                throw unsupported();
+        }
         var builder=new JournalPlacementRollback(world);
         var access=new JournalRollbackExecutor.WorldAccess() {
             @Override public String read(Cell cell) { return builder.read(cell); }
-            @Override public boolean canWrite(Change change) { return builder.canWriteIgnoring(change,Set.of(proof.item())); }
+            @Override public boolean canWrite(Change change) { return builder.canWriteIgnoring(change,ids); }
             @Override public void write(Cell cell,String replacement) { builder.write(cell,replacement); }
         };
-        var drop=new JournalRollbackIntents.Drop(proof.item(),position.x(),position.y(),position.z(),
-            Base64.getDecoder().decode(proof.stack()));
-        var durable=new JournalDropSettlement(api,store,world,actor,player,mode,List.of(drop));
-        JournalRollbackExecutor.apply(UUID.randomUUID(),candidate.plan(),access,durable,1,() -> {
-            var item=current(world,proof);
-            if (item==null) throw new IllegalStateException("The original item changed after saving recovery evidence.");
-            item.remove();
-            if (item.isValid() && !item.isDead()) throw new IllegalStateException("Could not remove the original item.");
-            proofs.remove(proof.id());
+        var durable=new JournalDropSettlement(api,store,world,actor,player,mode,drops);
+        JournalRollbackExecutor.apply(UUID.randomUUID(),plan,access,durable,JournalPlainRecovery.MAX_BUILD_CHANGES,() -> {
+            if (selected.stream().anyMatch(p -> current(world,p)==null)) throw unsupported();
+            for (var p:selected) {
+                var item=current(world,p);
+                if (item==null) throw unsupported();
+                item.remove();
+                if (item.isValid() && !item.isDead()) throw new IllegalStateException("Could not remove the original item.");
+                proofs.remove(p.id());
+            }
         });
     }
 

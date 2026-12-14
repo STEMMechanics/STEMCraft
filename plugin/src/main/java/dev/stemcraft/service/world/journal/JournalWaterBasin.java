@@ -19,7 +19,7 @@ import java.util.function.Function;
 
 import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.*;
 
-/** Rebuilds the measured steady-state field of a small enclosed pool or a single stepped channel. */
+/** Rebuilds the measured steady-state field of a small enclosed pool or a channel with up to two consecutive falls. */
 final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
     private static final int MAX_LEVEL=7, MAX_CELLS=32, MAX_ROOTS=4, MAX_HOPS=128;
     private static final long MAX_AGE=120_000;
@@ -92,7 +92,7 @@ final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
             if (wall(below)) boundary.add(floor);
             else if (levelHere>0 && levelHere<=MAX_LEVEL && JournalWaterRollback.level(below)==8) {
                 if (!inside.containsKey(floor)) {
-                    if (point.y()!=origin.y() || inside.size()>=MAX_CELLS || boundary.contains(floor)) throw unsupported();
+                    if (inside.size()>=MAX_CELLS || boundary.contains(floor)) throw unsupported();
                     inside.put(floor,below);
                     queue.add(floor);
                 }
@@ -101,7 +101,7 @@ final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
                 int above=JournalWaterRollback.level(roof);
                 if (above<=0 || above>MAX_LEVEL) throw unsupported();
                 if (!inside.containsKey(ceiling)) {
-                    if (point.y()!=origin.y() || inside.size()>=MAX_CELLS || boundary.contains(ceiling)) throw unsupported();
+                    if (inside.size()>=MAX_CELLS || boundary.contains(ceiling)) throw unsupported();
                     inside.put(ceiling,roof);
                     queue.add(ceiling);
                 }
@@ -195,32 +195,40 @@ final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
         if (!rootFound || !previous.equals(actual)) throw unsupported();
     }
 
-    // The upper source must be at the closed end of a straight run. The only outlet
-    // is the last cell, dropping one block onto a solid floor. Flow cannot climb back.
+    // Each run above the bottom pool has one inlet, a straight floor and one outlet at its far end.
+    // A fall resets the horizontal distance. It is level 8, never another source.
     private static Map<Cell,Integer> steppedField(Set<Cell> inside,Cell source,Set<Cell> roots,boolean keepLower) {
         if (roots.size()!=2) throw unsupported();
-        var lower=new LinkedHashSet<Cell>();
-        var upper=new LinkedHashSet<Cell>();
+        var bottom=roots.stream().filter(c -> !c.equals(source)).findFirst().orElseThrow(JournalWaterBasin::unsupported);
+        int depth=source.y()-bottom.y();
+        if (depth<1 || depth>2) throw unsupported();
+        var layers=new HashMap<Integer,Set<Cell>>();
         for (var c:inside) {
-            if (c.y()==source.y()) upper.add(c);
-            else if (c.y()==source.y()-1) lower.add(c);
-            else throw unsupported();
+            if (c.y()>source.y() || c.y()<bottom.y()) throw unsupported();
+            layers.computeIfAbsent(c.y(),ignored -> new LinkedHashSet<>()).add(c);
         }
-        var lowerSource=roots.stream().filter(lower::contains).findFirst().orElseThrow(JournalWaterBasin::unsupported);
-        var outlets=upper.stream().map(c->offset(c,0,-1,0)).filter(lower::contains).toList();
-        if (outlets.size()!=1) throw unsupported();
-        var drop=outlets.getFirst();
-        int dx=drop.x()-source.x(), dz=drop.z()-source.z();
-        int length=Math.abs(dx)+Math.abs(dz);
-        if (length<1 || length>MAX_LEVEL || length+1!=upper.size() || dx!=0 && dz!=0
-            || lowerSource.equals(drop)) throw unsupported();
-        var levels=field(lower,keepLower ? Set.of(lowerSource,drop) : Set.of(drop));
-        levels.put(drop,8);
-        for (int i=0;i<=length;i++) {
-            var c=offset(source,i*Integer.signum(dx),0,i*Integer.signum(dz));
-            if (!upper.contains(c)) throw unsupported();
-            levels.put(c,i);
+        var levels=new HashMap<Cell,Integer>();
+        var inlet=source;
+        for (int y=source.y();y>bottom.y();y--) {
+            var run=layers.get(y);
+            var below=layers.get(y-1);
+            if (below==null || !run.contains(inlet)) throw unsupported();
+            var outlets=run.stream().map(c->offset(c,0,-1,0)).filter(below::contains).toList();
+            if (outlets.size()!=1) throw unsupported();
+            var drop=outlets.getFirst();
+            int dx=drop.x()-inlet.x(), dz=drop.z()-inlet.z();
+            int length=Math.abs(dx)+Math.abs(dz);
+            if (length<1 || length>MAX_LEVEL || length+1!=run.size() || dx!=0 && dz!=0 || bottom.equals(drop))
+                throw unsupported();
+            for (int i=0;i<=length;i++) {
+                var point=offset(inlet,i*Integer.signum(dx),0,i*Integer.signum(dz));
+                if (!run.contains(point)) throw unsupported();
+                levels.put(point,i==0 && !inlet.equals(source) ? 8 : i);
+            }
+            inlet=drop;
         }
+        levels.putAll(field(layers.get(bottom.y()),keepLower ? Set.of(bottom,inlet) : Set.of(inlet)));
+        levels.put(inlet,8);
         return levels;
     }
 

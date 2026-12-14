@@ -154,3 +154,37 @@ brick block and nearby dropped items. Editor runs must log
 `STEM_CREATIVE_ROLLBACK_96_EXACT_STALE_REFUSED` and `STEM_CREATIVE_UNDO_96_EXACT`.
 The latter run includes an intervening block change after preview and a
 fresh confirmation after the test change is removed.
+
+### Survival damage, explosions and saved results
+
+Compile `DamageScene.java` with `CoreProtectDamageReference.java` or
+`StemcraftDamageReference.java` against the mapped server classes. Package
+the shared class with the selected entry point. Each fresh run uses a
+16-block build and compares the actual blocks, a neighbour, inventory slots
+and item entities. Use one mode per fresh world.
+
+| JVM option | Expected result |
+| --- | --- |
+| `-Dstem.parity.collect=true` | Both plugins repair the blocks and undo the repair while preserving a native pickup merged with seven cobblestone and all 15 loose stacks. STEMCraft uses explicit `drops:keep`. |
+| `-Dstem.parity.blast=true` | A normal-yield TNT explosion clears 16 wool blocks. Rollback and undo leave the original loose stacks in place. |
+| No option, STEMCraft | A normal rollback reclaims all 16 witnessed loose drops. |
+| `-Dstem.parity.replace=true`, STEMCraft | Replacing one original with a byte-identical new item invalidates the entire confirmation. |
+| `-Dstem.parity.deposit=true`, STEMCraft | A native chest transfer merges the pickup into an existing chest stack. Check the original UUID trail and unchanged chest and player slots after block repair and undo. |
+
+For the two interruption cases use a separate disposable JVM per run.
+Set `-Dstem.parity.interrupt=before` or `-Dstem.parity.interrupt=after`.
+The STEMCraft fixture rolls back the SQLite transaction at the selected
+stage and halts the test JVM with exit code 72. Restart that same disposable
+world and database with the same option plus `-Dstem.parity.restart=true`.
+Expect `STEM_DAMAGE_NO_RECEIPT_LOCKED` or `STEM_DAMAGE_RECEIPT_COMPLETED`,
+respectively, and `STEM_DAMAGE_RESTART_UNCHANGED_16` in both cases.
+
+For the three-level channel run `CoreProtectMixedBasinReference` and
+`StemcraftRoofedBasinReference` with `-Dstem.parity.cascade=true`. Add
+`-Dstem.parity.lower=true` for the other source. The STEMCraft fixture
+compares 135 positions with a second channel drained by native bucket pickup.
+
+For an adult tamed horse use `-Djournal.mob.horse=true` with
+`CoreProtectMobRevivalReference` and `StemcraftFrogRevivalReference`.
+The latter checks two coats, owner, riding attributes, health, missing XP,
+saddle exclusion and an owner change during spawning.

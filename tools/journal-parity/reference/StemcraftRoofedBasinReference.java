@@ -20,7 +20,10 @@ import java.util.*;
 
 public final class StemcraftRoofedBasinReference extends JavaPlugin {
     private static final boolean LOWER=Boolean.getBoolean("stem.parity.lower");
-    private static final boolean STEP=LOWER || Boolean.getBoolean("stem.parity.step");
+    private static final boolean CASCADE=Boolean.getBoolean("stem.parity.cascade");
+    private static final boolean STEP=CASCADE || LOWER || Boolean.getBoolean("stem.parity.step");
+    private static final int END=CASCADE ? 10 : 8;
+    private static final int DEPTH=CASCADE ? 2 : STEP ? 1 : 0;
     private World world;
     private WorldJournal journal;
     private JournalStore store;
@@ -88,17 +91,17 @@ public final class StemcraftRoofedBasinReference extends JavaPlugin {
         };
         // Set up two identical channels; the second gets only native bucket pickup after settling.
         for (int z : new int[]{5,10}) {
-            for (int x=3;x<=9;x++) for (int y=STEP?Y-2:Y-1;y<=Y+1;y++) for (int dz=-1;dz<=1;dz++)
+            for (int x=3;x<=END+1;x++) for (int y=Y-DEPTH-1;y<=Y+1;y++) for (int dz=-1;dz<=1;dz++)
                 world.getBlockAt(x,y,z+dz).setType(dz==0 && (STEP ? (y==Y && x>=4 && x<=6)
-                    || (y==Y-1 && x>=6 && x<=8) : y==Y && x>=4 && x<=8) ? Material.AIR : Material.STONE,false);
+                    || (y==Y-1 && x>=6 && x<=8) || (CASCADE && y==Y-2 && x>=8 && x<=10) : y==Y && x>=4 && x<=8) ? Material.AIR : Material.STONE,false);
             fill(nms,4,z);
-            fill(nms,8,z);
+            fill(nms,END,z);
         }
         Bukkit.getScheduler().runTaskLater(this,()->step(()->compare(nms,done)),150);
     }
 
     private void fill(net.minecraft.server.level.ServerPlayer player,int x,int z) {
-        var position=new net.minecraft.core.BlockPos(x,STEP && x==8 ? Y-1 : Y,z);
+        var position=new net.minecraft.core.BlockPos(x,x==END ? Y-DEPTH : Y,z);
         var side=net.minecraft.core.Direction.UP;
         var hand=net.minecraft.world.InteractionHand.MAIN_HAND;
         var hit=new net.minecraft.world.phys.BlockHitResult(new net.minecraft.world.phys.Vec3(x+0.5,position.getY()+0.75,z+0.5),side,position,false);
@@ -112,13 +115,13 @@ public final class StemcraftRoofedBasinReference extends JavaPlugin {
         journal.flush();
         var roots=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,4,Y,5,"bucket-empty",null),0,2);
         check(roots.size()==1 && roots.getFirst().incidentId()!=null,"Native selected bucket absent: "+roots);
-        var preserved=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,8,STEP?Y-1:Y,5,"bucket-empty",null),0,2);
+        var preserved=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,END,Y-DEPTH,5,"bucket-empty",null),0,2);
         check(preserved.size()==1 && preserved.getFirst().incidentId()!=null
             && !preserved.getFirst().incidentId().equals(roots.getFirst().incidentId()),"No independently recorded source.");
         check(shape(5).equals(shape(10)),"Native full two-source fixtures diverged.");
         var center=world.getBlockAt(6,Y,5).getBlockData().getAsString();
         check(center.equals("minecraft:water[level=2]"),"Paper did not fill the roofed channel.");
-        var control=new net.minecraft.core.BlockPos(LOWER?8:4,LOWER?Y-1:Y,10);
+        var control=new net.minecraft.core.BlockPos(LOWER?END:4,LOWER?Y-DEPTH:Y,10);
         var water=actor.level().getBlockState(control);
         var got=((net.minecraft.world.level.block.BucketPickup)water.getBlock()).pickupBlock(actor,actor.level(),control,water);
         check(got.is(net.minecraft.world.item.Items.WATER_BUCKET),"Native control bucket pickup failed.");
@@ -141,19 +144,20 @@ public final class StemcraftRoofedBasinReference extends JavaPlugin {
         execute("audit","confirm","world:"+world.getName());
         check(messages.stream().anyMatch(s -> s.contains("preserved the other recorded water sources")),messages.toString());
         Bukkit.getScheduler().runTaskLater(this,()->step(()-> {
-            check(world.getBlockAt(LOWER?8:4,LOWER?Y-1:Y,10).getBlockData().getAsString().equals(LOWER?"minecraft:water[level=2]":STEP?"minecraft:air":"minecraft:water[level=4]"),
+            check(world.getBlockAt(LOWER?END:4,LOWER?Y-DEPTH:Y,10).getBlockData().getAsString().equals(LOWER?"minecraft:water[level=2]":STEP?"minecraft:air":"minecraft:water[level=4]"),
                 "Native control has not settled.");
-            check(world.getBlockAt(LOWER?4:8,STEP && !LOWER?Y-1:Y,5).getBlockData().getAsString().equals("minecraft:water[level=0]"),
+            check(world.getBlockAt(LOWER?4:END,LOWER?Y:Y-DEPTH,5).getBlockData().getAsString().equals("minecraft:water[level=0]"),
                 "The other source changed.");
             check(shape(5).equals(shape(10)),"Rollback disagreed with independently bucket-drained native control.");
-            getLogger().info(LOWER?"STEM_LOWER_REMOVED_UPPER_PRESERVED_ALL_84_CELLS":STEP?"STEM_STEP_BASIN_MATCHED_NATIVE_REMAINING_SOURCE_ALL_84_CELLS":"STEM_ROOFED_BASIN_MATCHED_NATIVE_REMAINING_SOURCE_ALL_63_CELLS");
+            if (CASCADE) getLogger().info("STEM_CASCADE_MATCHED_NATIVE_135_CELLS lower="+LOWER);
+            else getLogger().info(LOWER?"STEM_LOWER_REMOVED_UPPER_PRESERVED_ALL_84_CELLS":STEP?"STEM_STEP_BASIN_MATCHED_NATIVE_REMAINING_SOURCE_ALL_84_CELLS":"STEM_ROOFED_BASIN_MATCHED_NATIVE_REMAINING_SOURCE_ALL_63_CELLS");
             done.run();
         }),100);
     }
 
     private List<String> shape(int centerZ) {
         var out=new ArrayList<String>();
-        for (int x=3;x<=9;x++) for (int y=STEP?Y-2:Y-1;y<=Y+1;y++) for (int z=centerZ-1;z<=centerZ+1;z++)
+        for (int x=3;x<=END+1;x++) for (int y=Y-DEPTH-1;y<=Y+1;y++) for (int z=centerZ-1;z<=centerZ+1;z++)
             out.add(world.getBlockAt(x,y,z).getBlockData().getAsString());
         return out;
     }
