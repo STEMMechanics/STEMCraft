@@ -32,6 +32,8 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
         "minecraft:cornflower","minecraft:lily_of_the_valley");
     private static final Pattern WATER = Pattern.compile("minecraft:water\\[level=([0-9]|1[0-5])\\]");
     private static final Pattern SLAB=Pattern.compile("minecraft:[a-z0-9_]+_slab\\[type=(top|bottom),waterlogged=(true|false)\\]");
+    private static final Pattern STAIRS=Pattern.compile(
+        "minecraft:[a-z0-9_]+_stairs\\[facing=(north|east|south|west),half=(top|bottom),shape=straight,waterlogged=(true|false)\\]");
     private static final int[][] NEIGHBORS={{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
     private final World world;
 
@@ -48,8 +50,8 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
         for (var row:chain) {
             var change=row.change();
             boolean washout=wasWashed(row.action());
-            boolean slab="bucket-empty".equals(row.action()) && drainedSlab(change.after(),change.before());
-            if ((!slab && ((washout ? !row.change().reversible() || !washable(change.before()) || level(change.after())<0
+            boolean waterloggedFixture="bucket-empty".equals(row.action()) && drainedFixture(change.after(),change.before());
+            if ((!waterloggedFixture && ((washout ? !row.change().reversible() || !washable(change.before()) || level(change.after())<0
                 : !(air(change.before()) || level(change.before())>=0))
                 || !(air(change.after()) || level(change.after())>=0)))
                 || change.beforeItems()!=null || change.afterItems()!=null)
@@ -68,7 +70,7 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
         }).toList();
         var result=JournalRollbackPlanner.plan(history,ids,cells);
         if (!result.skippedOperations().isEmpty() || result.changes().stream()
-            .anyMatch(change -> !drainedSlab(change.expected(),change.replacement())
+            .anyMatch(change -> !drainedFixture(change.expected(),change.replacement())
                 && ((!air(change.replacement()) && !washable(change.replacement())) || level(change.expected())<0)))
             throw new IllegalArgumentException("The spill overlaps older water, later edits, or an unverified position.");
         return new Plan(result.changes().stream().sorted(Comparator.comparingInt((Change c) -> washable(c.replacement()) ? 16 : level(c.expected()))).toList(),
@@ -78,17 +80,17 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
     private static boolean bucketRoot(JournalStore.Entry row) {
         var c=row.change();
         return "bucket-empty".equals(row.action()) &&
-            (air(c.before()) && level(c.after())==0 || drainedSlab(c.after(),c.before()));
+            (air(c.before()) && level(c.after())==0 || drainedFixture(c.after(),c.before()));
     }
 
-    static boolean drySlab(String data) {
-        return data!=null && data.endsWith("waterlogged=false]") && SLAB.matcher(data).matches();
+    static boolean dryFixture(String data) {
+        return data!=null && data.endsWith("waterlogged=false]") && (SLAB.matcher(data).matches() || STAIRS.matcher(data).matches());
     }
-    static boolean wetSlab(String data) {
-        return data!=null && data.endsWith("waterlogged=true]") && SLAB.matcher(data).matches();
+    static boolean wetFixture(String data) {
+        return data!=null && data.endsWith("waterlogged=true]") && (SLAB.matcher(data).matches() || STAIRS.matcher(data).matches());
     }
-    static boolean drainedSlab(String wet,String dry) {
-        return wetSlab(wet) && wet.replace("waterlogged=true","waterlogged=false").equals(dry);
+    static boolean drainedFixture(String wet,String dry) {
+        return wetFixture(wet) && wet.replace("waterlogged=true","waterlogged=false").equals(dry);
     }
 
     static boolean air(String data) {
@@ -139,7 +141,7 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
     @Override public boolean canWrite(Change change) {
         Block target=block(change.cell());
         if (target==null) return false;
-        if (drainedSlab(change.expected(),change.replacement())) return target.getBlockData().getAsString().equals(change.expected());
+        if (drainedFixture(change.expected(),change.replacement())) return target.getBlockData().getAsString().equals(change.expected());
         if (level(change.expected())<0) return false;
         if (air(change.replacement())) return true;
         return washable(change.replacement()) && supportedWashout(target,change.replacement());
@@ -148,7 +150,7 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
     @Override public void write(Cell cell,String replacement) {
         Block block=block(cell);
         if (block==null || !(air(replacement) || washable(replacement) && supportedWashout(block,replacement)
-            || drainedSlab(block.getBlockData().getAsString(),replacement)))
+            || drainedFixture(block.getBlockData().getAsString(),replacement)))
             throw new IllegalStateException("Water rollback position became unsafe.");
         block.setBlockData(Bukkit.createBlockData(replacement),false);
     }

@@ -300,7 +300,7 @@ public final class WorldJournal {
         events.register(PlayerBucketFillEvent.class,e -> observe(e.getPlayer(),"bucket-fill",List.of(e.getBlock().getState())),EventPriority.MONITOR,true);
         events.register(PlayerBucketEmptyEvent.class,e -> {
             Block target=e.getBlock();
-            boolean fresh=target.getType().isAir() || JournalWaterRollback.drySlab(target.getBlockData().getAsString());
+            boolean fresh=target.getType().isAir() || JournalWaterRollback.dryFixture(target.getBlockData().getAsString());
             var actor=waterActor(e.getPlayer());
             var targetCell=waterCell(target);
             waterOrigins.forget(targetCell);
@@ -715,7 +715,7 @@ public final class WorldJournal {
         if (!ready || failed || !matches(target.getWorld())) return;
         JournalWaterOrigins.Origin attributed=null;
         long now=System.currentTimeMillis();
-        boolean fluid=source.getType()==Material.WATER || JournalWaterRollback.wetSlab(source.getBlockData().getAsString());
+        boolean fluid=source.getType()==Material.WATER || JournalWaterRollback.wetFixture(source.getBlockData().getAsString());
         boolean washesBlock=fluid && JournalWaterRollback.washable(target.getBlockData().getAsString());
         if (fluid && (target.getType().isAir() || washesBlock)) {
             attributed=waterOrigins.flowOrigin(waterCell(source),waterCell(target),now);

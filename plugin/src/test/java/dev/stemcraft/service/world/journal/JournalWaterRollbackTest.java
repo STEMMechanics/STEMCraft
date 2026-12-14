@@ -19,12 +19,25 @@ class JournalWaterRollbackTest {
     @Test void onlyTheSameSlabShapeCanBeDrained() {
         String dry="minecraft:oak_slab[type=top,waterlogged=false]";
         String wet="minecraft:oak_slab[type=top,waterlogged=true]";
-        assertTrue(JournalWaterRollback.drySlab(dry));
-        assertTrue(JournalWaterRollback.wetSlab(wet));
-        assertTrue(JournalWaterRollback.drainedSlab(wet,dry));
-        assertFalse(JournalWaterRollback.drainedSlab(wet,dry.replace("top","bottom")));
-        assertFalse(JournalWaterRollback.wetSlab(wet.replace("top","double")));
-        assertFalse(JournalWaterRollback.wetSlab("minecraft:chest[facing=north,type=single,waterlogged=true]"));
+        assertTrue(JournalWaterRollback.dryFixture(dry));
+        assertTrue(JournalWaterRollback.wetFixture(wet));
+        assertTrue(JournalWaterRollback.drainedFixture(wet,dry));
+        assertFalse(JournalWaterRollback.drainedFixture(wet,dry.replace("top","bottom")));
+        assertFalse(JournalWaterRollback.wetFixture(wet.replace("top","double")));
+        assertFalse(JournalWaterRollback.wetFixture("minecraft:chest[facing=north,type=single,waterlogged=true]"));
+    }
+
+    @Test void onlyTheSameStraightStairCanBeDrainedWithItsRecordedFlow() {
+        String dry="minecraft:oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]";
+        String wet=dry.replace("false","true");
+        assertTrue(JournalWaterRollback.drainedFixture(wet,dry));
+        assertFalse(JournalWaterRollback.drainedFixture(wet,dry.replace("north","south")));
+        assertFalse(JournalWaterRollback.drainedFixture(wet,dry.replace("bottom","top")));
+        assertFalse(JournalWaterRollback.wetFixture(wet.replace("straight","inner_left")));
+        var rows=List.of(row(1,CAUSE,"bucket-empty",ROOT,dry,wet),row(2,CAUSE,"flow",FLOW,AIR,LEVEL2));
+        var live=Map.of(ROOT,wet,FLOW,LEVEL2);
+        assertEquals(List.of(new Change(ROOT,wet,dry),new Change(FLOW,LEVEL2,AIR)),
+            JournalWaterRollback.plan(rows,rows,CAUSE,live::get).changes());
     }
 
     @Test void onlyStatelessSupportedWashoutsCanRecreateAOneItemBlock() {
