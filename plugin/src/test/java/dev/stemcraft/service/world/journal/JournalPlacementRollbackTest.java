@@ -1,0 +1,57 @@
+package dev.stemcraft.service.world.journal;
+
+import org.bukkit.Material;
+import org.bukkit.World;
+import org.bukkit.block.Block;
+import org.bukkit.util.BoundingBox;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.UUID;
+
+import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class JournalPlacementRollbackTest {
+    private static final UUID ID = UUID.fromString("10000000-0000-0000-0000-000000000002");
+    private static final Cell CELL = new Cell(ID, 4, 60, 4);
+    private static final Change CHANGE = new Change(CELL, "minecraft:stone", "minecraft:air");
+
+    @Test void onlyPlainPlacementsIntoAirCanBeSelected() {
+        assertTrue(JournalPlacementRollback.plainPlacement(row("place", "minecraft:air", "minecraft:stone", true)));
+        assertFalse(JournalPlacementRollback.plainPlacement(row("break", "minecraft:stone", "minecraft:air", true)));
+        assertFalse(JournalPlacementRollback.plainPlacement(row("place", "minecraft:air", "minecraft:chest", true)));
+        assertFalse(JournalPlacementRollback.plainPlacement(row("place", "minecraft:air", "minecraft:stone", false)));
+        assertFalse(JournalPlacementRollback.plainPlacement(row("place", "minecraft:water", "minecraft:stone", true)));
+    }
+
+    @Test void plainPlacementRefusesUnloadedAndUnsafeNeighborsWithoutWorldWrites() {
+        var world = mock(World.class);
+        var air = mock(Block.class);
+        var stone = mock(Block.class);
+        var chest = mock(Block.class);
+        when(world.getUID()).thenReturn(ID);
+        when(world.getMaxHeight()).thenReturn(256);
+        when(world.isChunkLoaded(0,0)).thenReturn(true);
+        when(world.getBlockAt(anyInt(), anyInt(), anyInt())).thenReturn(air);
+        when(world.getBlockAt(4,60,4)).thenReturn(stone);
+        when(world.getNearbyEntities(any(BoundingBox.class))).thenReturn(List.of());
+        when(air.getType()).thenReturn(Material.AIR);
+        when(stone.getType()).thenReturn(Material.STONE);
+        when(chest.getType()).thenReturn(Material.CHEST);
+        var access = new JournalPlacementRollback(world);
+        assertTrue(access.canWrite(CHANGE));
+        when(world.getBlockAt(5,60,4)).thenReturn(chest);
+        assertFalse(access.canWrite(CHANGE));
+        when(world.isChunkLoaded(0,0)).thenReturn(false);
+        assertFalse(access.canWrite(CHANGE));
+        verify(stone, never()).setType(any(Material.class), anyBoolean());
+    }
+
+    private static JournalStore.Entry row(String action, String before, String after, boolean reversible) {
+        return new JournalStore.Entry(1,1,ID,1,"Alex","SURVIVAL",action,
+            new JournalStore.Change(4,60,4,before,after,null,null,reversible));
+    }
+}

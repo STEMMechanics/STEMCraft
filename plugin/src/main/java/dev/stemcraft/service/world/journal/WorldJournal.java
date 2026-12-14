@@ -1,0 +1,402 @@
+package dev.stemcraft.service.world.journal;
+
+import dev.stemcraft.api.STEMCraftAPI;
+import dev.stemcraft.api.command.CommandContext;
+import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
+import org.bukkit.World;
+import org.bukkit.block.Block;
+import org.bukkit.block.BlockState;
+import org.bukkit.block.Container;
+import org.bukkit.block.DoubleChest;
+import org.bukkit.block.TileState;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.block.*;
+import org.bukkit.event.entity.EntityChangeBlockEvent;
+import org.bukkit.event.entity.EntityExplodeEvent;
+import org.bukkit.event.inventory.*;
+import org.bukkit.event.player.PlayerBucketEmptyEvent;
+import org.bukkit.event.player.PlayerBucketFillEvent;
+import org.bukkit.event.world.StructureGrowEvent;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.ItemStack;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.*;
+import java.util.regex.Pattern;
+
+/** Observes successful Paper events; does not infer an actor for environmental damage. */
+public final class WorldJournal {
+    private static final String MAINTENANCE = "world-journal-maintenance";
+    private static final int QUERY_LIMIT = 15;
+    private static final int ROLLBACK_PREVIEW_LIMIT = 500;
+    private static final int MAX_CELLS_PER_TICK = 4000;
+    private final STEMCraftAPI api;
+    private final JournalStore store;
+    private List<Pattern> worlds = List.of();
+    private int retentionMonths;
+    private boolean ready;
+    private boolean rollbackEnabled;
+    private long captureStarted;
+    private record ApprovalKey(String subject,UUID world) {}
+    private record ApprovedRollback(JournalStore.Filter filter,long after,boolean strict,long expires,
+                                    JournalRollbackPlanner.Plan plan) {}
+    private final Map<ApprovalKey,ApprovedRollback> approvals = new HashMap<>();
+    private boolean failed;
+    private boolean queued;
+    private int queuedCells;
+    private final Map<Cell,Integer> observed = new HashMap<>();
+    private final List<Observation> pending = new ArrayList<>();
+    private record Cell(UUID world,int x,int y,int z) {}
+    private record Snapshot(Cell cell,String data,byte[] items,boolean tile) {}
+    private record Observation(String actor,UUID actorId,String mode,String action,long time,List<Snapshot> snapshots) {}
+    public WorldJournal(STEMCraftAPI api) { this.api=api; store=new JournalStore(api); }
+
+    public void start() {
+        var config = api.config().load("config.yml");
+        if (config == null || !config.getBoolean("world-journal.enabled",false)) return;
+        retentionMonths = Math.clamp(config.getInt("world-journal.retention-months",12),1,120);
+        Object raw = config.get("world-journal.worlds");
+        if (!(raw instanceof List<?> names) || names.isEmpty() || names.size()>64
+            || names.stream().anyMatch(n -> !(n instanceof String name) || !name.matches("[A-Za-z0-9_*-]{1,64}"))) {
+            api.messages().error("Journal disabled: configure world-journal.worlds with exact names or * globs.");
+            return;
+        }
+        worlds = names.stream().map(n -> String.join(".*",Arrays.stream(n.toString().split("\\*", -1))
+            .map(Pattern::quote).toList())).map(Pattern::compile).toList();
+        try {
+            store.start();
+            captureStarted = System.currentTimeMillis();
+            rollbackEnabled = config.getBoolean("world-journal.placement-rollback-enabled",false);
+            ready = true;
+        } catch (IllegalStateException e) {
+            api.messages().error("Journal could not start.",e);
+            return;
+        }
+        var events = api.events();
+        events.register(BlockPlaceEvent.class,e -> {
+            if (e.canBuild()) observe(e.getPlayer(),"place",e instanceof BlockMultiPlaceEvent multi
+                ? multi.getReplacedBlockStates() : List.of(e.getBlockReplacedState()));
+        }, EventPriority.MONITOR,true);
+        events.register(BlockBreakEvent.class,e -> observe(e.getPlayer(),"break",List.of(e.getBlock().getState())),EventPriority.MONITOR,true);
+        events.register(BlockBurnEvent.class,e -> block("burn",e.getBlock()),EventPriority.MONITOR,true);
+        events.register(BlockIgniteEvent.class,e -> observe(e.getPlayer(),"ignite",List.of(e.getBlock().getState())),EventPriority.MONITOR,true);
+        events.register(BlockFromToEvent.class,e -> block("flow",e.getToBlock()),EventPriority.MONITOR,true);
+        events.register(FluidLevelChangeEvent.class,e -> block("fluid-level",e.getBlock()),EventPriority.MONITOR,true);
+        events.register(SpongeAbsorbEvent.class,e -> observe(null,"sponge",e.getBlocks().stream()
+            .map(s -> s.getBlock().getState()).toList()),EventPriority.MONITOR,true);
+        events.register(BlockPistonExtendEvent.class,e ->
+            piston("piston-extend",e.getBlock(),e.getDirection(),e.getBlocks()),EventPriority.MONITOR,true);
+        events.register(BlockPistonRetractEvent.class,e ->
+            piston("piston-retract",e.getBlock(),e.getDirection(),e.getBlocks()),EventPriority.MONITOR,true);
+        events.register(BlockFormEvent.class,e -> block("form",e.getBlock()),EventPriority.MONITOR,true);
+        events.register(BlockSpreadEvent.class,e -> block("spread",e.getBlock()),EventPriority.MONITOR,true);
+        events.register(BlockFadeEvent.class,e -> block("fade",e.getBlock()),EventPriority.MONITOR,true);
+        events.register(BlockGrowEvent.class,e -> block("grow",e.getBlock()),EventPriority.MONITOR,true);
+        events.register(LeavesDecayEvent.class,e -> block("decay",e.getBlock()),EventPriority.MONITOR,true);
+        events.register(EntityChangeBlockEvent.class,e -> observe(e.getEntity() instanceof Player p ? p : null,
+            "entity-change",List.of(e.getBlock().getState())),EventPriority.MONITOR,true);
+        events.register(BlockExplodeEvent.class,e -> observe(null,"explosion",e.blockList().stream().map(Block::getState).toList()),EventPriority.MONITOR,true);
+        events.register(EntityExplodeEvent.class,e -> observe(null,"explosion",e.blockList().stream().map(Block::getState).toList()),EventPriority.MONITOR,true);
+        events.register(StructureGrowEvent.class,e -> observe(e.getPlayer(),"structure-growth",e.getBlocks().stream()
+            .map(s -> s.getBlock().getState()).toList()),EventPriority.MONITOR,true);
+        events.register(PlayerBucketFillEvent.class,e -> observe(e.getPlayer(),"bucket-fill",List.of(e.getBlock().getState())),EventPriority.MONITOR,true);
+        events.register(PlayerBucketEmptyEvent.class,e -> observe(e.getPlayer(),"bucket-empty",List.of(e.getBlock().getState())),EventPriority.MONITOR,true);
+        events.register(InventoryClickEvent.class,e -> observe(e.getWhoClicked() instanceof Player p ? p : null,
+            "container-click", inventory(e.getView().getTopInventory())),EventPriority.MONITOR,true);
+        events.register(InventoryDragEvent.class,e -> observe(e.getWhoClicked() instanceof Player p ? p : null,
+            "container-drag",inventory(e.getView().getTopInventory())),EventPriority.MONITOR,true);
+        events.register(InventoryMoveItemEvent.class,e -> {
+            var states=new ArrayList<>(inventory(e.getSource()));
+            states.addAll(inventory(e.getDestination()));
+            observe(null,"container-transfer",states);
+        },EventPriority.MONITOR,true);
+        events.register(InventoryPickupItemEvent.class,e ->
+            observe(null,"container-pickup",inventory(e.getInventory())),EventPriority.MONITOR,true);
+        api.tasks().repeating(MAINTENANCE,1200,20L*60*60,this::prune);
+    }
+
+    public void stop() {
+        if (ready) flush();
+        ready=false;
+        approvals.clear();
+        api.tasks().cancel(MAINTENANCE);
+    }
+    public void flush() {
+        queued=false;
+        if (pending.isEmpty()) return;
+        try {
+            List<JournalStore.PendingOperation> operations = new ArrayList<>();
+            var shadow = new HashMap<Cell,Snapshot>();
+            for (var event: pending.reversed()) {
+                var changes = new ArrayList<JournalStore.Change>();
+                for (var before: event.snapshots()) {
+                    Cell cell = before.cell();
+                    var after=shadow.get(cell);
+                    if (after==null) {
+                        World world = Bukkit.getWorld(cell.world());
+                        if (world==null || !world.isChunkLoaded(cell.x()>>4,cell.z()>>4))
+                            throw new IllegalStateException("A journaled chunk unloaded before its new state could be read.");
+                        after=snapshot(world.getBlockAt(cell.x(),cell.y(),cell.z()).getState());
+                    }
+                    shadow.put(cell,before);
+                    if (before.data().equals(after.data()) && Arrays.equals(before.items(),after.items())) continue;
+                    boolean reversible = !before.tile() && !after.tile() && observed.get(cell)==1
+                        && (event.action().equals("place") || event.action().equals("break"));
+                    changes.add(new JournalStore.Change(cell.x(),cell.y(),cell.z(),before.data(),after.data(),
+                        before.items(),after.items(),reversible));
+                }
+                if (!changes.isEmpty()) operations.add(new JournalStore.PendingOperation(event.snapshots().getFirst().cell().world(),
+                    event.time(),event.actor(),event.actorId(),event.mode(),event.action(),changes));
+            }
+            store.appendBatch(operations.reversed());
+        } catch (RuntimeException e) {
+            failure("Journal capture failed. History has a gap; do not use it as complete evidence.",e);
+        } finally {
+            pending.clear(); observed.clear(); queuedCells=0;
+        }
+    }
+    private void prune() {
+        if (failed) return;
+        try { store.prune(Instant.now().atOffset(ZoneOffset.UTC).minusMonths(retentionMonths).toInstant().toEpochMilli()); }
+        catch (IllegalStateException e) { failure("Journal retention operation failed.",e); }
+    }
+    private void failure(String detail,RuntimeException e) {
+        failed=true;
+        api.messages().error(detail,e);
+    }
+    private boolean matches(World world) { return worlds.stream().anyMatch(p -> p.matcher(world.getName()).matches()); }
+    private void block(String action,Block block) { observe(null,action,List.of(block.getState())); }
+    private void piston(String action,Block piston,org.bukkit.block.BlockFace direction,List<Block> moved) {
+        if (!ready || failed || !matches(piston.getWorld())) return;
+        var blocks=new ArrayList<BlockState>();
+        blocks.add(piston.getState());
+        blocks.add(piston.getRelative(direction).getState());
+        for (var block:moved) {
+            blocks.add(block.getState());
+            blocks.add(block.getRelative(direction).getState());
+            blocks.add(block.getRelative(direction.getOppositeFace()).getState());
+        }
+        observe(null,action,blocks);
+    }
+    private void observe(Player actor,String action,List<BlockState> states) {
+        if (!ready || failed || states.isEmpty() || !matches(states.getFirst().getWorld())) return;
+        if (queuedCells+states.size()>MAX_CELLS_PER_TICK) {
+            failure("Journal observation limit exceeded. Capture is paused until restart.",new IllegalStateException("Journal tick too large."));
+            return;
+        }
+        try {
+            var distinct=new LinkedHashMap<Cell,Snapshot>();
+            for (BlockState state: states) {
+                if (!state.getWorld().equals(states.getFirst().getWorld())) throw new IllegalStateException("Cross-world observation.");
+                var entry=snapshot(state);
+                distinct.putIfAbsent(entry.cell(),entry);
+            }
+            var batch=List.copyOf(distinct.values());
+            queuedCells+=batch.size();
+            batch.forEach(s -> observed.merge(s.cell(),1,Integer::sum));
+            pending.add(new Observation(actor==null ? null : actor.getName(),actor==null ? null : actor.getUniqueId(),
+                actor==null ? null : actor.getGameMode().name(),action,System.currentTimeMillis(),batch));
+            if (!queued) { queued=true; api.tasks().runLater(1,this::flush); }
+        } catch (RuntimeException e) { failure("Journal could not capture a starting state.",e); }
+    }
+    private static Snapshot snapshot(BlockState state) {
+        byte[] items= state instanceof Container c ? ItemStack.serializeItemsAsBytes(c.getSnapshotInventory().getContents()) : null;
+        return new Snapshot(new Cell(state.getWorld().getUID(),state.getX(),state.getY(),state.getZ()),
+            state.getBlockData().getAsString(),items,state instanceof TileState);
+    }
+    private static List<BlockState> inventory(Inventory inventory) {
+        if (inventory.getHolder() instanceof DoubleChest doubleChest) {
+            var halves=new ArrayList<BlockState>(2);
+            if (doubleChest.getLeftSide() instanceof Container left) halves.add(left.getBlock().getState());
+            if (doubleChest.getRightSide() instanceof Container right) halves.add(right.getBlock().getState());
+            return halves;
+        }
+        return inventory.getHolder() instanceof Container block ? List.of(block.getBlock().getState()) : List.of();
+    }
+    public void execute(CommandContext ctx) {
+        if (!Bukkit.isPrimaryThread() || (!ctx.isPlayer() && !ctx.isConsole())
+            || !ctx.hasPermission("stemcraft.command.world.audit")) { ctx.error("You cannot use the world journal."); return; }
+        if (!ready) { ctx.error("The world journal is not enabled."); return; }
+        flush();
+        try {
+            boolean record="record".equalsIgnoreCase(ctx.getArg(0,""));
+            String action=ctx.getArg(1,record ? "" : "lookup").toLowerCase(Locale.ROOT);
+            var options=new LinkedHashMap<String,String>();
+            String checkpoint=null;
+            for (int i=2;i<ctx.numArgs();i++) {
+                String arg=ctx.getArg(i,"");
+                int split=arg.indexOf(':');
+                if (record && checkpoint==null && arg.matches("[A-Za-z0-9_-]{1,32}")) { checkpoint=arg; continue; }
+                if (split<=0 || split==arg.length()-1 || options.putIfAbsent(arg.substring(0,split),arg.substring(split+1))!=null)
+                    throw new IllegalArgumentException("Use named filters like world:survival, player:Alex, gamemode:survival, since:7d.");
+            }
+            var player=ctx.getSender() instanceof Player p ? p : null;
+            var worldName=options.remove("world");
+            World world=worldName!=null ? Bukkit.getWorld(worldName) : player==null ? null : player.getWorld();
+            if (world==null) throw new IllegalArgumentException("Specify a loaded world using world:<name>.");
+            if (!record && action.equals("confirm")) {
+                if (!options.isEmpty()) throw new IllegalArgumentException("Confirm takes only the world filter.");
+                confirm(ctx,world,player);
+                return;
+            }
+            if (record) {
+                if (!options.isEmpty()) throw new IllegalArgumentException("Checkpoints only take a name and world:<name>.");
+                switch (action) {
+                    case "checkpoint" -> {
+                        if (failed || !matches(world)) throw new IllegalArgumentException("Journal capture is not healthy for this world.");
+                        if (checkpoint==null) throw new IllegalArgumentException("Use /world record checkpoint <name> [world:<name>].");
+                        String name=checkpoint;
+                        if (store.checkpoints(world.getUID()).stream().anyMatch(k -> k.name().equals(name)))
+                            throw new IllegalArgumentException("That checkpoint already exists.");
+                        store.checkpoint(world.getUID(),checkpoint,System.currentTimeMillis());
+                        ctx.info("Created journal checkpoint " + checkpoint + " in " + world.getName() + ".");
+                    }
+                    case "checkpoints" -> {
+                        if (checkpoint != null) throw new IllegalArgumentException("Use /world record checkpoints [world:<name>].");
+                        var entries=store.checkpoints(world.getUID());
+                        ctx.info(entries.isEmpty() ? "No journal checkpoints in " + world.getName() + "."
+                            : "Checkpoints: " + entries.stream().map(k -> k.name()+" ("+Instant.ofEpochMilli(k.time())+")").limit(15).toList());
+                    }
+                    case "release" -> {
+                        if (checkpoint==null) throw new IllegalArgumentException("Use /world record release <name> [world:<name>].");
+                        ctx.info(store.release(world.getUID(),checkpoint) ? "Released " + checkpoint + "; normal retention now applies."
+                            : "Checkpoint not found.");
+                    }
+                    case "rewind" -> {
+                        if (checkpoint==null) throw new IllegalArgumentException("Use /world record rewind <name> [world:<name>].");
+                        String name=checkpoint;
+                        var found=store.checkpoints(world.getUID()).stream().filter(k -> k.name().equals(name)).findFirst()
+                            .orElseThrow(() -> new IllegalArgumentException("Checkpoint not found."));
+                        preview(ctx,world,player,new JournalStore.Filter(world.getUID(),null,null,null,null,null,null,null),
+                            found.operation(),found.time(),true);
+                    }
+                    default -> throw new IllegalArgumentException("Use /world record checkpoint|checkpoints|release.");
+                }
+                return;
+            }
+            if (!List.of("inspect","lookup","rollback").contains(action))
+                throw new IllegalArgumentException("Use /world audit inspect, lookup or rollback.");
+            String actor=options.remove("player");
+            String mode=options.remove("gamemode");
+            if (mode!=null) mode=GameMode.valueOf(mode.toUpperCase(Locale.ROOT)).name();
+            String since=options.remove("since"), until=options.remove("until");
+            Long from= since==null ? null : time(since), to=until==null ? null : time(until);
+            if (from!=null && to!=null && from>to) throw new IllegalArgumentException("The since time must precede the until time.");
+            if (!options.isEmpty()) throw new IllegalArgumentException("Unknown filter: " + options.keySet().iterator().next());
+            if (action.equals("rollback")) {
+                if (from==null) throw new IllegalArgumentException("A rollback preview requires an explicit since: timeframe.");
+                preview(ctx,world,player,new JournalStore.Filter(world.getUID(),from,to,actor,mode,null,null,null),0,from,false);
+                return;
+            }
+            Block block=null;
+            if (action.equals("inspect")) {
+                if (player==null || !world.equals(player.getWorld())) throw new IllegalArgumentException("Inspect a block in the world you are in.");
+                block=player.getTargetBlockExact(8);
+                if (block==null) throw new IllegalArgumentException("Look at a block within 8 blocks and run /world audit inspect.");
+            }
+            var rows=store.find(new JournalStore.Filter(world.getUID(),from,to,actor,mode,
+                block==null ? null : block.getX(),block==null ? null : block.getY(),block==null ? null : block.getZ()),0,QUERY_LIMIT+1);
+            ctx.info("World journal: " + world.getName() + (failed ? " (capture paused; history incomplete)" : ""));
+            if (rows.isEmpty()) ctx.info("No matching recorded changes. Unlogged edits cannot be identified.");
+            for (var row: rows.stream().limit(QUERY_LIMIT).toList()) {
+                var c=row.change();
+                ctx.info(Instant.ofEpochMilli(row.time()) + " " + (row.actor()==null ? "Unattributed" : row.actor())
+                    + (row.mode()==null ? "" : " (" + row.mode().toLowerCase(Locale.ROOT) + ")") + " " + row.action()
+                    + " at " + c.x()+","+c.y()+","+c.z()+": "+ c.before()+" to "+c.after()
+                    + (Arrays.equals(c.beforeItems(),c.afterItems()) ? "" : " (contents changed)"));
+            }
+            if (rows.size()>QUERY_LIMIT) ctx.info("Showing newest " + QUERY_LIMIT + " changes. Narrow with since:, until:, player: or gamemode:.");
+        } catch (JournalRollbackExecutor.InterruptedRollback error) {
+            ctx.error(error.getMessage());
+            api.messages().error(error.getMessage(),error);
+        } catch (IllegalArgumentException | IllegalStateException error) {
+            ctx.error(error.getMessage());
+        }
+    }
+
+    private static ApprovalKey approvalKey(Player player, World world) {
+        return new ApprovalKey(player == null ? "server-console" : player.getUniqueId().toString(),world.getUID());
+    }
+
+    private void preview(CommandContext ctx,World world,Player player,JournalStore.Filter filter,long after,
+                         long since,boolean strict) {
+        var key=approvalKey(player,world);
+        approvals.remove(key);
+        var plan=plan(world,filter,after);
+        ctx.info("Journal preview: " + plan.changes().size() + " plain blocks to remove; " + plan.skippedOperations().size()
+            + " operations skipped because the state could not be safely changed.");
+        if (!rollbackEnabled || since < captureStarted || (strict && !plan.skippedOperations().isEmpty())
+            || plan.changes().isEmpty() || plan.changes().size()>JournalRollbackExecutor.MAX_CHANGES) {
+            ctx.info("Preview only: apply is disabled, has no safe changes, exceeds the batch limit, "
+                + "or goes back before continuous capture began.");
+            return;
+        }
+        var access = new JournalPlacementRollback(world);
+        if (plan.changes().stream().anyMatch(change -> !access.canWrite(change))) {
+            ctx.info("Preview only: at least one block is near an entity, attached block, liquid or unloaded neighbour.");
+            return;
+        }
+        long now=System.currentTimeMillis();
+        approvals.values().removeIf(approval -> approval.expires()<now);
+        if (approvals.size()>=32) throw new IllegalStateException("Too many pending rollback previews.");
+        approvals.put(key,new ApprovedRollback(filter,after,strict,now+300_000L,plan));
+        ctx.info("Preview only. Review the locations before using /world audit confirm world:"
+            + world.getName() + " within five minutes.");
+        for (var change : plan.changes()) {
+            var cell=change.cell();
+            ctx.info(cell.x()+","+cell.y()+","+cell.z()+" "+change.expected()+" → air");
+        }
+    }
+
+    private void confirm(CommandContext ctx,World world,Player player) {
+        var saved=approvals.remove(approvalKey(player,world));
+        if (!rollbackEnabled || saved==null || saved.expires()<System.currentTimeMillis())
+            throw new IllegalArgumentException("There is no current rollback preview for you in this world.");
+        var live=plan(world,saved.filter(),saved.after());
+        if (!saved.plan().equals(live) || (saved.strict() && !live.skippedOperations().isEmpty()))
+            throw new IllegalArgumentException("The journal or current blocks changed. Review a fresh preview.");
+        JournalPlacementRollback.apply(api,store,world,live,ctx.getSenderName(),player==null ? null : player.getUniqueId(),
+            player==null ? null : player.getGameMode().name());
+        ctx.info("Removed " + live.changes().size() + " recorded placements. The journal saved this rollback.");
+    }
+
+    private JournalRollbackPlanner.Plan plan(World world,JournalStore.Filter filter,long after) {
+        if (failed || !matches(world)) throw new IllegalArgumentException("Journal capture is not healthy for this world.");
+        var selected=store.find(filter,after,ROLLBACK_PREVIEW_LIMIT+1);
+        if (selected.isEmpty()) return new JournalRollbackPlanner.Plan(List.of(),List.of(),Map.of());
+        if (selected.size()>ROLLBACK_PREVIEW_LIMIT)
+            throw new IllegalArgumentException("Too many matching edits for a preview. Narrow the timeframe.");
+        long oldest=selected.stream().mapToLong(JournalStore.Entry::operation).min().orElseThrow();
+        var all=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,null,null,null),oldest-1,ROLLBACK_PREVIEW_LIMIT+1);
+        if (all.size()>ROLLBACK_PREVIEW_LIMIT)
+            throw new IllegalArgumentException("Too much intervening history to verify a complete preview.");
+        var edits=all.stream().map(row -> {
+            var c=row.change();
+            return new JournalRollbackPlanner.Edit(row.id(),row.operation(),new JournalRollbackPlanner.Cell(row.world(),c.x(),c.y(),c.z()),
+                c.before(),c.after(),JournalPlacementRollback.plainPlacement(row));
+        }).toList();
+        var ids=new HashSet<Long>(); selected.forEach(row -> ids.add(row.id()));
+        var live=new HashMap<JournalRollbackPlanner.Cell,String>();
+        for (var edit: edits) {
+            if (!ids.contains(edit.id())) continue;
+            var cell=edit.cell();
+            if (world.isChunkLoaded(cell.x()>>4,cell.z()>>4)) {
+                var state=world.getBlockAt(cell.x(),cell.y(),cell.z()).getState();
+                if (!(state instanceof TileState)) live.put(cell,state.getBlockData().getAsString());
+            }
+        }
+        return JournalRollbackPlanner.plan(edits,ids,live);
+    }
+
+    private static long time(String value) {
+        if (value.matches("[1-9][0-9]{0,3}[mhd]")) {
+            long count=Long.parseLong(value.substring(0,value.length()-1));
+            long seconds=count*switch(value.charAt(value.length()-1)) { case 'm' -> 60; case 'h' -> 3600; default -> 86400; };
+            return Instant.now().minusSeconds(seconds).toEpochMilli();
+        }
+        try { return Instant.parse(value).toEpochMilli(); }
+        catch (RuntimeException e) { throw new IllegalArgumentException("Use a duration like 7d or a UTC time like 2026-12-14T06:00:00Z."); }
+    }
+}

@@ -32,6 +32,7 @@ import dev.stemcraft.api.event.world.WorldDeleteEvent;
 import dev.stemcraft.api.util.WorldUtil;
 import dev.stemcraft.service.BaseService;
 import dev.stemcraft.service.world.recorder.WorldChangeRecorder;
+import dev.stemcraft.service.world.journal.WorldJournal;
 import dev.stemcraft.service.world.trim.ChunkEditTracker;
 import dev.stemcraft.service.world.trim.WorldTrimCommand;
 import dev.stemcraft.service.world.setting.*;
@@ -77,6 +78,7 @@ public class WorldServiceImpl extends BaseService implements WorldService {
     private WorldChangeRecorder worldChangeRecorder;
     private ChunkEditTracker chunkEditTracker;
     private WorldTrimCommand worldTrim;
+    private WorldJournal worldJournal;
     private boolean startupLoadComplete = false;
 
     /**
@@ -119,6 +121,8 @@ public class WorldServiceImpl extends BaseService implements WorldService {
 
         defaultWorld = firstLoadedWorld();
 
+        worldJournal = new WorldJournal(api);
+        worldJournal.start();
         worldCommand.onEnable();
         worldGeneration.onEnable();
 
@@ -317,6 +321,7 @@ public class WorldServiceImpl extends BaseService implements WorldService {
                 plugin.getLogger().log(java.util.logging.Level.SEVERE,"Could not persist final world trim tracking records.",exception);
             }
         }
+        if (worldJournal != null) worldJournal.stop();
         if(worldChangeRecorder != null) worldChangeRecorder.onDisable();
         if(worldGeneration != null) worldGeneration.onDisable();
         if(worldCommand != null) worldCommand.onDisable();
@@ -324,6 +329,7 @@ public class WorldServiceImpl extends BaseService implements WorldService {
 
     @Override
     public void onSave() {
+        if (worldJournal != null) worldJournal.flush();
         if (worldChangeRecorder != null) worldChangeRecorder.onSave();
         if (chunkEditTracker != null) {
             try {
@@ -332,6 +338,10 @@ public class WorldServiceImpl extends BaseService implements WorldService {
                 plugin.getLogger().log(java.util.logging.Level.WARNING,"Could not flush world trim tracking records.",exception);
             }
         }
+    }
+
+    void handleJournal(dev.stemcraft.api.command.CommandContext context) {
+        worldJournal.execute(context);
     }
 
     void handleTrim(dev.stemcraft.api.command.CommandContext context) {

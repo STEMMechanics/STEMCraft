@@ -100,6 +100,14 @@ public class WorldCommand {
                 .tabCompletion("create", "", "{world-generators}", "{world-generator-options:$2}")
                 .tabCompletion("create", "", "{world-generators}", "{world-generator-options:$2}", "seed:{int}")
                 .tabCompletion("delete", "{world-command-any}")
+                .tabCompletion("audit", "lookup")
+                .tabCompletion("audit", "confirm")
+                .tabCompletion("audit", "inspect")
+                .tabCompletion("audit", "rollback")
+                .tabCompletion("record", "checkpoint")
+                .tabCompletion("record", "checkpoints")
+                .tabCompletion("record", "release")
+                .tabCompletion("record", "rewind")
                 .tabCompletion("trim", "{world-command-any}")
                 .tabCompletion("trim", "{world-command-any}", "confirm")
                 .tabCompletion("trim", "{world-command-any}", "keep", "{int}", "{int}")
@@ -159,7 +167,13 @@ public class WorldCommand {
             return;
         }
 
+        if ("record".equalsIgnoreCase(ctx.getArg(0))
+            && List.of("checkpoint","checkpoints","release","rewind").contains(ctx.getArg(1,"").toLowerCase(Locale.ROOT))) {
+            worldService.handleJournal(ctx);
+            return;
+        }
         switch(ctx.getArg(0).toLowerCase(Locale.ROOT)) {
+            case "audit" -> worldService.handleJournal(ctx);
             case "create" -> handleSubCommandCreate(ctx);
             case "delete" -> handleSubCommandDelete(ctx);
             case "trim" -> worldService.handleTrim(ctx);

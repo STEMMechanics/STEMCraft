@@ -48,6 +48,14 @@ worlds:
   world:
     display-name: "World"
 
+# Opt in after reviewing scope and storage; legacy recording is unchanged.
+world-journal:
+  # Only isolated plain blocks placed into air; keep disabled until tested on a copy.
+  placement-rollback-enabled: false
+  enabled: false
+  worlds: [survival, 'survival_*']
+  retention-months: 12
+
 world-trim:
   # Tracking and deletion are independent. Keep deletion off during normal play.
   enabled: false
