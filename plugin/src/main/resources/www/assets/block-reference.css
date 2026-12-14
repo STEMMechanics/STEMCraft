@@ -1,6 +1,4 @@
 /* The reference uses editor.css and site.css for the shared shell and controls. */
-.reference-panel .reference-tip { margin: 1rem 0 0; }
-.reference-tip { padding:.8rem 1rem; border-inline-start:3px solid var(--accent-strong); background:var(--accent-soft); }
 #reference-filters { display:grid; grid-template-columns:minmax(12rem, 2fr) repeat(2,minmax(9rem, 1fr)); gap:.8rem; }
 #reference-filters :is(input,select) { min-width:0; width:100%; }
 #reference-status { color:var(--muted); }
@@ -15,6 +13,7 @@
 .reference-table td:nth-child(2) { width:27%; }
 .reference-table td:last-child { width:17%; }
 .reference-table small { display:block; margin-top:.25rem; color:var(--muted); font-weight:400; }
+.reference-table .reference-limit { font-size: .86em; }
 .reference-table tr:last-child > * { border-bottom:0; }
 .reference-workbench { position:fixed; inset:0 auto auto -3000px; width:900px; height:550px; pointer-events:none; visibility:hidden; }
 .reference-workbench .blockly-stem-mount { width:850px; height:480px; }

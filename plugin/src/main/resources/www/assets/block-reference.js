@@ -73,10 +73,11 @@
             label.append(create('span', row.label || row.id, row.preview ? {class:'visually-hidden'} : {}));
             label.append(create('small', row.category));
             tr.append(label);
-            tr.append(create('td',row.help),create('td',row.inputs || 'None'),create('td',row.result));
-            const available = create('td',row.profiles.join(', '));
-            if (row.limits) available.append(create('small',row.limits));
-            tr.append(available);
+            const description = create('td',row.help);
+            if (row.limits && !row.help?.includes(row.limits))
+                description.append(create('small',row.limits,{class:'reference-limit'}));
+            tr.append(description,create('td',row.inputs || 'None'),create('td',row.result),
+                create('td',row.profiles.join(', ')));
             groups.set(tr,row);
         }
         function filter() {

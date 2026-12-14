@@ -125,7 +125,7 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
         'item-while-held':'Runs while the player holds this item. Put a cooldown around actions that should not repeat every tick.',
         'item-while-carried':'Runs while the item is in the player’s inventory, even if it is not in their hand.',
         'when-started':'Runs once when a player eats or drinks the item. Drag a copy of the player chip into a block to use it.',
-        'wait':'Pauses this stack, not Minecraft. Choose seconds or ticks, up to 60 seconds. Works in item use and in armour walk or wear events, not in damage events.',
+        'wait':'Pauses this stack, not Minecraft. Choose seconds or ticks, up to 60 seconds.',
         'while-active':'Repeats while the item’s scripts are active. The number sets the wait between runs.',
         'on-walk':'Runs when a player moves. Compare their old and new block locations if turning or moving within one block should not count.',
         'on-explosion':'Runs when an explosion happens. The blocks and drops chips are lists.',
@@ -2253,7 +2253,10 @@ window.STEMCraftRulesEditor = ({esc, iconSvg, updateMessage, nextId}) => {
                             }
                             const profileHats = registered.filter(hat);
                             const matching = !event && spec && profileHats.filter(source => spec.contexts.includes(source.children));
-                            const limits = spec?.['context-warning'] || (matching?.length && matching.length < profileHats.length
+                            const warning = spec?.['context-warning'];
+                            // A placement warning without an event name only makes sense on the canvas.
+                            const limit = warning && !warning.endsWith(' does not work under this event.') ? warning : '';
+                            const limits = limit || (matching?.length && matching.length < profileHats.length
                                 ? 'Use under: ' + matching.map(source=>source.label).join('; ') + '.' : '');
                             const chips = event ? Object.entries(spec['event-values'] || {}).map(([key,label]) =>
                                 label + ' (' + typeLabel(eventType(key) || 'Value') + ')').join(', ') : '';

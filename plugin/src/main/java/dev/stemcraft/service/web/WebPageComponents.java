@@ -213,8 +213,7 @@ public final class WebPageComponents {
                         "Find what a block does, what fits in its slots, what it gives back and which editors can use it.",
                         link("/editor", "Back to editor", "button")))
                     .child(node("section").attr("class", "card reference-panel").attr("aria-label", "Find a block")
-                        .child(node("div").attr("id", "reference-filters"))
-                        .child(node("p").attr("class", "reference-tip").text("Looking for Wait? Use Control in regular item use scripts or armour scripts. In armour, it works under walk and wear events, not damage events.")))
+                        .child(node("div").attr("id", "reference-filters")))
                     .child(node("p").attr("id", "reference-status").attr("role", "status").text("Loading blocks…"))
                     .child(node("div").attr("id", "reference-results")))
                 .child(node("script").attr("src", editorAsset("vendor/blockly/blockly_compressed.js")).attr("defer", "defer"))

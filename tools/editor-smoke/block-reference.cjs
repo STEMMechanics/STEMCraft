@@ -93,7 +93,13 @@ const html = process.env.REFERENCE_HTML ? fs.readFileSync(process.env.REFERENCE_
       tabbable: svg.querySelectorAll('[tabindex]').length
     })),{coloured:true,shadow:true,width:true,themed:true,tabbable:0});
     await reference.getByRole('combobox',{name:'Editor',exact:true}).selectOption('Armour');
-    assert.match(await waitRow.innerText(),/walk or wear event/i);
+    assert.equal(await reference.getByText('Looking for Wait?',{exact:false}).count(),0);
+    const cells = waitRow.getByRole('cell');
+    assert.match(await cells.first().innerText(),/Pauses this stack.*60 seconds/s);
+    assert.match(await cells.first().locator('.reference-limit').innerText(),/walk or wear event/i);
+    assert.equal(await cells.last().innerText(),'Armour');
+    await reference.getByRole('searchbox',{name:'Find a block'}).fill('walk or wear');
+    await waitRow.waitFor();
     await page.reload();
     await page.evaluate(attributes => {
       const renderer = STEMCraftRulesEditor({esc:s=>String(s).replaceAll('&','&amp;').replaceAll('"','&quot;'),
