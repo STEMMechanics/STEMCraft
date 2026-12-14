@@ -63,8 +63,26 @@ player. The UUID changes. It reclaims the original item and XP entities only;
 picked-up, merged, missing or changed rewards fail closed. Scope is a small
 set of passive mobs without equipment, passengers, effects or plugin data.
 The live test uses an ordinary sheep with a name, colour and AI setting.
-An unresolved restore keeps the world rollback lock and reports its mob IDs;
-it is not safe to replay the transaction automatically.
+An unresolved restore keeps the world rollback lock and reports its mob IDs.
+If Paper saved a completed restore, or explicitly rejected a spawn before
+anything was written and the original rewards were verified intact, the
+journal saves a separate SQLite receipt. After restart,
+`/world audit recovery-preview` can reconcile that receipt and release the
+lock without replaying the operation or modifying entities. An interruption
+before a receipt stays locked.
+
+## Cutover workstreams
+
+| Workstream | Acceptance still to prove |
+| --- | --- |
+| Items and inventories | Picked-up drops, ordinary merges and multi-slot transfers, plus offline/death inventories, with no lost or duplicated items. Existing exact-slot cases do not satisfy this. |
+| World damage | Mixed and waterlogged spills, additional washout and redstone cases, and editor block entities beyond the sign fixture. Compare actual before/after cells and adjacent unaffected cells. |
+| Mob deaths | More ordinary mob types, pets and equipment, with original reward accounting after collection and without changing unrelated entities. |
+| Interrupted rollback | Correct resolution at each durable phase for blocks, tiles, drops, player inventories and mobs, including interruptions before a completed outcome is confirmed. Receipts cover a narrower case. |
+
+Mark a workstream complete only when its reference scenarios and regression
+checks pass on the supported Paper build and the review records any deliberate
+safety differences. Historical CoreProtect record import is not part of this work.
 
 ## Not yet ready
 

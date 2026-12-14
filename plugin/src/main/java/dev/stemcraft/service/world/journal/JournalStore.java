@@ -438,7 +438,7 @@ final class JournalStore {
         });
     }
 
-    private static boolean hasTable(java.sql.Connection c,String table) throws SQLException {
+    static boolean hasTable(java.sql.Connection c,String table) throws SQLException {
         try (var q=c.prepareStatement("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")) {
             q.setString(1,table);
             try (var r=q.executeQuery()) { return r.next(); }

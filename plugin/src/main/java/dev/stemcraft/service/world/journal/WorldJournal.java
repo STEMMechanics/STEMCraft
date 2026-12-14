@@ -99,7 +99,8 @@ public final class WorldJournal {
     private final Map<ApprovalKey,ApprovedBasin> basinApprovals=new HashMap<>();
     private record ApprovedReclaim(UUID id,long expires,JournalSurvivalBreak.Candidate candidate) {}
     private final Map<ApprovalKey,ApprovedReclaim> reclaimApprovals=new HashMap<>();
-    private record ApprovedRecovery(UUID id,long expires,JournalPlainRecovery.Candidate candidate) {}
+    private record ApprovedRecovery(UUID id,long expires,JournalPlainRecovery.Candidate candidate,
+                                    JournalMobSettlement.Receipt mob) {}
     private final Map<ApprovalKey,ApprovedRecovery> recoveryApprovals=new HashMap<>();
     private record ApprovedPiston(UUID id,long operation,long expires,JournalPistonRollback.Candidate candidate) {}
     private final Map<ApprovalKey,ApprovedPiston> pistonApprovals=new HashMap<>();
@@ -1300,6 +1301,8 @@ public final class WorldJournal {
             +(switch(entry.action()) {
                 case "entity-spawn" -> "spawned"; case "entity-death" -> "died";
                 case "entity-revive-complete" -> "restored";
+                case "entity-revive-cancelled" -> "restore cancelled";
+                case "entity-revive-reconciled" -> "restore recovered";
                 case "entity-remove-intent" -> "removal intended"; case "entity-remove-complete" -> "removed";
                 default -> entry.action();
             })+" @ "+entry.x()+","+entry.y()+","+entry.z()
@@ -1317,18 +1320,32 @@ public final class WorldJournal {
         var key=approvalKey(player,world);
         recoveryApprovals.remove(key);
         requireRecoveryPermission(ctx,world);
-        var candidate=JournalPlainRecovery.preview(store,world);
         long now=System.currentTimeMillis();
         recoveryApprovals.values().removeIf(approval -> approval.expires()<now);
         if (recoveryApprovals.size()>=32) throw new IllegalStateException("Too many open recovery previews.");
         var id=UUID.randomUUID();
-        recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,candidate));
-        ctx.info("Cancel interrupted rollback "+candidate.record().id()+": restore "+candidate.writes()
-            +" of "+candidate.evidence().size()+" original block positions, then save the world.");
+        var recovery=store.recovery(world.getUID());
+        boolean mob=recovery!=null && store.mobRecovery(recovery.id())!=null;
+        String label, hover;
+        if (mob) {
+            var receipt=JournalMobSettlement.preview(api,world);
+            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,receipt));
+            ctx.info(receipt.state()==JournalMobSettlement.State.SAVED
+                ? "Mob restore saved. Confirm to finish its audit record. No world changes."
+                : "Mob spawn cancelled. Confirm to record the cancellation. No world changes.");
+            label="[Finish recovery]";
+            hover="Finish the audit record and release the lock without changing the world";
+        } else {
+            var candidate=JournalPlainRecovery.preview(store,world);
+            recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,candidate,null));
+            ctx.info("Cancel interrupted rollback "+candidate.record().id()+": restore "+candidate.writes()
+                +" of "+candidate.evidence().size()+" original block positions, then save the world.");
+            label="[Cancel interrupted rollback]";
+            hover="Restore the original plain blocks and release the recovery lock";
+        }
         String command="/world audit recovery-confirm world:"+world.getName()+" preview:"+id;
         if (player!=null && linkable(world))
-            player.sendMessage(auditLink("[Cancel interrupted rollback]",ChatMenuStyle.ACTION_WARNING,command,
-                "Restore the original plain blocks and release the recovery lock"));
+            player.sendMessage(auditLink(label,ChatMenuStyle.ACTION_WARNING,command,hover));
         else ctx.info("Confirm within five minutes: "+command);
     }
 
@@ -1339,6 +1356,12 @@ public final class WorldJournal {
             throw new IllegalArgumentException("That recovery preview is stale. Preview again.");
         requireRecoveryPermission(ctx,world);
         recoveryApprovals.remove(key);
+        if (saved.mob()!=null) {
+            JournalMobSettlement.reconcile(api,store,world,saved.mob(),ctx.getSenderName(),
+                player==null?null:player.getUniqueId(),player==null?null:player.getGameMode().name());
+            ctx.info("Mob recovery recorded. Lock cleared; no world changes.");
+            return;
+        }
         JournalPlainRecovery.cancel(api,store,world,saved.candidate(),ctx.getSenderName(),player==null ? null : player.getUniqueId(),
             player==null ? null : player.getGameMode().name());
         ctx.info("Cancelled the interrupted rollback. Original blocks saved; the recovery lock is clear.");
@@ -1354,7 +1377,15 @@ public final class WorldJournal {
         var mob=store.mobRecovery(recovery.id());
         if (mob!=null) {
             ctx.warn("Mob restore interrupted: "+mob.original()+" → "+mob.replacement()+".");
-            ctx.info("Read-only. Check the mob, original drops and XP before any manual recovery.");
+            if (ctx.hasPermission("stemcraft.command.world.audit.rollback")) {
+                try {
+                    JournalMobSettlement.preview(api,world);
+                    String command="/world audit recovery-preview world:"+world.getName();
+                    if (player!=null && linkable(world)) player.sendMessage(auditLink("[Preview recovery]",
+                        ChatMenuStyle.ACTION_WARNING,command,"Check the persisted mob result before finishing its audit"));
+                    else ctx.info("Preview: "+command);
+                } catch (IllegalArgumentException unproved) { ctx.info(unproved.getMessage()); }
+            }
             return;
         }
         if (recovery.player()!=null)

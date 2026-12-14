@@ -173,15 +173,9 @@ final class JournalMobDeath {
         var empty=new JournalRollbackPlanner.Plan(List.of(),List.of(),Map.of());
         var evidence=proof.loot().stream().map(item -> new JournalRollbackIntents.Drop(item.entity(),
             location.getBlockX(),location.getBlockY(),location.getBlockZ(),Base64.getDecoder().decode(item.item()))).toList();
-        var durable=new JournalRollbackIntents(api,world.getUID(),(c,ignored) -> {
-            store.appendEntities(c,List.of(new JournalEntityAudit.Entry(0,world.getUID(),System.currentTimeMillis(),
-                location.getBlockX(),location.getBlockY(),location.getBlockZ(),replacement,kind,"entity-revive-complete",
-                "death #"+operation+", original mob "+proof.mob(),admin,player,mode)));
-            try (var q=c.prepareStatement("DELETE FROM world_journal_recovery_mob WHERE intent=?")) {
-                q.setString(1,id.toString());
-                if (q.executeUpdate()!=1) throw new java.sql.SQLException("Missing mob recovery record.");
-            }
-        },evidence,(c,ignored) -> {
+        var result=new JournalMobSettlement.Receipt[1];
+        var durable=new JournalRollbackIntents(api,world.getUID(),
+            (c,ignored) -> JournalMobSettlement.recordResult(c,store,result[0]),evidence,(c,ignored) -> {
             try (var statement=c.createStatement()) {
                 statement.execute("CREATE TABLE IF NOT EXISTS world_journal_recovery_mob("
                     +"intent TEXT PRIMARY KEY,original TEXT NOT NULL,replacement TEXT NOT NULL,snapshot TEXT NOT NULL,"
@@ -196,9 +190,16 @@ final class JournalMobDeath {
         });
         durable.prepare(id,empty);
         consume(proof.mob()); // Never retry a partially completed spawn or loot removal.
-        if (!candidate.spawnAt(location,org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.CUSTOM)
-            || !candidate.isValid() || candidate.isDead() || !world.equals(candidate.getWorld()))
-            throw new IllegalStateException("The mob could not be spawned. The recovery record remains; no loot was changed.");
+        boolean spawned=candidate.spawnAt(location,org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.CUSTOM);
+        if (!spawned || !candidate.isValid() || candidate.isDead() || !world.equals(candidate.getWorld())) {
+            if (!spawned && !candidate.isValid() && Bukkit.getEntity(replacement)==null && verifiedEntities(world,proof)!=null) {
+                world.save(true);
+                if (Bukkit.getEntity(replacement)==null && verifiedEntities(world,proof)!=null)
+                    JournalMobSettlement.attest(api,receipt(id,world,proof,replacement,JournalMobSettlement.State.CANCELLED,
+                        operation,kind,admin,player,mode));
+            }
+            throw new IllegalStateException("The mob could not be spawned. No loot was changed. Review /world audit recovery.");
+        }
         var originals=verifiedEntities(world,proof);
         if (originals==null) {
             candidate.remove();
@@ -210,7 +211,19 @@ final class JournalMobDeath {
                 throw new IllegalStateException("Could not reclaim original mob loot. Review the recovery record.");
         }
         world.save(true);
+        if (!candidate.isValid() || candidate.isDead() || !world.equals(candidate.getWorld())
+            || originals.stream().anyMatch(original -> original.isValid() && !original.isDead()))
+            throw new IllegalStateException("The mob or loot changed while saving. Recovery stays locked.");
+        result[0]=receipt(id,world,proof,replacement,JournalMobSettlement.State.SAVED,operation,kind,admin,player,mode);
+        JournalMobSettlement.attest(api,result[0]);
         durable.finish(id,empty);
+    }
+
+    private static JournalMobSettlement.Receipt receipt(UUID id,World world,Ready proof,UUID replacement,
+        JournalMobSettlement.State state,long operation,String kind,String actor,UUID player,String mode) {
+        var at=proof.at();
+        return new JournalMobSettlement.Receipt(id,world.getUID(),proof.mob(),replacement,state,System.currentTimeMillis(),
+            at.getBlockX(),at.getBlockY(),at.getBlockZ(),kind,operation,actor,player,mode);
     }
 
     Ready match(World world,JournalEntityAudit.Entry row,int tick) {

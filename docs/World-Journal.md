@@ -96,3 +96,10 @@ requires audit management and rollback permissions. It can restore some
 recent passive mobs while their original drops and experience are still
 present and unchanged. If anyone collected the loot, it will not restore
 the mob or remove items from any player's inventory.
+
+
+When a mob restore was interrupted, use `/world audit recovery world:<name>`.
+If it offers a preview, the journal has a receipt for a saved restore or a
+cancelled spawn. Confirm to finish its audit record. This does not spawn a
+mob, remove loot or change blocks. If the outcome cannot be proved, the
+recovery record remains locked for inspection instead of replaying the restore.
