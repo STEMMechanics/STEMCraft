@@ -38,3 +38,7 @@ Do not enable journal rollback on a live server until a disposable copy with the
 | Vines and pistons | Natural spread, sticky and ordinary pistons in all directions, and moves across a chunk border. Only isolated new vine growth can be removed; piston movement still cannot be reconstructed. |
 | Chest and hopper | Transfer named items, let other players change either container, and simulate interrupted apply. Both endpoints must balance; no duplicate items or overwrite on conflict. |
 | WorldEdit and FAWE | Paste, set, undo, and large chunk writes on each installed version. Verify lookup results and coverage warnings. Apply remains preview-only alongside either editor. |
+
+### Pistons
+
+A piston stroke is journaled as one audit operation after its base, head, moved blocks' source and destination settle. The observer checks the expected destinations and does not record temporary moving-piston states. When Paper has already replaced the retracting base with a placeholder at event time, the journal checks its settlement but does not invent the old base state. An overlap, unloaded chunk, timeout or mismatch is flagged as a coverage gap; a mismatch observed after settling is labelled unverified. Piston strokes are not reversible through journal apply. Writing old block states back under a powered actuator can immediately replay the stroke or damage adjacent mechanics. An unsettled or incomplete piston capture also blocks applying a journal rollback in that world for this capture session.

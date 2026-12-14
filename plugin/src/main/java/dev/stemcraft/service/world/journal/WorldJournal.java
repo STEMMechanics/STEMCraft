@@ -65,6 +65,20 @@ public final class WorldJournal {
     private final List<Observation> pending = new ArrayList<>();
     private record Cell(UUID world,int x,int y,int z) {}
     private record Snapshot(Cell cell,String data,byte[] items,boolean tile) {}
+    private static final int MAX_PENDING_PISTONS = 256;
+    private static final int MAX_SETTLE_TICKS = 8;
+    private final List<PendingPiston> pistonStrokes = new ArrayList<>();
+    private final Set<UUID> pistonGaps = new HashSet<>();
+    private static final class PendingPiston {
+        final JournalPistonMove.Stroke stroke;
+        final List<Snapshot> before;
+        final long time;
+        final boolean extending;
+        boolean overlapped;
+        PendingPiston(JournalPistonMove.Stroke stroke,List<Snapshot> before,long time,boolean extending) {
+            this.stroke=stroke; this.before=before; this.time=time; this.extending=extending;
+        }
+    }
     private record Observation(String actor,UUID actorId,String mode,String action,long time,List<Snapshot> snapshots) {}
     public WorldJournal(STEMCraftAPI api) { this.api=api; store=new JournalStore(api); }
 
@@ -120,9 +134,9 @@ public final class WorldJournal {
         events.register(SpongeAbsorbEvent.class,e -> observe(null,"sponge",e.getBlocks().stream()
             .map(s -> s.getBlock().getState()).toList()),EventPriority.MONITOR,true);
         events.register(BlockPistonExtendEvent.class,e ->
-            piston("piston-extend",e.getBlock(),e.getDirection(),e.getBlocks()),EventPriority.MONITOR,true);
+            piston(true,e.getBlock(),e.getBlocks()),EventPriority.MONITOR,true);
         events.register(BlockPistonRetractEvent.class,e ->
-            piston("piston-retract",e.getBlock(),e.getDirection(),e.getBlocks()),EventPriority.MONITOR,true);
+            piston(false,e.getBlock(),e.getBlocks()),EventPriority.MONITOR,true);
         events.register(BlockFormEvent.class,e -> block("form",e.getBlock()),EventPriority.MONITOR,true);
         events.register(BlockSpreadEvent.class,e -> block("spread",e.getBlock()),EventPriority.MONITOR,true);
         events.register(BlockFadeEvent.class,e -> block("fade",e.getBlock()),EventPriority.MONITOR,true);
@@ -261,17 +275,73 @@ public final class WorldJournal {
     }
     private boolean matches(World world) { return worlds.stream().anyMatch(p -> p.matcher(world.getName()).matches()); }
     private void block(String action,Block block) { observe(null,action,List.of(block.getState())); }
-    private void piston(String action,Block piston,org.bukkit.block.BlockFace direction,List<Block> moved) {
+    private void piston(boolean extending,Block piston,List<Block> moved) {
         if (!ready || failed || !matches(piston.getWorld())) return;
-        var blocks=new ArrayList<BlockState>();
-        blocks.add(piston.getState());
-        blocks.add(piston.getRelative(direction).getState());
-        for (var block:moved) {
-            blocks.add(block.getState());
-            blocks.add(block.getRelative(direction).getState());
-            blocks.add(block.getRelative(direction.getOppositeFace()).getState());
+        UUID world=piston.getWorld().getUID();
+        if (pistonStrokes.size()>=MAX_PENDING_PISTONS) {
+            pistonGap(world,"too many unsettled piston strokes");
+            return;
         }
-        observe(null,action,blocks);
+        try {
+            var stroke=JournalPistonMove.capture(piston,extending,moved,List.of());
+            var cells=stroke.before().stream().map(WorldJournal::snapshot).toList();
+            var next=new PendingPiston(stroke,cells,System.currentTimeMillis(),extending);
+            Set<Cell> positions=new HashSet<>();
+            cells.forEach(entry -> positions.add(entry.cell()));
+            for (var earlier:pistonStrokes) {
+                if (earlier.before.stream().anyMatch(entry -> positions.contains(entry.cell()))) {
+                    earlier.overlapped=true;
+                    next.overlapped=true;
+                }
+            }
+            if (cells.stream().anyMatch(entry -> observed.containsKey(entry.cell()))) next.overlapped=true;
+            pistonStrokes.add(next);
+            api.tasks().runLater(3,() -> settlePiston(next,3));
+        } catch (RuntimeException error) {
+            pistonGap(world,"could not snapshot the stroke");
+        }
+    }
+    private void settlePiston(PendingPiston pending,int ticks) {
+        if (!ready || failed) { pistonStrokes.remove(pending); return; }
+        UUID id=pending.stroke.world();
+        try {
+            World world=Bukkit.getWorld(id);
+            var phase=world==null ? JournalPistonMove.Phase.UNLOADED : pending.stroke.phase(world);
+            if (!pending.overlapped && phase==JournalPistonMove.Phase.MOVING && ticks<MAX_SETTLE_TICKS) {
+                api.tasks().runLater(1,() -> settlePiston(pending,ticks+1));
+                return;
+            }
+            pistonStrokes.remove(pending);
+            if (pending.overlapped || phase!=JournalPistonMove.Phase.SETTLED) {
+                pistonGap(id,"overlapping or unsettled piston movement");
+                return;
+            }
+            boolean verified=pending.stroke.destinationsMatch(world);
+            List<JournalStore.Change> changes=new ArrayList<>();
+            for (Snapshot before:pending.before) {
+                // Paper can replace the retracting base with a moving placeholder before firing its event.
+                // Keep tracking that position for settlement but don't invent a stable previous state.
+                if (before.data().startsWith("minecraft:moving_piston")) continue;
+                var cell=before.cell();
+                var after=snapshot(world.getBlockAt(cell.x(),cell.y(),cell.z()).getState());
+                if (before.data().equals(after.data()) && Arrays.equals(before.items(),after.items())) continue;
+                changes.add(new JournalStore.Change(cell.x(),cell.y(),cell.z(),before.data(),after.data(),
+                    before.items(),after.items(),false));
+            }
+            if (!verified) pistonGap(id,"a moved block's destination no longer matched");
+            String action=(pending.extending ? "piston-extend" : "piston-retract")+(verified ? "" : "-unverified");
+            if (!changes.isEmpty()) store.appendBatch(List.of(new JournalStore.PendingOperation(id,pending.time,null,null,null,action,changes)));
+        } catch (RuntimeException error) {
+            pistonStrokes.remove(pending);
+            pistonGap(id,"could not persist the settled stroke");
+        }
+    }
+    private void pistonGap(UUID world,String detail) {
+        if (pistonGaps.add(world)) api.messages().warn("Piston audit coverage incomplete in world " + world + ": " + detail + ".");
+    }
+    private boolean pistonApplyBlocked(World world) {
+        UUID id=world.getUID();
+        return pistonGaps.contains(id) || pistonStrokes.stream().anyMatch(entry -> entry.stroke.world().equals(id));
     }
     private static JournalWaterOrigins.Actor waterActor(Player actor) {
         return new JournalWaterOrigins.Actor(actor.getUniqueId(),actor.getName(),actor.getGameMode().name());
@@ -309,6 +379,8 @@ public final class WorldJournal {
                     waterOrigins.forget(new JournalWaterOrigins.Cell(entry.cell().world(),entry.cell().x(),entry.cell().y(),entry.cell().z()));
                 distinct.putIfAbsent(entry.cell(),entry);
             }
+            for (var stroke:pistonStrokes) if (stroke.before.stream().anyMatch(entry -> distinct.containsKey(entry.cell())))
+                stroke.overlapped=true;
             var batch=List.copyOf(distinct.values());
             queuedCells+=batch.size();
             batch.forEach(s -> observed.merge(s.cell(),1,Integer::sum));
@@ -424,6 +496,7 @@ public final class WorldJournal {
             var rows=store.find(new JournalStore.Filter(world.getUID(),from,to,actor,mode,
                 block==null ? null : block.getX(),block==null ? null : block.getY(),block==null ? null : block.getZ(),
                 source,operation),0,QUERY_LIMIT+1);
+            if (pistonGaps.contains(world.getUID())) ctx.warn("Piston audit coverage is incomplete in this world.");
             ctx.info("World journal: " + world.getName() + (failed ? " (capture paused; history incomplete)"
                 : externalHookFailed || externalGaps.contains(world.getUID()) ? " (external edit coverage incomplete)" : ""));
             if (rows.isEmpty()) ctx.info("No matching recorded changes. Unlogged edits cannot be identified.");
@@ -454,6 +527,10 @@ public final class WorldJournal {
         var plan=plan(world,filter,after);
         ctx.info("Journal preview: " + plan.changes().size() + " block positions to restore; " + plan.skippedOperations().size()
             + " operations skipped because the state could not be safely changed.");
+        if (pistonApplyBlocked(world)) {
+            ctx.info("Preview only: piston activity has not settled or has an audit gap.");
+            return;
+        }
         if (externalApplyBlocked(world)) {
             ctx.info("Preview only: an external editor is enabled or its journal coverage is unverified.");
             return;
@@ -498,6 +575,8 @@ public final class WorldJournal {
         var live=plan(world,saved.filter(),saved.after());
         if (!saved.plan().equals(live) || (saved.strict() && !live.skippedOperations().isEmpty()))
             throw new IllegalArgumentException("The journal or current blocks changed. Review a fresh preview.");
+        if (pistonApplyBlocked(world))
+            throw new IllegalArgumentException("Piston activity has not settled or has an audit gap.");
         if (externalApplyBlocked(world))
             throw new IllegalArgumentException("Apply is disabled while an external editor is enabled or its coverage is unverified.");
         JournalPlacementRollback.apply(api,store,world,live,ctx.getSenderName(),player==null ? null : player.getUniqueId(),
