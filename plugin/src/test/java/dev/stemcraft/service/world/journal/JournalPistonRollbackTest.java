@@ -74,6 +74,26 @@ class JournalPistonRollbackTest {
         assertEquals(List.of(new Change(FIRST,GOLD,AIR),new Change(SECOND,AIR,GOLD)),plan.plan().changes());
     }
 
+    @Test void verifiesLateralStickyRetractionAndClearsEveryMovedCopyFirst() {
+        String resting="minecraft:sticky_piston[extended=false,facing=east]";
+        String moving="minecraft:moving_piston[facing=east,type=sticky]";
+        String slime="minecraft:slime_block";
+        var rows=new ArrayList<>(List.of(row(1,1,"piston-retract",4,moving,resting,true),
+            row(2,1,"piston-retract",5,moving,slime,true),row(3,1,"piston-retract",6,slime,AIR,true)));
+        rows.add(new JournalStore.Entry(4,1,WORLD,4,null,null,"piston-retract",
+            new JournalStore.Change(5,200,5,AIR,GOLD,null,null,true)));
+        rows.add(new JournalStore.Entry(5,1,WORLD,5,null,null,"piston-retract",
+            new JournalStore.Change(6,200,5,GOLD,AIR,null,null,true)));
+        assertTrue(JournalPistonRollback.canCapture(WORLD,rows.stream().map(JournalStore.Entry::change).toList(),2,false));
+        assertFalse(JournalPistonRollback.canCapture(WORLD,rows.subList(0,4).stream().map(JournalStore.Entry::change).toList(),2,false));
+        var sideNear=new Cell(WORLD,5,200,5);
+        var sideFar=new Cell(WORLD,6,200,5);
+        var plan=JournalPistonRollback.plan(WORLD,rows,List.of(),
+            Map.of(BASE,resting,FIRST,slime,SECOND,AIR,sideNear,GOLD,sideFar,AIR)::get);
+        assertEquals(List.of(new Change(FIRST,slime,AIR),new Change(sideNear,GOLD,AIR),
+            new Change(SECOND,AIR,slime),new Change(sideFar,AIR,GOLD)),plan.plan().changes());
+    }
+
     private static Cell at(int x) { return new Cell(WORLD,x,200,4); }
     private static JournalStore.Entry row(long id,long operation,String action,int x,String before,String after,boolean reversible) {
         return new JournalStore.Entry(id,operation,WORLD,id,null,null,action,

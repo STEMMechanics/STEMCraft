@@ -5,7 +5,12 @@ import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -14,101 +19,161 @@ import java.util.function.Function;
 
 import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.*;
 
-/** A bounded two-source case: one straight, closed, non-waterlogged channel with no vertical flow. */
+/** Rebuilds the measured steady-state field of a small, enclosed, one-level pool. */
 final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
-    private static final int MIN_SPAN=3, MAX_SPAN=7, MAX_HOPS=128;
+    private static final int MAX_LEVEL=7, MAX_CELLS=32, MAX_ROOTS=4, MAX_HOPS=128;
     private static final long MAX_AGE=120_000;
     private static final int[][] DIRECTIONS={{1,0},{-1,0},{0,1},{0,-1}};
-    record Candidate(long removed,long preserved,Cell other,Plan plan) {}
+    record Source(long operation,Cell cell) {}
+    record Candidate(long removed,List<Source> preserved,Plan plan) {
+        Candidate { preserved=List.copyOf(preserved); }
+    }
+    private record Footprint(LinkedHashMap<Cell,String> inside,Set<Cell> boundary) {}
     private final World world;
 
     JournalWaterBasin(World world) { this.world=world; }
 
     Candidate plan(JournalStore store,long operation,long captureSince,long now) {
-        var seed=store.find(new JournalStore.Filter(world.getUID(),captureSince,null,null,null,null,null,null,
+        long recent=Math.max(captureSince,now-MAX_AGE);
+        var seed=store.find(new JournalStore.Filter(world.getUID(),recent,now,null,null,null,null,null,
             "bucket-empty",operation),0,2);
-        if (seed.size()!=1 || !root(seed.getFirst()) || now-seed.getFirst().time()>MAX_AGE)
-            throw unsupported();
-        var a=seed.getFirst();
-        Cell first=cell(a);
-        for (var dir:DIRECTIONS) {
-            int dx=dir[0],dz=dir[1];
-            if (!wall(read(offset(first,-dx,0,-dz)))) continue;
-            for (int span=MIN_SPAN;span<=MAX_SPAN;span++) {
-                Cell last=offset(first,span*dx,0,span*dz);
-                if (JournalWaterRollback.level(read(last))!=0 || !wall(read(offset(last,dx,0,dz)))) continue;
-                var others=history(store,last,captureSince).stream().filter(JournalWaterBasin::root).toList();
-                if (others.size()!=1 || others.getFirst().incidentId().equals(a.incidentId())) continue;
-                var b=others.getFirst();
-                long start=Math.min(a.time(),b.time());
-                if (now<start || now-start>MAX_AGE) continue;
-                var channel=new ArrayList<Cell>();
-                var boundary=new ArrayList<Cell>();
-                boundary.add(offset(first,-dx,0,-dz));
-                boundary.add(offset(last,dx,0,dz));
-                for (int distance=0;distance<=span;distance++) {
-                    Cell point=offset(first,distance*dx,0,distance*dz);
-                    channel.add(point);
-                    boundary.add(offset(point,0,-1,0));
-                    boundary.add(offset(point,-dz,0,dx));
-                    boundary.add(offset(point,dz,0,-dx));
-                }
-                if (boundary.stream().anyMatch(c -> !wall(read(c)) || !history(store,c,start).isEmpty())) continue;
-                if (channel.stream().map(c -> offset(c,0,1,0))
-                    .anyMatch(c -> !JournalWaterRollback.air(read(c)) || !history(store,c,start).isEmpty())) continue;
-                var plan=prove(channel,a,b,c -> history(store,c,start),this::read);
-                return new Candidate(operation,b.operation(),last,plan);
-            }
+        if (seed.size()!=1 || !root(seed.getFirst())) throw unsupported();
+        var removed=seed.getFirst();
+        var footprint=discover(cell(removed),this::read);
+        var scope=new LinkedHashSet<>(footprint.inside().keySet());
+        scope.addAll(footprint.boundary());
+        var history=store.poolHistory(world.getUID(),recent,scope);
+        var roots=new ArrayList<JournalStore.Entry>();
+        for (var point:footprint.inside().keySet()) {
+            if (JournalWaterRollback.level(footprint.inside().get(point))!=0) continue;
+            var found=history.getOrDefault(point,List.of()).stream().filter(JournalWaterBasin::root).toList();
+            if (found.size()!=1) throw unsupported();
+            roots.add(found.getFirst());
         }
-        throw unsupported();
+        if (roots.size()<2 || roots.size()>MAX_ROOTS || roots.stream().noneMatch(row -> row.id()==removed.id())
+            || roots.stream().map(JournalStore.Entry::incidentId).distinct().count()!=roots.size()) throw unsupported();
+        long first=roots.stream().mapToLong(JournalStore.Entry::time).min().orElseThrow();
+        if (roots.stream().anyMatch(row -> row.time()>now)) throw unsupported();
+        if (footprint.boundary().stream().anyMatch(c ->
+            history.getOrDefault(c,List.of()).stream().anyMatch(row -> row.time()>=first))) throw unsupported();
+        var candidate=provePool(footprint.inside().keySet(),removed,roots,c -> history.getOrDefault(c,List.of()).stream()
+            .filter(row -> row.time()>=first).toList(),footprint.inside()::get);
+        return new Candidate(operation,roots.stream().filter(row -> row.id()!=removed.id())
+            .map(row -> new Source(row.operation(),cell(row))).sorted(Comparator.comparingLong(Source::operation)).toList(),candidate);
     }
 
-    /** Reconstruct only the states implied by the complete dry-to-wet audit history and measured channel. */
+    private static Footprint discover(Cell origin,Function<Cell,String> read) {
+        var inside=new LinkedHashMap<Cell,String>();
+        var boundary=new LinkedHashSet<Cell>();
+        var queue=new ArrayDeque<Cell>();
+        String initial=read.apply(origin);
+        if (JournalWaterRollback.level(initial)!=0) throw unsupported();
+        inside.put(origin,initial);
+        queue.add(origin);
+        while (!queue.isEmpty()) {
+            Cell point=queue.removeFirst();
+            var floor=offset(point,0,-1,0);
+            var ceiling=offset(point,0,1,0);
+            if (!wall(read.apply(floor)) || !JournalWaterRollback.air(read.apply(ceiling))) throw unsupported();
+            boundary.add(floor);
+            boundary.add(ceiling);
+            for (var dir:DIRECTIONS) {
+                var neighbor=offset(point,dir[0],0,dir[1]);
+                if (inside.containsKey(neighbor) || boundary.contains(neighbor)) continue;
+                String state=read.apply(neighbor);
+                if (wall(state)) { boundary.add(neighbor); continue; }
+                int level=JournalWaterRollback.level(state);
+                if ((!JournalWaterRollback.air(state) && (level<0 || level>MAX_LEVEL)) || inside.size()>=MAX_CELLS)
+                    throw unsupported();
+                inside.put(neighbor,state);
+                queue.add(neighbor);
+            }
+        }
+        return new Footprint(inside,boundary);
+    }
+
+    /** Retained for the straight-channel tests; production also uses the pool solver for branched shapes. */
     static Plan prove(List<Cell> channel,JournalStore.Entry a,JournalStore.Entry b,
                       Function<Cell,List<JournalStore.Entry>> history,Function<Cell,String> read) {
-        int span=channel.size()-1;
-        if (span<MIN_SPAN || span>MAX_SPAN || !root(a) || !root(b)
-            || a.incidentId().equals(b.incidentId()) || !channel.getFirst().equals(cell(a))
-            || !channel.getLast().equals(cell(b))) throw unsupported();
-        var changes=new ArrayList<Change>();
-        var evidence=new ArrayList<Long>();
-        for (int i=0;i<=span;i++) {
-            Cell point=channel.get(i);
-            var rows=history.apply(point).stream().sorted(Comparator.comparingLong(JournalStore.Entry::id)).toList();
-            if (rows.isEmpty() || rows.size()>MAX_HOPS || !JournalWaterRollback.air(rows.getFirst().change().before()))
-                throw unsupported();
-            long rootId=i==0 ? a.id() : i==span ? b.id() : -1;
-            String previous=rows.getFirst().change().before();
-            JournalStore.Change last=null;
-            for (var row:rows) {
-                var change=row.change();
-                if (!cell(row).equals(point) || change.beforeItems()!=null || change.afterItems()!=null) throw unsupported();
-                int after=JournalWaterRollback.level(change.after());
-                if (after<0 || after>7) throw unsupported();
-                if (rootId==row.id()) {
-                    if (!root(row) || !JournalWaterRollback.air(previous)) throw unsupported();
-                } else if (after==0 || !List.of("flow","fluid-level").contains(row.action())) throw unsupported();
-                // Two Paper notifications can describe the same transition. Anything other than
-                // the exact preceding transition or a contiguous transition leaves a capture gap.
-                if (!previous.equals(change.before()) && (last==null || !last.before().equals(change.before())
-                    || !last.after().equals(change.after()))) throw unsupported();
-                previous=change.after();
-                last=change;
-                evidence.add(row.id());
-            }
-            if (rootId>0 && rows.stream().noneMatch(row -> row.id()==rootId)) throw unsupported();
-            var actual=read.apply(point);
-            int before=Math.min(i,span-i);
-            int after=span-i;
-            if (!previous.equals(actual) || JournalWaterRollback.level(actual)!=before) throw unsupported();
-            if (before!=after) changes.add(new Change(point,actual,"minecraft:water[level="+after+"]"));
-        }
-        if (changes.isEmpty()) throw unsupported();
-        return new Plan(List.copyOf(changes),evidence.stream().sorted().toList(),Map.of());
+        if (channel.isEmpty() || !channel.getFirst().equals(cell(a)) || !channel.getLast().equals(cell(b)))
+            throw unsupported();
+        return provePool(new LinkedHashSet<>(channel),a,List.of(a,b),history,read);
     }
 
-    private List<JournalStore.Entry> history(JournalStore store,Cell c,long start) {
-        return store.find(new JournalStore.Filter(c.world(),start,null,null,null,c.x(),c.y(),c.z()),0,MAX_HOPS+1);
+    static Plan provePool(Set<Cell> inside,JournalStore.Entry removed,List<JournalStore.Entry> roots,
+                          Function<Cell,List<JournalStore.Entry>> history,Function<Cell,String> read) {
+        var byCell=new HashMap<Cell,JournalStore.Entry>();
+        if (inside.isEmpty() || inside.size()>MAX_CELLS || roots.size()<2 || roots.size()>MAX_ROOTS
+            || roots.stream().map(JournalStore.Entry::incidentId).distinct().count()!=roots.size()
+            || roots.stream().noneMatch(r -> r.id()==removed.id())) throw unsupported();
+        Cell anchor=cell(removed);
+        if (inside.stream().anyMatch(c -> c.y()!=anchor.y() || !c.world().equals(anchor.world()))) throw unsupported();
+        for (var entry:roots) {
+            if (!root(entry) || !inside.contains(cell(entry)) || byCell.put(cell(entry),entry)!=null) throw unsupported();
+        }
+        var before=field(inside,byCell.keySet());
+        var otherRoots=new LinkedHashSet<>(byCell.keySet());
+        otherRoots.remove(cell(removed));
+        var after=field(inside,otherRoots);
+        var changes=new ArrayList<Change>();
+        var evidence=new ArrayList<Long>();
+        for (var point:inside) {
+            var rows=history.apply(point).stream().sorted(Comparator.comparingLong(JournalStore.Entry::id)).toList();
+            String actual=read.apply(point);
+            Integer beforeLevel=before.get(point), afterLevel=after.get(point);
+            if (beforeLevel==null) {
+                if (!rows.isEmpty() || !JournalWaterRollback.air(actual)) throw unsupported();
+                continue;
+            }
+            if (JournalWaterRollback.level(actual)!=beforeLevel) throw unsupported();
+            requireCellHistory(point,byCell.get(point),rows,actual,evidence);
+            if (!beforeLevel.equals(afterLevel))
+                changes.add(new Change(point,actual,afterLevel==null ? "minecraft:air" : "minecraft:water[level="+afterLevel+"]"));
+        }
+        if (changes.isEmpty()) throw unsupported();
+        return new Plan(changes,evidence.stream().sorted().toList(),Map.of());
+    }
+
+    private static void requireCellHistory(Cell point,JournalStore.Entry source,List<JournalStore.Entry> rows,
+                                           String actual,List<Long> evidence) {
+        if (rows.isEmpty() || rows.size()>MAX_HOPS || !JournalWaterRollback.air(rows.getFirst().change().before()))
+            throw unsupported();
+        String previous=rows.getFirst().change().before();
+        JournalStore.Change last=null;
+        boolean rootFound=source==null;
+        for (var row:rows) {
+            var change=row.change();
+            int after=JournalWaterRollback.level(change.after());
+            if (!cell(row).equals(point) || change.beforeItems()!=null || change.afterItems()!=null || after<0 || after>MAX_LEVEL)
+                throw unsupported();
+            if (source!=null && source.id()==row.id()) {
+                if (!root(row) || !JournalWaterRollback.air(previous)) throw unsupported();
+                rootFound=true;
+            } else if (after==0 || !List.of("flow","fluid-level").contains(row.action())) throw unsupported();
+            // Paper sometimes sends equivalent flow and level notifications in the same tick.
+            if (!previous.equals(change.before()) && (last==null || !last.before().equals(change.before())
+                || !last.after().equals(change.after()))) throw unsupported();
+            previous=change.after();
+            last=change;
+            evidence.add(row.id());
+        }
+        if (!rootFound || !previous.equals(actual)) throw unsupported();
+    }
+
+    private static Map<Cell,Integer> field(Set<Cell> inside,Set<Cell> sources) {
+        var level=new HashMap<Cell,Integer>();
+        var queue=new ArrayDeque<Cell>();
+        for (var source:sources) { level.put(source,0); queue.add(source); }
+        while (!queue.isEmpty()) {
+            var cell=queue.removeFirst();
+            int next=level.get(cell)+1;
+            if (next>MAX_LEVEL) continue;
+            for (var dir:DIRECTIONS) {
+                var neighbor=offset(cell,dir[0],0,dir[1]);
+                if (inside.contains(neighbor) && level.putIfAbsent(neighbor,next)==null) queue.add(neighbor);
+            }
+        }
+        return level;
     }
 
     private static boolean root(JournalStore.Entry row) {
@@ -127,7 +192,7 @@ final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
         return new Cell(cell.world(),cell.x()+x,cell.y()+y,cell.z()+z);
     }
     private static IllegalArgumentException unsupported() {
-        return new IllegalArgumentException("Cannot prove a dry, unchanged straight basin with two observed bucket sources.");
+        return new IllegalArgumentException("Cannot prove a dry, unchanged enclosed pool with recorded bucket sources.");
     }
 
     private Block block(Cell cell) {
@@ -141,12 +206,13 @@ final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
     }
     @Override public boolean canWrite(Change change) {
         int from=JournalWaterRollback.level(change.expected()), to=JournalWaterRollback.level(change.replacement());
-        return block(change.cell())!=null && from>=0 && from<to && to<=MAX_SPAN;
+        return block(change.cell())!=null && from>=0
+            && (JournalWaterRollback.air(change.replacement()) || from<to && to<=MAX_LEVEL);
     }
     @Override public void write(Cell cell,String replacement) {
         var block=block(cell);
         int level=JournalWaterRollback.level(replacement);
-        if (block==null || level<1 || level>MAX_SPAN) throw unsupported();
+        if (block==null || !JournalWaterRollback.air(replacement) && (level<1 || level>MAX_LEVEL)) throw unsupported();
         block.setBlockData(Bukkit.createBlockData(replacement),false);
     }
     void apply(STEMCraftAPI api,JournalStore store,Candidate candidate,String actor,UUID player,String mode) {
@@ -156,6 +222,6 @@ final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
             world.getUID(),System.currentTimeMillis(),actor,player,mode,"journal-water-basin-rollback",plan.changes().stream()
                 .map(c -> new JournalStore.Change(c.cell().x(),c.cell().y(),c.cell().z(),c.expected(),c.replacement(),null,null,false))
                 .toList()));
-        JournalRollbackExecutor.apply(UUID.randomUUID(),candidate.plan(),this,durable,MAX_SPAN);
+        JournalRollbackExecutor.apply(UUID.randomUUID(),candidate.plan(),this,durable,MAX_CELLS);
     }
 }

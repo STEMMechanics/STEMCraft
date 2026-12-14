@@ -31,6 +31,27 @@ class JournalWaterBasinTest {
             c -> rows(c.x()),c -> c.x()==6 ? water(0) : water(level(c.x()))));
     }
 
+    @Test void aBranchBeyondTheRemainingSourcesReachDriesWithoutChangingThatSource() {
+        var cells=new java.util.LinkedHashSet<>(CHANNEL);
+        var extra=new Cell(WORLD,9,60,1);
+        cells.add(extra);
+        for(int z=2;z<=5;z++) cells.add(new Cell(WORLD,5,60,z));
+        var dry=new Cell(WORLD,5,60,5);
+        var roots=List.of(root(4),root(9));
+        var levels=new java.util.HashMap<Cell,Integer>();
+        for(var cell:cells)
+            levels.put(cell,Math.min((cell.x()-4)+(cell.z()-1),9-cell.x()+cell.z()-1));
+        var result=JournalWaterBasin.provePool(cells,roots.getFirst(),roots,c -> {
+            if(c.x()==4 && c.z()==1) return List.of(roots.getFirst());
+            if(c.x()==9 && c.z()==1) return List.of(roots.getLast());
+            long id=c.x()*100L+c.z();
+            return List.of(new JournalStore.Entry(id,id,WORLD,id,"tester","SURVIVAL","flow",
+                new JournalStore.Change(c.x(),c.y(),c.z(),AIR,water(levels.get(c)),null,null,true)));
+        },c -> water(levels.get(c)));
+        assertTrue(result.changes().contains(new Change(dry,water(5),AIR)));
+        assertTrue(result.changes().stream().noneMatch(c -> c.cell().equals(extra)));
+    }
+
     @Test void refusesLaterNonWaterOrBucketChangesEvenWhenTheVisibleStateMatches() {
         assertThrows(IllegalArgumentException.class,() -> JournalWaterBasin.prove(CHANNEL,root(4),root(8),
             c -> c.x()==5 ? List.of(row(5,AIR,water(1),"place",null)) : rows(c.x()),c -> water(level(c.x()))));

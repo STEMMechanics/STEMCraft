@@ -29,6 +29,10 @@ public final class StemcraftBasinReference extends JavaPlugin {
     private Connection data;
     private static final int Y=200;
     private static final String MODE=System.getProperty("stem.parity.basin-mode","rollback");
+    private static final boolean BRANCH=Boolean.getBoolean("stem.parity.basin-branch");
+    private static final int[][] BRANCH_CELLS={{4,5},{5,5},{6,5},{7,5},{8,5},{9,5},
+        {5,6},{5,7},{5,8},{5,9},{6,6},{7,6}};
+
     private final List<String> messages=new ArrayList<>();
     private static final Material WASHED=Material.valueOf(System.getProperty("stem.parity.washed","TORCH"));
     @Override public void onEnable() { Bukkit.getScheduler().runTaskLater(this,() -> step(this::seed),40); }
@@ -69,8 +73,16 @@ public final class StemcraftBasinReference extends JavaPlugin {
             world.getBlockAt(x,Y,z).setType(x==3 || x==9 || z!=5 ? Material.STONE : Material.AIR,false);
             world.getBlockAt(x,Y+1,z).setType(Material.AIR,false);
         }
+        if (BRANCH) {
+            for(int x=3;x<=10;x++) for(int z=4;z<=10;z++) {
+                world.getBlockAt(x,Y-1,z).setType(Material.STONE,false);
+                world.getBlockAt(x,Y,z).setType(Material.STONE,false);
+                world.getBlockAt(x,Y+1,z).setType(Material.AIR,false);
+            }
+            for (var pos:BRANCH_CELLS) world.getBlockAt(pos[0],Y,pos[1]).setType(Material.AIR,false);
+        }
         if (!"native-single".equals(MODE)) source("FirstTester",block(4));
-        source("OtherTester",block(8));
+        source("OtherTester",block(BRANCH ? 9 : 8));
         Bukkit.getScheduler().runTaskLater(this,() -> step(this::verify),180);
     }
 
@@ -86,11 +98,13 @@ public final class StemcraftBasinReference extends JavaPlugin {
     }
 
     private List<String> states() {
+        if (BRANCH) return Arrays.stream(BRANCH_CELLS).map(pos -> world.getBlockAt(pos[0],Y,pos[1])
+            .getBlockData().getAsString()).toList();
         return java.util.stream.IntStream.rangeClosed(4,8).mapToObj(x -> block(x).getBlockData().getAsString()).toList();
     }
 
     private void verify() {
-        var single=java.util.stream.IntStream.rangeClosed(0,4).mapToObj(x -> "minecraft:water[level="+(4-x)+"]").toList();
+        var single=levels(BRANCH ? new int[]{5,4,3,2,1,0,5,6,7,-1,4,3} : new int[]{4,3,2,1,0});
         if ("native-single".equals(MODE)) {
             check(states().equals(single),"Unexpected remaining-source physics: "+states());
             getLogger().info("STEM_BASIN_NATIVE_SINGLE_REFERENCE "+states());
@@ -98,8 +112,7 @@ public final class StemcraftBasinReference extends JavaPlugin {
             return;
         }
         var original=states();
-        check(original.equals(List.of("minecraft:water[level=0]","minecraft:water[level=1]",
-            "minecraft:water[level=2]","minecraft:water[level=1]","minecraft:water[level=0]")),original.toString());
+        check(original.equals(levels(BRANCH ? new int[]{0,1,2,2,1,0,2,3,4,5,3,3} : new int[]{0,1,2,1,0})),original.toString());
         journal.flush();
         var roots=store.find(new JournalStore.Filter(world.getUID(),null,null,"FirstTester",null,4,Y,5,"bucket-empty",null),0,5);
         for(int x=4;x<=8;x++) {
@@ -119,12 +132,16 @@ public final class StemcraftBasinReference extends JavaPlugin {
             Bukkit.shutdown();
             return;
         }
-        check(messages.stream().anyMatch(s -> s.contains("the other source and its water remain")),messages.toString());
+        check(messages.stream().anyMatch(s -> s.contains("preserved the other recorded water sources")),messages.toString());
         Bukkit.getScheduler().runTaskLater(this,() -> step(() -> {
             check(single.equals(states()),"Remaining source result not equal to vanilla: "+states());
             getLogger().info("STEM_BASIN_MIXED_ROLLBACK_MATCHED_NATIVE "+states());
             Bukkit.shutdown();
         }),40);
+    }
+
+    private static List<String> levels(int[] vals) {
+        return Arrays.stream(vals).mapToObj(n -> n<0 ? "minecraft:air" : "minecraft:water[level="+n+"]").toList();
     }
 
     private Block block(int x) { return world.getBlockAt(x,Y,5); }

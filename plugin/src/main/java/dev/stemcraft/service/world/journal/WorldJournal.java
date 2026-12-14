@@ -1185,7 +1185,7 @@ public final class WorldJournal {
                         "/world audit "+path+exact,"Review rollback; does not change blocks"));
                 if (canPreview && links && operation!=null && row.incidentId()!=null && "bucket-empty".equals(row.action()))
                     line=line.append(Component.space()).append(auditLink("[Basin]",ChatMenuStyle.ACTION_WARNING,
-                        "/world audit basin"+exact,"Preview removing one source from a verified straight basin"));
+                        "/world audit basin"+exact,"Preview removing one source from a verified enclosed basin"));
                 lines.add(line);
                 if (operation!=null)
                     lines.add(ChatMenuUtil.text(shortData(c.before())+" → "+shortData(c.after()),ChatMenuStyle.MUTED));
@@ -1403,9 +1403,10 @@ public final class WorldJournal {
         if (basinApprovals.size()>=32) throw new IllegalStateException("Too many open basin previews.");
         UUID id=UUID.randomUUID();
         basinApprovals.put(key,new ApprovedBasin(id,now+120_000,candidate));
-        var other=candidate.other();
-        ctx.info("Basin preview: remove source #"+operation+", keep source #"+candidate.preserved()+" at "
-            +other.x()+","+other.y()+","+other.z()+". Adjust "+candidate.plan().changes().size()+" water positions.");
+        String others=candidate.preserved().stream().map(source -> "#"+source.operation())
+            .collect(java.util.stream.Collectors.joining(", "));
+        ctx.info("Basin preview: remove source #"+operation+", keep "+others
+            +". Adjust "+candidate.plan().changes().size()+" water positions.");
         String command="/world audit confirm world:"+world.getName()+" preview:"+id;
         if (player!=null && linkable(world))
             player.sendMessage(auditLink("[Confirm]",ChatMenuStyle.ACTION_DELETE,command,"Apply while both bucket placements are recent"));
@@ -1425,7 +1426,7 @@ public final class WorldJournal {
         requireBasinRollback(ctx,world);
         access.apply(api,store,current,ctx.getSenderName(),player==null ? null : player.getUniqueId(),
             player==null ? null : player.getGameMode().name());
-        ctx.info("Removed one bucket source; the other source and its water remain.");
+        ctx.info("Removed one bucket source; preserved the other recorded water sources.");
     }
 
     private void previewWater(CommandContext ctx,World world,Player player,long operation) {

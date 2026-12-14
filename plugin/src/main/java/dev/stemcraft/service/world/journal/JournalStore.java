@@ -472,6 +472,43 @@ final class JournalStore {
         });
     }
 
+    /** One bounded spatial batch; include unlinked flow and unrelated edits to any footprint position. */
+    Map<JournalRollbackPlanner.Cell,List<Entry>> poolHistory(UUID world,long start,
+                                                              java.util.Set<JournalRollbackPlanner.Cell> positions) {
+        if (positions.isEmpty() || positions.size()>200 || positions.stream().anyMatch(p -> !p.world().equals(world)))
+            throw new IllegalArgumentException("Basin history footprint exceeds its safe limit.");
+        String values=String.join(",",java.util.Collections.nCopies(positions.size(),"(?,?,?)"));
+        var result=new LinkedHashMap<JournalRollbackPlanner.Cell,List<Entry>>();
+        var args=new ArrayList<Object>();
+        for (var p:positions) { args.add(p.x()); args.add(p.y()); args.add(p.z()); }
+        args.add(world.toString()); args.add(start);
+        String sql="WITH scope(x,y,z) AS (VALUES "+values+") "
+            +"SELECT b.id,o.id,o.stamp,o.actor,o.mode,o.action,b.x,b.y,b.z,b.before_data,b.after_data,"
+            +"b.before_items,b.after_items,b.reversible,w.cause FROM scope "
+            +"JOIN world_journal_changes b ON scope.x=b.x AND scope.y=b.y AND scope.z=b.z "
+            +"JOIN world_journal_operations o ON b.op=o.id LEFT JOIN world_journal_water_causes w ON w.op=o.id "
+            +"WHERE o.world=? AND o.stamp>=? ORDER BY b.id ASC LIMIT 4097";
+        transaction(c -> {
+            try (var statement=c.prepareStatement(sql)) {
+                bind(statement,args);
+                try (var rows=statement.executeQuery()) {
+                    int count=0;
+                    while (rows.next()) {
+                        if (++count>4096) throw new IllegalArgumentException("Too much intervening basin history.");
+                        var cell=new JournalRollbackPlanner.Cell(world,rows.getInt(7),rows.getInt(8),rows.getInt(9));
+                        String cause=rows.getString(15);
+                        var change=new Change(cell.x(),cell.y(),cell.z(),rows.getString(10),rows.getString(11),
+                            rows.getBytes(12),rows.getBytes(13),rows.getBoolean(14));
+                        result.computeIfAbsent(cell,ignored -> new ArrayList<>()).add(new Entry(rows.getLong(1),
+                            rows.getLong(2),world,rows.getLong(3),rows.getString(4),rows.getString(5),rows.getString(6),
+                            change,cause==null ? null : UUID.fromString(cause)));
+                    }
+                }
+            }
+        });
+        return result;
+    }
+
     private static void addRadius(StringBuilder sql,List<Object> args,String alias,Radius radius) {
         // Callers supply fixed SQL aliases only. Long arithmetic avoids wrapping an extreme origin's bounds.
         for (String axis:List.of("x","y","z")) {

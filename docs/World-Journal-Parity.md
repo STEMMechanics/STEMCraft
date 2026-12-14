@@ -14,11 +14,13 @@ rollback row count is not evidence that the blocks were restored.
 | Straight normal piston push, then de-power | Two #piston changes; gold moved back to source, destination cleared | Same final world on real Paper through `/world audit piston operation:<id>` then `confirm`; exact-state recheck retained |
 | Sticky piston pulling one plain block | Clears the head cell and restores gold two blocks away; base stays retracted | Matched the final cells on real Paper through piston preview and confirm; does not reconstruct the redstone signal |
 | Ordinary piston pushes a lateral payload via slime or honey | Both two-block assemblies returned their original blocks and cleared moved destinations after de-powering | Matched all four affected cells in separate native slime and honey fixtures; rejected the powered preview |
+| Sticky piston retracts a lateral slime payload | Both moved blocks returned to their original positions after de-powering | Real Paper matched all four cells; the settled actuator remained retracted |
 | Same push with actuator still powered | Two rollback rows reported but the payload stayed displaced and head stayed extended | Preview refuses, no writes. This is an explicit safety difference, not a claim the rollback succeeded |
-| Bucket flood washing away a torch | Restores torch and drains tracked wet cells on the tested fixture | Matched dry-world and torch state with block drops disabled; plain floor torch only; normal-drops attribution is still required |
+| Bucket flood washing away a torch | Restores torch and drains tracked wet cells on the tested fixture | Matched dry-world and torch state with block drops disabled; the normal-drop case below checks provenance separately |
 | Normal bucket flood washing away one floor torch | Restores the torch and drains the spill, but leaves its original torch drop on the ground | Same final block states; reclaims precisely the original live torch entity. A physically separate second spill stays wet. Missing, collected, merged or unverified drops cause refusal |
 | Normal bucket flood washing away one poppy | Same final source, flower and dry cells; original flower drop remains | Same final block states on real Paper; reclaims the exact unmodified original poppy only |
 | Two observed buckets overlap in a straight enclosed basin | CoreProtect left the second source in place but left three cells dry at the fixture checkpoint | Basin rollback retained the second source and restored all five water levels to the single-source vanilla result. Opening a wall after preview caused refusal without any rollback writes |
+| Two buckets overlap in a 12-cell branched enclosed pool | A straight basin comparison is listed above; not compared for this branch | Matched all 12 cells against an independent single-source Paper control, including drying the branch tip beyond reach. A breached wall refused at confirmation |
 | Other overlapping sources | Not claimed | The isolated-spill command still refuses mixed sources, and basin rollback refuses geometry it cannot prove |
 | Hopper push | Native container command removed destination item without restoring the source in the fixture | Existing verified paired-transfer guard maintains total; no attempt to reproduce item loss |
 | TNT destroys one chest | Block-only restore re-creates an empty shell; follow-up container restore can duplicate contents while original drops remain | Native zero-yield fixture restored the empty 27-slot shell without changing the five original ingots or their drop entity UUID; default-yield TNT remains unsupported |
@@ -30,7 +32,7 @@ rollback row count is not evidence that the blocks were restored.
 
 The draft is not a CoreProtect replacement until the parity suite covers
 larger and multi-axis piston mechanisms and moving block entities, more washed-away block types,
-reconstruction of general mixed floods outside the straight-basin case, wider chest and player inventory
+reconstruction of general mixed floods outside small enclosed one-layer pools, wider chest and player inventory
 transactions and Survival drop provenance, other editor tile data, and
 rollback/restore lifecycle across restart or interruption. Compare exact
 production Paper/FAWE versions before rollout. Reject unproved states instead
@@ -40,6 +42,13 @@ within the current recording session. Its recovery intent saves the original
 drop UUID and item bytes before any mutations. This does not make Minecraft's
 separate block and entity saves an atomic transaction across a process crash.
 The recovery command lists observed block states without replaying or clearing the pending intent. The undo command can reverse an exact completed plain-block rollback in the same recording session, with the usual preview and stale-state checks.
+
+Before removing CoreProtect, check which features moderators actually use against
+[CoreProtect's official command reference](https://docs.coreprotect.net/commands/).
+This draft does not make broad entity, inventory, item, communication or session
+history claims and does not import the existing CoreProtect database. Keep the
+old database and configuration restorable, and verify logging and rollback on
+a disposable copy of the actual production setup before switching.
 
 The source fixtures in `tools/journal-parity/reference` are manual,
 disposable-server reference tests; they are not packaged with STEMCraft.

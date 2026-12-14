@@ -74,3 +74,10 @@ from the plugin source sets and are not production plugins.
   The first stage saves only one intended block write to simulate a
   partial rollback. The last stage checks that world and audit state
   survive another restart. It does not simulate an OS crash.
+
+- Add `-Dstem.parity.basin-branch=true` to the basin fixture for a
+  compatible 12-cell branched pool. The remaining-source control checks
+  both different water levels and the dry tip.
+- `CoreProtectStickyLateralReference` and `StemcraftStickyLateralReference`
+  compare a two-block lateral slime pull with an ordinary settled
+  sticky piston after power is removed.

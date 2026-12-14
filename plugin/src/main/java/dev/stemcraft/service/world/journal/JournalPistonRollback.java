@@ -93,8 +93,8 @@ final class JournalPistonRollback implements JournalRollbackExecutor.WorldAccess
     }
 
     private static Geometry stickyGeometry(UUID world,List<JournalStore.Change> rows) {
-        if (rows.size()!=3 || rows.stream().anyMatch(c -> c.beforeItems()!=null || c.afterItems()!=null))
-            throw unsupported();
+        if (rows.size()<3 || rows.size()>MAX_WRITES+1
+            || rows.stream().anyMatch(c -> c.beforeItems()!=null || c.afterItems()!=null)) throw unsupported();
         var bases=rows.stream().filter(c -> STICKY_REST.matcher(c.after()).matches()).toList();
         if (bases.size()!=1) throw unsupported();
         var base=bases.getFirst();
@@ -107,15 +107,42 @@ final class JournalPistonRollback implements JournalRollbackExecutor.WorldAccess
         if (!base.before().equals(extended) && !base.before().equals(moving)) throw unsupported();
         Cell origin=cell(world,base);
         var head=step(origin,direction,1);
-        var source=step(origin,direction,2);
-        var headRow=rows.stream().filter(row -> cell(world,row).equals(head)).findFirst().orElseThrow(JournalPistonRollback::unsupported);
-        var sourceRow=rows.stream().filter(row -> cell(world,row).equals(source)).findFirst().orElseThrow(JournalPistonRollback::unsupported);
+        var axial=step(origin,direction,2);
+        var cells=new HashMap<Cell,JournalStore.Change>();
+        for (var row:rows) if (cells.put(cell(world,row),row)!=null) throw unsupported();
+        var headRow=cells.get(head);
         String headState="minecraft:piston_head[facing="+facing+",short=false,type=sticky]";
-        if (!JournalWaterRollback.air(headRow.before()) && !headRow.before().equals(headState)
+        if (headRow==null || !JournalWaterRollback.air(headRow.before()) && !headRow.before().equals(headState)
             && !headRow.before().equals(moving)) throw unsupported();
-        if (!payload(sourceRow.before()) || !headRow.after().equals(sourceRow.before())
-            || !JournalWaterRollback.air(sourceRow.after())) throw unsupported();
-        return new Geometry(origin,base.after(),extended,direction,List.of(headRow,sourceRow),false,1);
+        var sources=new HashSet<Cell>();
+        var destinations=new HashMap<Cell,String>();
+        for (var row:rows) {
+            var position=cell(world,row);
+            if (position.equals(origin) || position.equals(head) || !payload(row.before())) continue;
+            sources.add(position);
+            var destination=step(position,direction,-1);
+            if (destination.equals(origin) || destinations.put(destination,row.before())!=null) throw unsupported();
+        }
+        if (!sources.contains(axial) || !destinations.containsKey(head) || sources.size()>MAX_PAYLOAD) throw unsupported();
+        var positions=new HashSet<>(sources);
+        positions.addAll(destinations.keySet());
+        positions.add(origin);
+        if (!positions.equals(cells.keySet())) throw unsupported();
+        for (var position:positions) {
+            if (position.equals(origin)) continue;
+            var row=cells.get(position);
+            if (destinations.containsKey(position)) {
+                if (!row.after().equals(destinations.get(position))) throw unsupported();
+            } else if (!JournalWaterRollback.air(row.after())) throw unsupported();
+            if (!position.equals(head) && !sources.contains(position) && !JournalWaterRollback.air(row.before()))
+                throw unsupported();
+        }
+        // A pull moves inward. Undo the inner copies before restoring any outer original.
+        var path=positions.stream().filter(position -> !position.equals(origin))
+            .sorted(Comparator.comparingInt((Cell position) -> projection(position,direction))
+                .thenComparingInt(Cell::x).thenComparingInt(Cell::y).thenComparingInt(Cell::z))
+            .map(cells::get).toList();
+        return new Geometry(origin,base.after(),extended,direction,path,false,sources.size());
     }
 
     // Plain stable blocks only; no fallable stacks, redstone, block entities or arbitrary block data.
