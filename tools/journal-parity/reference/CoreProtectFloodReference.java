@@ -29,6 +29,7 @@ public final class CoreProtectFloodReference extends JavaPlugin {
         world.getChunkAt(0,0);
         world.setChunkForceLoaded(0,0,true);
         world.addPluginChunkTicket(0,0,this);
+        world.setGameRule(GameRules.BLOCK_DROPS,true);
         for (int x=3;x<=9;x++) for (int z=4;z<=6;z++) {
             world.getBlockAt(x,Y-1,z).setType(Material.STONE,false);
             world.getBlockAt(x,Y,z).setType(x==3 || x==9 || z!=Z ? Material.STONE : Material.AIR,false);
@@ -60,6 +61,8 @@ public final class CoreProtectFloodReference extends JavaPlugin {
     }
     private void query() {
         require(block(4).getType()==Material.WATER && block(6).getType()==Material.WATER,"Paper did not flood the torch.");
+        int originalDropTotal=droppedTorches();
+        require(originalDropTotal==1,"Expected one native torch drop before CoreProtect rollback.");
         var centre=new Location(world,6,Y,Z);
         Bukkit.getScheduler().runTaskAsynchronously(this,() -> {
             try {
@@ -73,6 +76,7 @@ public final class CoreProtectFloodReference extends JavaPlugin {
                     getLogger().info("FLOOD_AFTER mixed="+MIXED+" source="+block(4).getType()+" torch="+block(6).getType()+" far="+block(8).getType());
                     if (!MIXED) require(block(4).getType().isAir() && block(6).getType()==Material.TORCH && block(8).getType().isAir(),
                         "Reference didn't fully drain the spill and restore the torch.");
+                    getLogger().info("CP_FLOOD_DROP_COUNTS before="+originalDropTotal+" after="+droppedTorches());
                     getLogger().info("CP_FLOOD_PARITY_BASELINE_OK");
                     Bukkit.shutdown();
                 }),60);
@@ -80,6 +84,11 @@ public final class CoreProtectFloodReference extends JavaPlugin {
                 Bukkit.getScheduler().runTask(this,() -> step(() -> {throw new IllegalStateException(error);}));
             }
         });
+    }
+    private int droppedTorches() {
+        return world.getNearbyEntities(new org.bukkit.util.BoundingBox(2,Y-1,3,11,Y+4,8)).stream()
+            .filter(org.bukkit.entity.Item.class::isInstance).map(org.bukkit.entity.Item.class::cast)
+            .filter(item -> item.getItemStack().getType()==Material.TORCH).mapToInt(item -> item.getItemStack().getAmount()).sum();
     }
     private Block block(int x) { return world.getBlockAt(x,Y,Z); }
     private void step(Runnable step) {

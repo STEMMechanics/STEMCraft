@@ -19,6 +19,12 @@ import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.*;
 final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess {
     static final int MAX_CELLS = 256;
     static final String WASHOUT="flow-washout";
+    static final String WASHOUT_DROP="flow-washout-drop";
+
+    static boolean wasWashed(String action) { return WASHOUT.equals(action) || WASHOUT_DROP.equals(action); }
+    record Candidate(Plan plan,List<JournalWaterDrops.Proof> drops) {
+        Candidate { drops=List.copyOf(drops); }
+    }
     private static final String TORCH="minecraft:torch";
     private static final Pattern WATER = Pattern.compile("minecraft:water\\[level=([0-9]|1[0-5])\\]");
     private static final int[][] NEIGHBORS={{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
@@ -37,7 +43,7 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
         var cells=new java.util.HashMap<Cell,String>();
         for (var row:chain) {
             var change=row.change();
-            boolean washout=WASHOUT.equals(row.action());
+            boolean washout=wasWashed(row.action());
             if ((washout ? !row.change().reversible() || !torch(change.before()) || level(change.after())<0
                 : !(air(change.before()) || level(change.before())>=0))
                 || !(air(change.after()) || level(change.after())>=0)
@@ -81,12 +87,17 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
         return closedBoundary(plan,cell -> {
             Block block=block(cell);
             if (block==null) return null;
-            var data=block.getBlockData();
-            return data.getMaterial()==Material.WATER || data.getMaterial()==Material.BUBBLE_COLUMN
-                || data instanceof Waterlogged wet && wet.isWaterlogged()
-                || data.getMaterial()==Material.KELP || data.getMaterial()==Material.KELP_PLANT
-                || data.getMaterial()==Material.SEAGRASS || data.getMaterial()==Material.TALL_SEAGRASS;
+            return carriesWater(block);
         });
+    }
+
+    static boolean carriesWater(Block block) {
+        var data=block.getBlockData();
+        var material=data.getMaterial();
+        return material==Material.WATER || material==Material.BUBBLE_COLUMN
+            || data instanceof Waterlogged wet && wet.isWaterlogged()
+            || material==Material.KELP || material==Material.KELP_PLANT
+            || material==Material.SEAGRASS || material==Material.TALL_SEAGRASS;
     }
 
     static boolean closedBoundary(Plan plan,Function<Cell,Boolean> wet) {
@@ -128,13 +139,34 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
     }
 
     void apply(STEMCraftAPI api,JournalStore store,Plan plan,String actor,UUID player,String mode) {
+        apply(api,store,new Candidate(plan,List.of()),actor,player,mode);
+    }
+
+    void apply(STEMCraftAPI api,JournalStore store,Candidate candidate,String actor,UUID player,String mode) {
+        var plan=candidate.plan();
         if (!Bukkit.isPrimaryThread() || Bukkit.isTickingWorlds() || api.worlds().changes(world).isRecording()
             || !closedBoundary(plan))
             throw new IllegalArgumentException("Water rollback requires one verified spill and no active world recording.");
+        var drops=candidate.drops().stream().map(proof -> {
+            var live=JournalWaterDrops.live(proof,world);
+            if (live==null) throw new IllegalArgumentException("A washed-away drop is no longer available. No blocks changed.");
+            return new JournalRollbackIntents.Drop(proof.entity(),proof.cell().x(),proof.cell().y(),proof.cell().z(),
+                live.getItemStack().serializeAsBytes());
+        }).toList();
         var durable=new JournalRollbackIntents(api,world.getUID(),(connection,committed) -> store.append(connection,
             world.getUID(),System.currentTimeMillis(),actor,player,mode,"journal-water-rollback",committed.changes().stream()
                 .map(c -> new JournalStore.Change(c.cell().x(),c.cell().y(),c.cell().z(),c.expected(),c.replacement(),null,null,false))
-                .toList()));
-        JournalRollbackExecutor.apply(UUID.randomUUID(),plan,this,durable,MAX_CELLS);
+                .toList()),drops);
+        JournalRollbackExecutor.apply(UUID.randomUUID(),plan,this,durable,MAX_CELLS,() -> {
+            var entities=candidate.drops().stream().map(proof -> JournalWaterDrops.live(proof,world)).toList();
+            if (entities.stream().anyMatch(java.util.Objects::isNull))
+                throw new IllegalStateException("A verified drop changed after the recovery record was saved.");
+            // Remove originals before restoring blocks; the intent retains evidence if this batch is interrupted.
+            for (var entity:entities) {
+                entity.remove();
+                if (entity.isValid() && !entity.isDead())
+                    throw new IllegalStateException("The server did not remove the verified washout drop.");
+            }
+        });
     }
 }

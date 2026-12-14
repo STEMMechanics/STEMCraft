@@ -29,3 +29,9 @@ from the plugin source sets and are not production plugins.
   checks that no chest shell dropped and verifies the original contents
   remain in the same dropped entity after restoring the empty shell. It
   does not test a normal-yield rollback or restore inventory contents.
+
+- Run STEMCraft flood fixtures with `-Dstem.parity.flood-drops=true` for
+  normal drops, add `-Dstem.parity.flood-lose-drop=true` to exercise refusal
+  at confirmation, or use `-Dstem.parity.second-spill=separate` / `mixed`
+  for independent or touching sources. The CoreProtect fixture reports
+  before/after torch drop counts separately from its final block states.

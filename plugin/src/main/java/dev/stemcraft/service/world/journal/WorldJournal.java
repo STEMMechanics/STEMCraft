@@ -1,6 +1,7 @@
 package dev.stemcraft.service.world.journal;
 
 import dev.stemcraft.api.STEMCraftAPI;
+import io.papermc.paper.event.block.BlockBreakBlockEvent;
 import dev.stemcraft.api.command.CommandContext;
 import dev.stemcraft.api.util.chatmenu.ChatMenuStyle;
 import dev.stemcraft.api.util.chatmenu.ChatMenuUtil;
@@ -28,6 +29,10 @@ import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.event.block.*;
 import org.bukkit.event.entity.EntityChangeBlockEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
+import org.bukkit.event.entity.EntityPickupItemEvent;
+import org.bukkit.event.entity.ItemDespawnEvent;
+import org.bukkit.event.entity.ItemMergeEvent;
+import org.bukkit.event.entity.ItemSpawnEvent;
 import org.bukkit.event.inventory.*;
 import org.bukkit.event.player.PlayerBucketEmptyEvent;
 import org.bukkit.event.player.PlayerBucketFillEvent;
@@ -51,6 +56,7 @@ public final class WorldJournal {
     private final JournalStore store;
     private final JournalFallingBlocks fallingBlocks;
     private final JournalWaterOrigins waterOrigins=new JournalWaterOrigins();
+    private final JournalWaterDrops waterDrops=new JournalWaterDrops();
     private final JournalIncidentOrigins incidentOrigins=new JournalIncidentOrigins();
     private final ExternalJournalQueue externalQueue=new ExternalJournalQueue();
     private WorldEditJournalBridge externalBridge;
@@ -75,7 +81,7 @@ public final class WorldJournal {
     private record ApprovedRollback(UUID id,JournalStore.Filter filter,long after,boolean strict,long expires,
                                     JournalRollbackPlanner.Plan plan) {}
     private final Map<ApprovalKey,ApprovedRollback> approvals = new HashMap<>();
-    private record ApprovedWater(UUID id,UUID cause,long expires,JournalRollbackPlanner.Plan plan) {}
+    private record ApprovedWater(UUID id,UUID cause,long expires,JournalWaterRollback.Candidate candidate) {}
     private final Map<ApprovalKey,ApprovedWater> waterApprovals=new HashMap<>();
     private record ApprovedPiston(UUID id,long operation,long expires,JournalPistonRollback.Candidate candidate) {}
     private final Map<ApprovalKey,ApprovedPiston> pistonApprovals=new HashMap<>();
@@ -184,14 +190,28 @@ public final class WorldJournal {
             incidentOrigins.unload(e.getWorld().getUID(),e.getChunk().getX(),e.getChunk().getZ());
         },EventPriority.MONITOR,true);
         events.register(BlockFromToEvent.class,this::waterFlow,EventPriority.MONITOR,true);
+        events.register(BlockBreakBlockEvent.class,e -> {
+            if (e.getSource()!=null && e.getBlock().getType()==Material.TORCH)
+                waterDrops.breaking(e,waterCell(e.getBlock()),waterCell(e.getSource()),Bukkit.getCurrentTick());
+        },EventPriority.HIGHEST,false);
+        events.register(ItemSpawnEvent.class,e -> waterDrops.spawning(e,Bukkit.getCurrentTick()),EventPriority.LOWEST,false);
+        events.register(ItemMergeEvent.class,e -> {
+            waterDrops.invalidate(e.getEntity().getUniqueId());
+            waterDrops.invalidate(e.getTarget().getUniqueId());
+        },EventPriority.MONITOR,true);
+        events.register(ItemDespawnEvent.class,e -> waterDrops.invalidate(e.getEntity().getUniqueId()),EventPriority.MONITOR,true);
+        events.register(EntityPickupItemEvent.class,e -> waterDrops.invalidate(e.getItem().getUniqueId()),EventPriority.MONITOR,true);
+        events.register(InventoryPickupItemEvent.class,e -> waterDrops.invalidate(e.getItem().getUniqueId()),EventPriority.MONITOR,true);
         events.register(FluidLevelChangeEvent.class,e -> {
             var target=e.getBlock();
-            var origin=waterOrigins.at(waterCell(target),System.currentTimeMillis());
+            long now=System.currentTimeMillis();
+            var origin=waterOrigins.at(waterCell(target),now);
             var next=e.getNewData().getMaterial();
             if (next!=Material.WATER && !next.isAir()) {
                 waterOrigins.forget(waterCell(target));
                 origin=null;
             }
+            if (origin!=null && !singleWaterSource(target,origin,now)) origin=null;
             observeWater(origin,"fluid-level",target);
         },EventPriority.MONITOR,true);
         events.register(SpongeAbsorbEvent.class,e -> observe(null,"sponge",e.getBlocks().stream()
@@ -234,8 +254,10 @@ public final class WorldJournal {
             var actor=waterActor(e.getPlayer());
             var targetCell=waterCell(target);
             waterOrigins.forget(targetCell);
+            long now=System.currentTimeMillis();
             var origin=ready && !failed && matches(target.getWorld()) && fresh && e.getBucket()==Material.WATER_BUCKET
-                ? waterOrigins.bucket(targetCell,actor,System.currentTimeMillis()) : null;
+                ? waterOrigins.bucket(targetCell,actor,now) : null;
+            if (origin!=null) singleWaterSource(target,origin,now);
             observeAttributed(actor,"bucket-empty",List.of(target.getState()),origin==null ? null : origin.chain());
         },EventPriority.MONITOR,true);
         events.register(InventoryClickEvent.class,e -> observe(e.getWhoClicked() instanceof Player p ? p : null,
@@ -272,6 +294,7 @@ public final class WorldJournal {
         waterApprovals.clear();
         pistonApprovals.clear();
         waterOrigins.clear();
+        waterDrops.clear();
         incidentApprovals.clear();
         incidentOrigins.clear();
         api.tasks().cancel(MAINTENANCE);
@@ -298,10 +321,13 @@ public final class WorldJournal {
                         after=snapshot(world.getBlockAt(cell.x(),cell.y(),cell.z()).getState());
                     }
                     shadow.put(cell,before);
-                    boolean washout=JournalWaterRollback.WASHOUT.equals(event.action());
+                    boolean washout=JournalWaterRollback.wasWashed(event.action());
                     World observedWorld=washout ? Bukkit.getWorld(cell.world()) : null;
-                    var proof=washout && observedWorld!=null && Boolean.FALSE.equals(observedWorld.getGameRuleValue(GameRules.BLOCK_DROPS))
-                        && JournalWaterRollback.level(after.data())>=0;
+                    var dropCell=new JournalWaterOrigins.Cell(cell.world(),cell.x(),cell.y(),cell.z());
+                    var proof=washout && observedWorld!=null && JournalWaterRollback.level(after.data())>=0
+                        && (JournalWaterRollback.WASHOUT_DROP.equals(event.action())
+                            ? waterDrops.proof(event.incidentId(),dropCell,Bukkit.getCurrentTick())!=null
+                            : Boolean.FALSE.equals(observedWorld.getGameRuleValue(GameRules.BLOCK_DROPS)));
                     if (washout && !proof) waterOrigins.forget(new JournalWaterOrigins.Cell(cell.world(),cell.x(),cell.y(),cell.z()));
                     if (before.data().equals(after.data()) && Arrays.equals(before.items(),after.items())) continue;
                     boolean unambiguous = observed.get(cell)==1;
@@ -404,6 +430,7 @@ public final class WorldJournal {
         incidentApprovals.keySet().removeIf(key -> key.world().equals(id));
         purgeApprovals.keySet().removeIf(key -> key.world().equals(id));
         waterOrigins.forgetWorld(id);
+        waterDrops.clearWorld(id);
         incidentOrigins.forgetWorld(id);
         fallingBlocks.forgetWorld(id);
         pistonStrokes.removeIf(piston -> piston.stroke.world().equals(id));
@@ -516,15 +543,39 @@ public final class WorldJournal {
         JournalWaterOrigins.Origin attributed=null;
         long now=System.currentTimeMillis();
         boolean washesTorch=source.getType()==Material.WATER
-            && JournalWaterRollback.torch(target.getBlockData().getAsString())
-            && Boolean.FALSE.equals(target.getWorld().getGameRuleValue(GameRules.BLOCK_DROPS));
+            && JournalWaterRollback.torch(target.getBlockData().getAsString());
         if (source.getType()==Material.WATER && (target.getType().isAir() || washesTorch)) {
             attributed=waterOrigins.flowOrigin(waterCell(source),waterCell(target),now);
         } else {
             waterOrigins.boundary(waterCell(source),waterCell(target),now);
         }
-        observeWater(attributed,washesTorch && attributed!=null ? JournalWaterRollback.WASHOUT : "flow",target);
+        if (attributed!=null && !singleWaterSource(target,attributed,now)) attributed=null;
+        String action="flow";
+        if (washesTorch && attributed!=null && attributed.chain()!=null) {
+            if (Boolean.FALSE.equals(target.getWorld().getGameRuleValue(GameRules.BLOCK_DROPS))) {
+                action=JournalWaterRollback.WASHOUT;
+            } else {
+                action=JournalWaterRollback.WASHOUT_DROP;
+                waterDrops.expect(attributed.chain(),waterCell(target),waterCell(source),Bukkit.getCurrentTick());
+            }
+        }
+        observeWater(attributed,action,target);
     }
+    private static final int[][] WATER_FACES={{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+    private boolean singleWaterSource(Block target,JournalWaterOrigins.Origin origin,long now) {
+        var world=target.getWorld();
+        var wet=new ArrayList<JournalWaterOrigins.Cell>(6);
+        boolean loaded=true;
+        for (var axis:WATER_FACES) {
+            int x=target.getX()+axis[0],y=target.getY()+axis[1],z=target.getZ()+axis[2];
+            if (y<world.getMinHeight() || y>=world.getMaxHeight()) continue;
+            if (!world.isChunkLoaded(x>>4,z>>4)) { loaded=false; continue; }
+            var neighbor=world.getBlockAt(x,y,z);
+            if (JournalWaterRollback.carriesWater(neighbor)) wet.add(waterCell(neighbor));
+        }
+        return waterOrigins.provesWetNeighborhood(waterCell(target),origin,wet,loaded,now);
+    }
+
     private static JournalRollbackPlanner.Cell incidentCell(Block block) {
         return new JournalRollbackPlanner.Cell(block.getWorld().getUID(),block.getX(),block.getY(),block.getZ());
     }
@@ -1121,13 +1172,15 @@ public final class WorldJournal {
             || JournalIncidentRollback.incidentAction(seed.getFirst().action()))
             throw new IllegalArgumentException("That operation is not linked to an observed bucket spill.");
         UUID cause=seed.getFirst().incidentId();
-        var plan=planWater(world,cause);
+        var candidate=planWater(world,cause);
+        var plan=candidate.plan();
         if (plan.changes().isEmpty()) {
             ctx.info("Nothing to drain: the observed spill is already dry.");
             return;
         }
         ctx.info("Water rollback preview: drain " + plan.changes().size()
             + " positions from one observed bucket spill.");
+        if (!candidate.drops().isEmpty()) ctx.info("Reclaim "+candidate.drops().size()+" original washout drops.");
         if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback")
             || externalApplyBlock(world)!=null || pistonApplyBlocked(world)) {
             String reason=externalApplyBlock(world);
@@ -1138,7 +1191,7 @@ public final class WorldJournal {
         waterApprovals.values().removeIf(approval -> approval.expires()<now);
         if (waterApprovals.size()>=32) throw new IllegalStateException("Too many open spill previews.");
         UUID id=UUID.randomUUID();
-        waterApprovals.put(key,new ApprovedWater(id,cause,now+300_000L,plan));
+        waterApprovals.put(key,new ApprovedWater(id,cause,now+300_000L,candidate));
         var positions=plan.changes().stream().map(JournalRollbackPlanner.Change::cell).toList();
         int minX=positions.stream().mapToInt(JournalRollbackPlanner.Cell::x).min().orElseThrow();
         int minY=positions.stream().mapToInt(JournalRollbackPlanner.Cell::y).min().orElseThrow();
@@ -1160,13 +1213,13 @@ public final class WorldJournal {
         requireExternalApply(world);
         var current=planWater(world,saved.cause());
         requireExternalApply(world);
-        if (!saved.plan().equals(current)) throw new IllegalArgumentException("The spill changed. Review a fresh preview.");
+        if (!saved.candidate().equals(current)) throw new IllegalArgumentException("The spill changed. Review a fresh preview.");
         new JournalWaterRollback(world).apply(api,store,current,ctx.getSenderName(),
             player==null ? null : player.getUniqueId(),player==null ? null : player.getGameMode().name());
-        ctx.info("Drained "+current.changes().size()+" recorded wet positions. No bucket was returned.");
+        ctx.info("Drained "+current.plan().changes().size()+" recorded wet positions. No bucket was returned.");
     }
 
-    private JournalRollbackPlanner.Plan planWater(World world,UUID cause) {
+    private JournalWaterRollback.Candidate planWater(World world,UUID cause) {
         if (failed || !matches(world) || !waterOrigins.complete(cause))
             throw new IllegalArgumentException("This spill mixed with other water, has an unobserved change, or capture is paused.");
         var chain=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,null,null,null,null,null,cause),
@@ -1186,7 +1239,21 @@ public final class WorldJournal {
             throw new IllegalArgumentException("The spill touches water outside the recorded area or an unloaded chunk.");
         if (plan.changes().stream().anyMatch(change -> !access.canWrite(change)))
             throw new IllegalArgumentException("A recorded washout cannot safely be restored in its current location.");
-        return plan;
+        var drops=new ArrayList<JournalWaterDrops.Proof>();
+        var entities=new HashSet<UUID>();
+        for (var row:chain) {
+            if (!JournalWaterRollback.WASHOUT_DROP.equals(row.action())) continue;
+            var change=row.change();
+            var cell=new JournalWaterOrigins.Cell(world.getUID(),change.x(),change.y(),change.z());
+            if (plan.changes().stream().noneMatch(c -> c.cell().x()==cell.x() && c.cell().y()==cell.y()
+                && c.cell().z()==cell.z() && JournalWaterRollback.torch(c.replacement())))
+                throw new IllegalArgumentException("A recorded washout no longer matches the planned restoration.");
+            var drop=waterDrops.proof(cause,cell,Bukkit.getCurrentTick());
+            if (drop==null || JournalWaterDrops.live(drop,world)==null || !entities.add(drop.entity()))
+                throw new IllegalArgumentException("An original washout drop was collected, merged or is no longer available.");
+            drops.add(drop);
+        }
+        return new JournalWaterRollback.Candidate(plan,drops);
     }
 
     private void previewIncident(CommandContext ctx,World world,Player player,long operation,JournalIncidentOrigins.Kind kind) {

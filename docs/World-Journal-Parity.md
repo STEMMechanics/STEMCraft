@@ -15,18 +15,24 @@ rollback row count is not evidence that the blocks were restored.
 | Sticky piston pulling one plain block | Clears the head cell and restores gold two blocks away; base stays retracted | Matched the final cells on real Paper through piston preview and confirm; does not reconstruct the redstone signal |
 | Same push with actuator still powered | Two rollback rows reported but the payload stayed displaced and head stayed extended | Preview refuses, no writes. This is an explicit safety difference, not a claim the rollback succeeded |
 | Bucket flood washing away a torch | Restores torch and drains tracked wet cells on the tested fixture | Matched dry-world and torch state with block drops disabled; plain floor torch only; normal-drops attribution is still required |
+| Normal bucket flood washing away one floor torch | Restores the torch and drains the spill, but leaves its original torch drop on the ground | Same final block states; reclaims precisely the original live torch entity. A physically separate second spill stays wet. Missing, collected, merged or unverified drops cause refusal |
+| Two directly observed sources meet | No safe independent ownership established for the overlap | Both player-scoped rollback previews refuse with no writes; this is containment, not reconstruction of overlapping spills |
 | Hopper push | Native container command removed destination item without restoring the source in the fixture | Existing verified paired-transfer guard maintains total; no attempt to reproduce item loss |
 | TNT destroys one chest | Block-only restore re-creates an empty shell; follow-up container restore can duplicate contents while original drops remain | Native zero-yield fixture restored the empty 27-slot shell without changing the five original ingots or their drop entity UUID; default-yield TNT remains unsupported |
 
 ## Not yet ready
 
 The draft is not a CoreProtect replacement until the parity suite covers
-wider piston geometry and moving block entities, default-drops washouts,
-mixed sources and later independent edits, chest and player inventory
+wider piston geometry and moving block entities, more washed-away block types,
+reconstruction of mixed sources and later independent edits, chest and player inventory
 transactions and Survival drop provenance, relevant editor tile data, and
 rollback/restore lifecycle across restart or interruption. Compare exact
 production Paper/FAWE versions before rollout. Reject unproved states instead
 of reproducing loss or duplication observed in the reference fixtures.
+For a normal washout, exact item proof is retained for up to four minutes,
+within the current recording session. Its recovery intent saves the original
+drop UUID and item bytes before any mutations. This does not make Minecraft's
+separate block and entity saves an atomic transaction across a process crash.
 
 The source fixtures in `tools/journal-parity/reference` are manual,
 disposable-server reference tests; they are not packaged with STEMCraft.
