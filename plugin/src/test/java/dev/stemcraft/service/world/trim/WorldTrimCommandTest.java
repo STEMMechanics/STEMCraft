@@ -5,6 +5,7 @@ import dev.stemcraft.api.command.CommandContext;
 import dev.stemcraft.api.config.ConfigFile;
 import dev.stemcraft.api.service.config.ConfigService;
 import dev.stemcraft.api.service.world.WorldService;
+import net.kyori.adventure.text.event.ClickEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.Location;
@@ -23,6 +24,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.logging.Logger;
 
@@ -32,67 +34,89 @@ import static org.mockito.Mockito.*;
 class WorldTrimCommandTest {
     @TempDir Path temporary;
 
-    @Test void trackingStatusDefaultsToCurrentWorldAndDoesNotRunTrim() throws Exception {
-        var f = fixture(false);
-        var ctx = tracking("status", "");
-        var player = mock(Player.class);
-        var world = mock(World.class);
-        when(ctx.isPlayer()).thenReturn(true);
-        when(ctx.isConsole()).thenReturn(false);
-        when(ctx.getSender()).thenReturn(player);
-        when(player.getWorld()).thenReturn(world);
-        when(world.getName()).thenReturn("survival");
+    @Test void bareTrimDefaultsToCurrentWorldAndShowsOnlyMenuActions() throws Exception {
+        var f=fixture(false);
+        var ctx=raw();
+        var player=mock(Player.class);
+        var world=mock(World.class);
+        playerContext(ctx,player,world);
         when(f.tracker().status("survival")).thenReturn("on (default)");
-        try (var bukkit = mockStatic(Bukkit.class)) {
+        try (var bukkit=mockStatic(Bukkit.class)) {
             bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
             f.command().execute(ctx);
-            verify(ctx).info("survival edit tracking: on (default).");
-            verify(f.tracker()).status("survival");
-            verifyNoMoreInteractions(f.tracker());
-            verify(f.worlds(), never()).unloadWorld(anyString(), anyBoolean());
         }
+        var lines=org.mockito.ArgumentCaptor.forClass(net.kyori.adventure.text.Component.class);
+        verify(player,times(2)).sendMessage(lines.capture());
+        var buttons=lines.getAllValues().getLast().children().stream().map(c -> c.clickEvent()).filter(Objects::nonNull).toList();
+        assertTrue(buttons.contains(ClickEvent.runCommand("/world trim disable world:survival")));
+        assertTrue(buttons.contains(ClickEvent.runCommand("/world trim preview world:survival")));
+        verify(f.tracker()).status("survival");
+        verify(f.tracker(),never()).entries(any());
+        verify(f.worlds(),never()).unloadWorld(anyString(),anyBoolean());
+        assertFalse(Files.exists(temporary.resolve("plugin/chunk-trim/previews")));
     }
 
-    @Test void trackingSwitchesOnlyTheNamedWorldAndRequiresPermission() throws Exception {
-        var f = fixture(false);
-        var denied = tracking("disable", "survival");
+    @Test void exactWorldTrackingNeedsPermissionAndRejectsOldOrAmbiguousSyntax() throws Exception {
+        var f=fixture(false);
+        var denied=raw("disable","world:survival");
         when(denied.hasPermission("stemcraft.command.world.trim")).thenReturn(false);
-        try (var bukkit = mockStatic(Bukkit.class)) {
+        try (var bukkit=mockStatic(Bukkit.class)) {
             bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
             f.command().execute(denied);
-            f.command().execute(tracking("enable", "unknown"));
+            f.command().execute(raw("enable","world:unknown"));
+            f.command().execute(raw("world:survival","world:survival","disable"));
+            f.command().execute(raw("enable"));
+            f.command().execute(raw("survival","enable"));
             verifyNoInteractions(f.tracker());
 
-            f.command().execute(tracking("disable", "survival"));
-            f.command().execute(tracking("enable", "survival"));
-            f.command().execute(tracking("default", "survival"));
-            verify(f.tracker()).setWorldOverride("survival", false);
-            verify(f.tracker()).setWorldOverride("survival", true);
-            verify(f.tracker()).setWorldOverride("survival", null);
-            verify(f.tracker(), never()).forgetTrimmed(any(), anyCollection());
-            assertArrayEquals(f.original(), Files.readAllBytes(f.region()));
+            f.command().execute(raw("world:survival","disable"));
+            f.command().execute(raw("enable","world:survival"));
+            verify(f.tracker()).setWorldOverride("survival",false);
+            verify(f.tracker()).setWorldOverride("survival",true);
+            verify(f.tracker(),never()).forgetTrimmed(any(),anyCollection());
+            assertArrayEquals(f.original(),Files.readAllBytes(f.region()));
         }
     }
 
-    @Test void worldListShowsTrackingAndClickActions() throws Exception {
-        var f = fixture(false);
-        var ctx = tracking("list", "");
-        var player = mock(Player.class);
-        when(ctx.isConsole()).thenReturn(false);
-        when(ctx.isPlayer()).thenReturn(true);
-        when(ctx.getSender()).thenReturn(player);
-        when(f.worlds().listWorlds()).thenReturn(List.of("survival", "hub"));
-        when(f.tracker().status("survival")).thenReturn("on (default)");
-        when(f.tracker().status("hub")).thenReturn("off (default)");
-        try (var bukkit = mockStatic(Bukkit.class)) {
+    @Test void keepAndUnkeepUseChunkCoordinatesOrPlayersCurrentChunk() throws Exception {
+        var f=fixture(false);
+        var player=mock(Player.class);
+        var world=mock(World.class);
+        var ctx=raw("keep");
+        playerContext(ctx,player,world);
+        when(world.getUID()).thenReturn(f.uuid());
+        when(player.getLocation()).thenReturn(new Location(world,-0.5,70,32));
+        try (var bukkit=mockStatic(Bukkit.class)) {
             bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
+            bukkit.when(() -> Bukkit.getWorld("survival")).thenReturn(world);
             f.command().execute(ctx);
+            verify(f.tracker()).protect(f.uuid(),-1,2,true);
+            f.command().execute(raw("unkeep","12","world:survival","-8"));
+            verify(f.tracker()).protect(f.uuid(),12,-8,false);
+            f.command().execute(raw("keep","world:survival"));
+            var other=raw("keep","world:survival");
+            var hub=mock(World.class);
+            playerContext(other,player,hub);
+            when(hub.getName()).thenReturn("hub");
+            f.command().execute(other);
+            verify(other).error(contains("Give chunk X Z"));
+            verify(f.tracker(),times(2)).protect(any(),anyInt(),anyInt(),anyBoolean());
         }
-        var lines = org.mockito.ArgumentCaptor.forClass(net.kyori.adventure.text.Component.class);
-        verify(player, times(4)).sendMessage(lines.capture());
-        var rows = lines.getAllValues();
-        assertEquals(net.kyori.adventure.text.event.ClickEvent.runCommand("/world tracking enable hub"), rows.get(1).children().get(2).clickEvent());
-        assertEquals(net.kyori.adventure.text.event.ClickEvent.runCommand("/world tracking disable survival"), rows.get(2).children().get(2).clickEvent());
+    }
+
+    @Test void oldConfirmButtonCannotApplyNewPreview() throws Exception {
+        var f=fixture(true);
+        try (var bukkit=mockStatic(Bukkit.class)) {
+            bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
+            bukkit.when(Bukkit::getWorlds).thenReturn(List.of());
+            f.command().execute(command());
+            var stale=raw("confirm","world:survival","preview:"+UUID.randomUUID());
+            f.command().execute(stale);
+            verify(stale).warn(contains("confirm link is stale"));
+            assertArrayEquals(f.original(),Files.readAllBytes(f.region()));
+            f.command().execute(command("confirm"));
+            verify(f.tracker()).forgetTrimmed(eq(f.uuid()),anyCollection());
+        }
     }
 
     @Test void emptyPreviewIsOneLineAndDoesNotChangeWorldFiles() throws Exception {
@@ -375,24 +399,27 @@ class WorldTrimCommandTest {
         return new Fixture(command,worlds,tracker,uuid,region,bytes,eligible);
     }
 
-    private static CommandContext tracking(String action, String world) {
-        var ctx = mock(CommandContext.class);
-        when(ctx.isConsole()).thenReturn(true);
-        when(ctx.hasPermission("stemcraft.command.world.trim")).thenReturn(true);
-        when(ctx.numArgs()).thenReturn(world.isEmpty() ? 2 : 3);
-        when(ctx.getArg(0, "")).thenReturn("tracking");
-        when(ctx.getArg(1, "status")).thenReturn(action);
-        when(ctx.getArg(2, "")).thenReturn(world);
-        return ctx;
+    private static void playerContext(CommandContext ctx,Player player,World world) {
+        when(ctx.isPlayer()).thenReturn(true);
+        when(ctx.isConsole()).thenReturn(false);
+        when(ctx.getSender()).thenReturn(player);
+        when(player.getWorld()).thenReturn(world);
+        when(world.getName()).thenReturn("survival");
     }
 
     private static CommandContext command(String... suffix) {
-        var ctx = mock(CommandContext.class);
+        return raw(suffix.length==0 ? "preview" : suffix[0],"world:survival");
+    }
+
+    private static CommandContext raw(String... words) {
+        var ctx=mock(CommandContext.class);
         when(ctx.isConsole()).thenReturn(true);
         when(ctx.hasPermission("stemcraft.command.world.trim")).thenReturn(true);
-        when(ctx.numArgs()).thenReturn(2+suffix.length);
-        when(ctx.getArg(1,"")).thenReturn("survival");
-        when(ctx.getArg(2,"")).thenReturn(suffix.length==0 ? "" : suffix[0]);
+        when(ctx.numArgs()).thenReturn(words.length+1);
+        when(ctx.getArg(anyInt(),eq(""))).thenAnswer(call -> {
+            int index=call.getArgument(0);
+            return index==0 ? "trim" : index<=words.length ? words[index-1] : "";
+        });
         return ctx;
     }
 }

@@ -75,6 +75,9 @@ public class WorldCommand {
         api.tabComplete().register("world-command-any", (player, args, currentArgument) -> {
             List<String> worlds = new ArrayList<>(); worlds.add("~"); worlds.addAll(api.worlds().listWorlds()); return worlds;
         });
+        api.tabComplete().register("trim-world", (player, args, currentArgument) ->
+            api.worlds().listWorlds().stream().filter(name -> name.matches("[A-Za-z0-9_-]{1,64}"))
+                .sorted().map(name -> "world:"+name).toList());
         api.tabComplete().register("world-transition-command-index", (player, args, currentArgument) -> {
             if (args.length < 2) {
                 return List.of();
@@ -100,15 +103,15 @@ public class WorldCommand {
                 .tabCompletion("create", "", "{world-generators}", "{world-generator-options:$2}")
                 .tabCompletion("create", "", "{world-generators}", "{world-generator-options:$2}", "seed:{int}")
                 .tabCompletion("delete", "{world-command-any}")
-                .tabCompletion("tracking", "list", "{int}")
-                .tabCompletion("tracking", "status", "{world-command-any}")
-                .tabCompletion("tracking", "enable", "{world-command-any}")
-                .tabCompletion("tracking", "disable", "{world-command-any}")
-                .tabCompletion("tracking", "default", "{world-command-any}")
-                .tabCompletion("trim", "{world-command-any}")
-                .tabCompletion("trim", "{world-command-any}", "confirm")
-                .tabCompletion("trim", "{world-command-any}", "keep", "{int}", "{int}")
-                .tabCompletion("trim", "{world-command-any}", "unkeep", "{int}", "{int}")
+                .tabCompletion("trim", "{trim-world}")
+                .tabCompletion("trim", "enable", "{trim-world}")
+                .tabCompletion("trim", "disable", "{trim-world}")
+                .tabCompletion("trim", "preview", "{trim-world}")
+                .tabCompletion("trim", "confirm", "{trim-world}")
+                .tabCompletion("trim", "keep", "{trim-world}")
+                .tabCompletion("trim", "keep", "{int}", "{int}", "{trim-world}")
+                .tabCompletion("trim", "unkeep", "{trim-world}")
+                .tabCompletion("trim", "unkeep", "{int}", "{int}", "{trim-world}")
                 .tabCompletion("info")
                 .tabCompletion("info", "{world-command-any}")
                 .tabCompletion("displayname", "{world-command-any}")
@@ -167,7 +170,7 @@ public class WorldCommand {
         switch(ctx.getArg(0).toLowerCase(Locale.ROOT)) {
             case "create" -> handleSubCommandCreate(ctx);
             case "delete" -> handleSubCommandDelete(ctx);
-            case "trim", "tracking" -> worldService.handleTrim(ctx);
+            case "trim" -> worldService.handleTrim(ctx);
             case "info" -> handleSubCommandInfo(ctx);
             case "displayname" -> handleSubCommandDisplayName(ctx);
             case "load" -> handleSubCommandLoad(ctx);
