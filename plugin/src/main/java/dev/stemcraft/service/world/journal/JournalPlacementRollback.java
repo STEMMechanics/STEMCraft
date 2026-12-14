@@ -122,6 +122,10 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
     }
 
     @Override public boolean canWrite(Change change) {
+        return canWriteIgnoring(change,Set.of());
+    }
+
+    boolean canWriteIgnoring(Change change,Set<UUID> exactItems) {
         var cell = change.cell();
         Block block = existing(cell);
         if (block == null) return false;
@@ -146,7 +150,7 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
                 Block floor=existing(new Cell(cell.world(),cell.x(),cell.y()-1,cell.z()));
                 if (floor==null || !PLAIN.contains(floor.getType())) return false;
             }
-            return noEntities(cell);
+            return noEntities(cell,exactItems);
         }
         Material current=block.getType();
         boolean gravity=JournalFallingBlocks.supported(change.expected()) || JournalFallingBlocks.supported(replacement.block());
@@ -161,7 +165,7 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
             Block neighbor = existing(new Cell(cell.world(), cell.x()+offset[0], cell.y()+offset[1], cell.z()+offset[2]));
             if (neighbor == null || !(EMPTY.contains(neighbor.getType()) || PLAIN.contains(neighbor.getType()))) return false;
         }
-        return noEntities(cell);
+        return noEntities(cell,exactItems);
     }
 
     private boolean canRestoreEmptyChest(Change change, Block block) {
@@ -177,9 +181,10 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
             cell.x()+2,cell.y()+2,cell.z()+2), entity -> !(entity instanceof Item)).isEmpty();
     }
 
-    private boolean noEntities(Cell cell) {
+    private boolean noEntities(Cell cell,Set<UUID> exactItems) {
         return world.getNearbyEntities(new BoundingBox(cell.x()-1,cell.y()-1,cell.z()-1,
-            cell.x()+2,cell.y()+2,cell.z()+2)).isEmpty();
+            cell.x()+2,cell.y()+2,cell.z()+2)).stream()
+            .noneMatch(entity -> !(entity instanceof Item) || !exactItems.contains(entity.getUniqueId()));
     }
 
     @Override public void write(Cell cell, String value) {

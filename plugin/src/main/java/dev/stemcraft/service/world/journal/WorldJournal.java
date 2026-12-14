@@ -59,6 +59,7 @@ public final class WorldJournal {
     private final JournalFallingBlocks fallingBlocks;
     private final JournalWaterOrigins waterOrigins=new JournalWaterOrigins();
     private final JournalWaterDrops waterDrops=new JournalWaterDrops();
+    private final JournalSurvivalBreak survivalBreaks=new JournalSurvivalBreak();
     private final JournalIncidentOrigins incidentOrigins=new JournalIncidentOrigins();
     private final ExternalJournalQueue externalQueue=new ExternalJournalQueue();
     private WorldEditJournalBridge externalBridge;
@@ -90,6 +91,8 @@ public final class WorldJournal {
     private final Map<ApprovalKey,ApprovedWater> waterApprovals=new HashMap<>();
     private record ApprovedBasin(UUID id,long expires,JournalWaterBasin.Candidate candidate) {}
     private final Map<ApprovalKey,ApprovedBasin> basinApprovals=new HashMap<>();
+    private record ApprovedReclaim(UUID id,long expires,JournalSurvivalBreak.Candidate candidate) {}
+    private final Map<ApprovalKey,ApprovedReclaim> reclaimApprovals=new HashMap<>();
     private record ApprovedRecovery(UUID id,long expires,JournalPlainRecovery.Candidate candidate) {}
     private final Map<ApprovalKey,ApprovedRecovery> recoveryApprovals=new HashMap<>();
     private record ApprovedPiston(UUID id,long operation,long expires,JournalPistonRollback.Candidate candidate) {}
@@ -179,8 +182,19 @@ public final class WorldJournal {
             observe(e.getPlayer(),"place",e instanceof BlockMultiPlaceEvent multi
                 ? multi.getReplacedBlockStates() : List.of(before));
         }, EventPriority.MONITOR,true);
-        events.register(BlockBreakEvent.class,e -> observe(e.getPlayer(),"break",JournalBlockPair.snapshot(e.getBlock())),
-            EventPriority.MONITOR,true);
+        events.register(BlockBreakEvent.class,e -> {
+            var block=e.getBlock();
+            UUID proof=ready && !failed && matches(block.getWorld()) && e.getPlayer().getGameMode()==GameMode.SURVIVAL
+                ? survivalBreaks.begin(e,Bukkit.getCurrentTick()) : null;
+            if (proof==null) observe(e.getPlayer(),"break",JournalBlockPair.snapshot(block));
+            else {
+                waterOrigins.forget(waterCell(block));
+                observeAttributed(waterActor(e.getPlayer()),JournalSurvivalBreak.ACTION,List.of(block.getState()),proof);
+            }
+        },EventPriority.MONITOR,true);
+        events.register(BlockDropItemEvent.class,e -> {
+            if (ready && !failed && matches(e.getBlock().getWorld())) survivalBreaks.drops(e,Bukkit.getCurrentTick());
+        },EventPriority.MONITOR,false);
         events.register(PlayerInteractEvent.class,e -> {
             var block=e.getClickedBlock();
             if (e.getAction()!=Action.RIGHT_CLICK_BLOCK || block==null || e.getHand()!=EquipmentSlot.HAND
@@ -208,12 +222,12 @@ public final class WorldJournal {
         },EventPriority.HIGHEST,false);
         events.register(ItemSpawnEvent.class,e -> waterDrops.spawning(e,Bukkit.getCurrentTick()),EventPriority.LOWEST,false);
         events.register(ItemMergeEvent.class,e -> {
-            waterDrops.invalidate(e.getEntity().getUniqueId());
-            waterDrops.invalidate(e.getTarget().getUniqueId());
+            invalidateItemEvidence(e.getEntity().getUniqueId());
+            invalidateItemEvidence(e.getTarget().getUniqueId());
         },EventPriority.MONITOR,true);
-        events.register(ItemDespawnEvent.class,e -> waterDrops.invalidate(e.getEntity().getUniqueId()),EventPriority.MONITOR,true);
-        events.register(EntityPickupItemEvent.class,e -> waterDrops.invalidate(e.getItem().getUniqueId()),EventPriority.MONITOR,true);
-        events.register(InventoryPickupItemEvent.class,e -> waterDrops.invalidate(e.getItem().getUniqueId()),EventPriority.MONITOR,true);
+        events.register(ItemDespawnEvent.class,e -> invalidateItemEvidence(e.getEntity().getUniqueId()),EventPriority.MONITOR,true);
+        events.register(EntityPickupItemEvent.class,e -> invalidateItemEvidence(e.getItem().getUniqueId()),EventPriority.MONITOR,true);
+        events.register(InventoryPickupItemEvent.class,e -> invalidateItemEvidence(e.getItem().getUniqueId()),EventPriority.MONITOR,true);
         events.register(FluidLevelChangeEvent.class,e -> {
             var target=e.getBlock();
             long now=System.currentTimeMillis();
@@ -336,6 +350,8 @@ public final class WorldJournal {
         worldOverrides.clear();
         waterApprovals.clear();
         basinApprovals.clear();
+        reclaimApprovals.clear();
+        survivalBreaks.clear();
         recoveryApprovals.clear();
         pistonApprovals.clear();
         waterOrigins.clear();
@@ -380,7 +396,9 @@ public final class WorldJournal {
                     boolean unambiguous = observed.get(cell)==1;
                     boolean reversible = unambiguous && ((!before.tile() && !after.tile()
                         && (JournalPlacementRollback.observedBlockAction(event.action())
-                            || JournalIncidentRollback.incidentAction(event.action()) || proof))
+                            || JournalIncidentRollback.incidentAction(event.action()) || proof
+                            || JournalSurvivalBreak.ACTION.equals(event.action()) && JournalWaterRollback.air(after.data())
+                                && survivalBreaks.observed(event.incidentId(),Bukkit.getCurrentTick())))
                         || (event.action().equals("container-transfer") && before.items()!=null
                             && after.items()!=null && before.data().equals(after.data()))
                         || (event.action().equals(JournalEmptyChest.NO_DROPS_EXPLOSION) && before.ordinaryChest() && before.items()!=null
@@ -496,6 +514,8 @@ public final class WorldJournal {
         approvals.keySet().removeIf(key -> key.world().equals(id));
         waterApprovals.keySet().removeIf(key -> key.world().equals(id));
         basinApprovals.keySet().removeIf(key -> key.world().equals(id));
+        reclaimApprovals.keySet().removeIf(key -> key.world().equals(id));
+        survivalBreaks.clearWorld(id);
         recoveryApprovals.keySet().removeIf(key -> key.world().equals(id));
         pistonApprovals.keySet().removeIf(key -> key.world().equals(id));
         incidentApprovals.keySet().removeIf(key -> key.world().equals(id));
@@ -608,6 +628,11 @@ public final class WorldJournal {
     private static JournalWaterOrigins.Actor waterActor(Player actor) {
         return new JournalWaterOrigins.Actor(actor.getUniqueId(),actor.getName(),actor.getGameMode().name());
     }
+    private void invalidateItemEvidence(UUID id) {
+        waterDrops.invalidate(id);
+        survivalBreaks.invalidate(id);
+    }
+
     private static JournalWaterOrigins.Cell waterCell(Block block) {
         return new JournalWaterOrigins.Cell(block.getWorld().getUID(),block.getX(),block.getY(),block.getZ());
     }
@@ -837,6 +862,7 @@ public final class WorldJournal {
                     else if (incidentApprovals.containsKey(key)) confirmIncident(ctx,world,player);
                     else if (waterApprovals.containsKey(key)) confirmWater(ctx,world,player);
                     else if (basinApprovals.containsKey(key)) confirmBasin(ctx,world,player);
+                    else if (reclaimApprovals.containsKey(key)) confirmReclaim(ctx,world,player);
                     else confirm(ctx,world,player);
                 }
                 return;
@@ -875,6 +901,13 @@ public final class WorldJournal {
                 if (!options.isEmpty() || raw==null || !raw.matches("[1-9][0-9]{0,17}"))
                     throw new IllegalArgumentException("Use /world audit basin operation:<number> [world:<name>].");
                 previewBasin(ctx,world,player,Long.parseLong(raw));
+                return;
+            }
+            if (!record && action.equals("reclaim")) {
+                String raw=options.remove("operation");
+                if (!options.isEmpty() || raw==null || !raw.matches("[1-9][0-9]{0,17}"))
+                    throw new IllegalArgumentException("Use /world audit reclaim operation:<number> [world:<name>].");
+                previewReclaim(ctx,world,player,Long.parseLong(raw));
                 return;
             }
             if (!record && action.equals("water")) {
@@ -1245,6 +1278,7 @@ public final class WorldJournal {
         if (JournalFallingBlocks.ACTION.equals(row.action())) return "falling";
         if (row.time()>=captureSince(world) && JournalPlacementRollback.undoable(row)) return "undo";
         if (JournalPistonRollback.supportedAction(row.action()) && row.change().reversible()) return "piston";
+        if (JournalSurvivalBreak.ACTION.equals(row.action())) return row.change().reversible() ? "reclaim" : null;
         if (row.incidentId()!=null)
             return row.action().startsWith("fire-") ? "fire" : row.action().startsWith("vine-") ? "vines" : "water";
         if (row.time()<captureSince(world) || !JournalPlacementRollback.reversible(row)) return null;
@@ -1280,6 +1314,8 @@ public final class WorldJournal {
         if (piston!=null) return piston.id().toString();
         var incident=incidentApprovals.get(key);
         if (incident!=null) return incident.id().toString();
+        var reclaim=reclaimApprovals.get(key);
+        if (reclaim!=null) return reclaim.id().toString();
         var basin=basinApprovals.get(key);
         if (basin!=null) return basin.id().toString();
         var water=waterApprovals.get(key);
@@ -1307,6 +1343,7 @@ public final class WorldJournal {
         approvals.remove(key);
         waterApprovals.remove(key);
         basinApprovals.remove(key);
+        reclaimApprovals.remove(key);
         incidentApprovals.remove(key);
         pistonApprovals.remove(key);
         inventoryApprovals.remove(key);
@@ -1388,6 +1425,7 @@ public final class WorldJournal {
         approvals.remove(key);
         waterApprovals.remove(key);
         basinApprovals.remove(key);
+        reclaimApprovals.remove(key);
         incidentApprovals.remove(key);
         pistonApprovals.remove(key);
         inventoryApprovals.remove(key);
@@ -1426,6 +1464,52 @@ public final class WorldJournal {
         ctx.info("Restored "+current.candidate().plan().changes().size()+" positions from the piston move.");
     }
 
+    private void requireReclaimRollback(CommandContext ctx,World world) {
+        if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback")
+            || failed || !matches(world) || pistonApplyBlocked(world))
+            throw new IllegalArgumentException("Survival block rollback needs permission and healthy audit recording.");
+        requireExternalApply(world);
+    }
+
+    private void previewReclaim(CommandContext ctx,World world,Player player,long operation) {
+        var key=approvalKey(player,world);
+        approvals.remove(key);
+        waterApprovals.remove(key);
+        basinApprovals.remove(key);
+        incidentApprovals.remove(key);
+        pistonApprovals.remove(key);
+        inventoryApprovals.remove(key);
+        reclaimApprovals.remove(key);
+        requireReclaimRollback(ctx,world);
+        long now=System.currentTimeMillis();
+        var candidate=survivalBreaks.preview(world,store,operation,captureSince(world));
+        reclaimApprovals.values().removeIf(approval -> approval.expires()<now);
+        if (reclaimApprovals.size()>=32) throw new IllegalStateException("Too many open Survival block previews.");
+        UUID id=UUID.randomUUID();
+        reclaimApprovals.put(key,new ApprovedReclaim(id,now+240_000,candidate));
+        var cell=candidate.proof().cell();
+        ctx.info("Survival preview: reclaim the original dropped item and restore "+shortData(candidate.proof().original())
+            +" at "+cell.x()+","+cell.y()+","+cell.z()+".");
+        String command="/world audit confirm world:"+world.getName()+" preview:"+id;
+        if (player!=null && linkable(world))
+            player.sendMessage(auditLink("[Confirm]",ChatMenuStyle.ACTION_DELETE,command,"Restore only while the original item still exists"));
+        else ctx.info("Confirm now while the original drop is available: "+command);
+    }
+
+    private void confirmReclaim(CommandContext ctx,World world,Player player) {
+        var saved=reclaimApprovals.remove(approvalKey(player,world));
+        requireReclaimRollback(ctx,world);
+        if (saved==null || saved.expires()<System.currentTimeMillis())
+            throw new IllegalArgumentException("There is no current Survival break preview.");
+        var candidate=survivalBreaks.preview(world,store,saved.candidate().operation(),captureSince(world));
+        if (!saved.candidate().equals(candidate))
+            throw new IllegalArgumentException("The original break or drop changed. Review a fresh preview.");
+        requireReclaimRollback(ctx,world);
+        survivalBreaks.apply(api,store,world,candidate,ctx.getSenderName(),
+            player==null ? null : player.getUniqueId(),player==null ? null : player.getGameMode().name());
+        ctx.info("Reclaimed the original drop and restored the broken block.");
+    }
+
     private void requireBasinRollback(CommandContext ctx,World world) {
         if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback")
             || failed || !matches(world) || pistonApplyBlocked(world))
@@ -1438,6 +1522,7 @@ public final class WorldJournal {
         approvals.remove(key);
         waterApprovals.remove(key);
         basinApprovals.remove(key);
+        reclaimApprovals.remove(key);
         incidentApprovals.remove(key);
         pistonApprovals.remove(key);
         inventoryApprovals.remove(key);
@@ -1479,6 +1564,7 @@ public final class WorldJournal {
         approvals.remove(key);
         waterApprovals.remove(key);
         basinApprovals.remove(key);
+        reclaimApprovals.remove(key);
         incidentApprovals.remove(key);
         pistonApprovals.remove(key);
         inventoryApprovals.remove(key);
@@ -1577,6 +1663,7 @@ public final class WorldJournal {
         approvals.remove(key);
         waterApprovals.remove(key);
         basinApprovals.remove(key);
+        reclaimApprovals.remove(key);
         incidentApprovals.remove(key);
         pistonApprovals.remove(key);
         inventoryApprovals.remove(key);
@@ -1660,6 +1747,7 @@ public final class WorldJournal {
         approvals.remove(key);
         waterApprovals.remove(key);
         basinApprovals.remove(key);
+        reclaimApprovals.remove(key);
         incidentApprovals.remove(key);
         pistonApprovals.remove(key);
         inventoryApprovals.values().removeIf(approval -> approval.expires()<System.currentTimeMillis());

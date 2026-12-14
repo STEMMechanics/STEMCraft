@@ -96,3 +96,8 @@ from the plugin source sets and are not production plugins.
   item metadata and versioned player snapshot checks.
 - `StemcraftMobAuditReference` checks Paper spawn and death events for
   one UUID, a natural-spawn decoy, and separate entity/block lookups.
+
+- `SurvivalDropLoopback` and `CoreProtectSurvivalDropReference` use the
+  actual Paper Survival block-break path with an embedded player. The
+  reference leaves the original cobblestone drop; STEMCraft reclaims it
+  and refuses to restore the block if the item is gone at confirmation.
