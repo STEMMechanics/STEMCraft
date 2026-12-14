@@ -56,6 +56,9 @@ public final class WorldJournal {
     private final STEMCraftAPI api;
     private final JournalStore store;
     private final JournalEntityAudit entityAudit;
+    private final JournalMobRemoval mobRemoval=new JournalMobRemoval();
+    private final Map<ApprovalKey,MobRemovalApproval> mobRemovalApprovals=new HashMap<>();
+    private record MobRemovalApproval(JournalEntityAudit.Entry spawn,JournalMobRemoval.Witness witness,UUID token) {}
     private final JournalFallingBlocks fallingBlocks;
     private final JournalWaterOrigins waterOrigins=new JournalWaterOrigins();
     private final JournalWaterDrops waterDrops=new JournalWaterDrops();
@@ -270,9 +273,10 @@ public final class WorldJournal {
             observe(e.getEntity() instanceof Player p ? p : null,"entity-change",List.of(block.getState()));
         },EventPriority.MONITOR,true);
         events.register(org.bukkit.event.entity.CreatureSpawnEvent.class,e -> {
-            if (ready && !failed && matches(e.getEntity().getWorld())) entityAudit.spawn(e);
+            if (ready && !failed && matches(e.getEntity().getWorld())) { entityAudit.spawn(e); mobRemoval.observe(e); }
         },EventPriority.MONITOR,true);
         events.register(org.bukkit.event.entity.EntityDeathEvent.class,e -> {
+            mobRemoval.forget(e.getEntity().getUniqueId());
             if (ready && !failed && matches(e.getEntity().getWorld())) entityAudit.death(e);
         },EventPriority.MONITOR,true);
         events.register(BlockExplodeEvent.class,e -> observe(null,e.getYield()==0.0f ? JournalEmptyChest.NO_DROPS_EXPLOSION : "explosion",e.blockList().stream().map(Block::getState).toList()),EventPriority.MONITOR,true);
@@ -331,6 +335,11 @@ public final class WorldJournal {
         },EventPriority.MONITOR,true);
         events.register(InventoryPickupItemEvent.class,e ->
             observe(null,"container-pickup",inventory(e.getInventory())),EventPriority.MONITOR,true);
+        events.register(com.destroystokyo.paper.event.entity.EntityAddToWorldEvent.class,e -> mobRemoval.added(e.getEntity()),EventPriority.MONITOR,true);
+        events.register(com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent.class,e -> mobRemoval.forget(e.getEntity().getUniqueId()),EventPriority.MONITOR,true);
+        events.register(org.bukkit.event.entity.EntityDamageEvent.class,e -> mobRemoval.forget(e.getEntity().getUniqueId()),EventPriority.MONITOR,true);
+        events.register(org.bukkit.event.player.PlayerInteractEntityEvent.class,e -> mobRemoval.forget(e.getRightClicked().getUniqueId()),EventPriority.MONITOR,true);
+        events.register(org.bukkit.event.entity.EntityTeleportEvent.class,e -> mobRemoval.forget(e.getEntity().getUniqueId()),EventPriority.MONITOR,true);
         api.tasks().repeating(MAINTENANCE,1200,20L*60*60,this::prune);
         if (externalEdits) {
             updateExternal();
@@ -345,6 +354,8 @@ public final class WorldJournal {
         }
         if (ready) { flush(); entityAudit.flush(); }
         entityAudit.clear();
+        mobRemoval.clear();
+        mobRemovalApprovals.clear();
         ready=false;
         api.tasks().cancel(EXTERNAL_TASK);
         approvals.clear();
@@ -529,6 +540,8 @@ public final class WorldJournal {
         inventoryApprovals.keySet().removeIf(key -> key.world().equals(id));
         playerTransfers.clear(world);
         entityAudit.forgetWorld(id);
+        mobRemoval.forgetWorld(id);
+        mobRemovalApprovals.clear();
         waterOrigins.forgetWorld(id);
         waterDrops.clearWorld(id);
         incidentOrigins.forgetWorld(id);
@@ -828,6 +841,10 @@ public final class WorldJournal {
                 return;
             }
             if (world==null) throw new IllegalArgumentException("Specify a loaded world using world:<name>.");
+            if (!record && (action.equals("entity-remove") || action.equals("entity-confirm"))) {
+                removeMob(ctx,player,world,action,options);
+                return;
+            }
             if (!record && action.equals("entities")) {
                 showEntities(ctx,player,world,options);
                 return;
@@ -1138,9 +1155,71 @@ public final class WorldJournal {
         if (entries.size()>shown.size()) ctx.info("Showing latest "+shown.size()+". Narrow the filters.");
     }
 
+    private void removeMob(CommandContext ctx,Player player,World world,String action,Map<String,String> options) {
+        requireRecoveryPermission(ctx,world);
+        if (Bukkit.isTickingWorlds() || api.worlds().changes(world).isRecording())
+            throw new IllegalArgumentException("Mob removal requires no active legacy world recording.");
+        if (store.recovery(world.getUID())!=null) throw new IllegalArgumentException("Review unfinished rollback before removing a mob.");
+        entityAudit.flush();
+        var key=approvalKey(player,world);
+        if (action.equals("entity-remove")) {
+            mobRemovalApprovals.remove(key);
+            String operation=options.remove("operation");
+            if (!options.isEmpty() || operation==null || !operation.matches("[1-9][0-9]{0,17}"))
+                throw new IllegalArgumentException("Use /world audit entity-remove operation:<id> [world:<name>].");
+            var rows=store.entities(world.getUID(),null,null,captureSince(world),Long.parseLong(operation),1);
+            if (rows.size()!=1) throw new IllegalArgumentException("No spawn in this recording session matches that operation.");
+            var row=rows.getFirst();
+            var witness=mobRemoval.match(world,row);
+            if (witness==null) throw new IllegalArgumentException("Only an unchanged, live adult cow or pig from a witnessed command or spawn egg in the last 30 seconds can be removed.");
+            if (mobRemovalApprovals.size()>=128) mobRemovalApprovals.clear();
+            UUID nonce=UUID.randomUUID();
+            mobRemovalApprovals.put(key,new MobRemovalApproval(row,witness,nonce));
+            ctx.info("Mob removal preview: "+row.kind()+" "+row.entity()+". No drops. The journal cannot respawn it.");
+            String command="/world audit entity-confirm world:"+world.getName()+" preview:"+nonce;
+            if (player!=null && linkable(world)) player.sendMessage(auditLink("[Remove exact mob]",ChatMenuStyle.ACTION_WARNING,command,"Remove only the listed entity without drops"));
+            else ctx.info("Review, then "+command);
+            return;
+        }
+        String token=options.remove("preview");
+        var saved=mobRemovalApprovals.get(key);
+        if (!options.isEmpty() || saved==null || !saved.token().toString().equals(token))
+            throw new IllegalArgumentException("Review the latest mob removal preview first.");
+        mobRemovalApprovals.remove(key);
+        try (var permit=externalQueue.tryRollback(world.getUID())) {
+            if (permit==null) throw new IllegalArgumentException("FAWE is still writing in this world. Preview again later.");
+            flush();
+            requireRecoveryPermission(ctx,world);
+            if (store.recovery(world.getUID())!=null) throw new IllegalArgumentException("Review unfinished rollback before removing a mob.");
+            var row=saved.spawn();
+            if (!saved.witness().equals(mobRemoval.match(world,row)))
+                throw new IllegalArgumentException("That mob changed, left the world or is no longer live. Nothing was removed.");
+            var entity=Bukkit.getEntity(row.entity());
+            if (entity==null) throw new IllegalArgumentException("That mob is no longer loaded.");
+            var at=entity.getLocation();
+            UUID actor=player==null?null:player.getUniqueId();
+            var proof="spawn #"+row.operation()+", exact snapshot SHA-256 "+saved.witness().digest();
+            long now=System.currentTimeMillis();
+            store.appendEntities(List.of(new JournalEntityAudit.Entry(0,row.world(),now,at.getBlockX(),at.getBlockY(),
+                at.getBlockZ(),row.entity(),row.kind(),"entity-remove-intent",proof,ctx.getSenderName(),actor,
+                player==null?null:player.getGameMode().name())));
+            mobRemoval.forget(row.entity());
+            entity.remove();
+            if (entity.isValid() && !entity.isDead()) throw new IllegalStateException("Mob removal did not complete. The intent remains in audit history; it will not be retried.");
+            store.appendEntities(List.of(new JournalEntityAudit.Entry(0,row.world(),now,at.getBlockX(),at.getBlockY(),
+                at.getBlockZ(),row.entity(),row.kind(),"entity-remove-complete",proof,ctx.getSenderName(),actor,
+                player==null?null:player.getGameMode().name())));
+            ctx.info("Removed only "+row.kind()+" "+row.entity()+" without drops. Audit saved the removal.");
+        }
+    }
+
     private static String entitySummary(JournalEntityAudit.Entry entry) {
         return "#"+entry.operation()+" "+shortData(entry.kind())+" "
-            +(entry.action().equals("entity-spawn") ? "spawned" : "died")+" @ "+entry.x()+","+entry.y()+","+entry.z()
+            +(switch(entry.action()) {
+                case "entity-spawn" -> "spawned"; case "entity-death" -> "died";
+                case "entity-remove-intent" -> "removal intended"; case "entity-remove-complete" -> "removed";
+                default -> entry.action();
+            })+" @ "+entry.x()+","+entry.y()+","+entry.z()
             +(entry.actor()==null ? "" : " ("+entry.actor()+")");
     }
 

@@ -32,8 +32,23 @@ rollback row count is not evidence that the blocks were restored.
 | Survival player ↔ single chest number-key swap | Not compared for this player inventory case | Paper's real packet handler with an embedded player performed a number-key swap; journal preview and confirm restored both named stacks exactly and left an unrelated slot unchanged. Offhand was tested separately below |
 | FAWE same-shape styled literal sign paste | Not compared for styled FAWE tiles | Native FAWE/SQLite preview and confirm restored nested literal text, named and RGB colours, explicit decorations, both faces, dye, glow and wax. Interactive/filter differences and unknown styles remain blocked |
 | Exact hotbar or offhand chest swaps, including an empty slot | Not compared for this player inventory case | Actual native packet handling and SQLite preview/confirm restored five occupied/empty slot variants, preserving exact named items and unrelated slots |
-| Deliberate mob spawn and observed death | CoreProtect includes entity history and some entity restoration | Native Paper entity audit found one egg-reason cow spawn and its later death under the same UUID, ignoring a natural-spawn decoy. This is lookup-only |
+| Deliberate mob spawn and observed death | CoreProtect includes entity history and some entity restoration | Native Paper entity audit found one egg-reason cow spawn and its later death under the same UUID, ignoring a natural-spawn decoy. See the separate bounded removal command below |
 | Whole stack picked up from one chest and returned to an empty slot on normal close | Not compared for this specific cursor lifecycle | Actual Paper menu packets and SQLite confirmation restored the exact named stack. Merges, intervening clicks, and plugin-triggered close all remained audit-only |
+
+## Removing a witnessed mob spawn
+
+An admin can preview one audit operation with
+`/world audit entity-remove operation:<id> [world:<name>]` and confirm with
+the link in chat. Paper 26.3-273 fixtures remove only the exact original
+cow or pig after a 40-tick review delay, preserve an identical nearby animal,
+produce no drops, and reject a named change without removing the animal.
+The audit stores an intent before removal and records whether it completed.
+This does not constitute crash-atomic recovery or a CoreProtect mob parity test.
+
+The command is limited to a witnessed command/egg spawn of an otherwise
+unchanged, live adult cow or pig in its original block within 30 seconds.
+Changing worlds, unloading, changing the animal, or losing proof causes
+refusal. No dead animal is respawned.
 
 ## Not yet ready
 

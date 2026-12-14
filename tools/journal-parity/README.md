@@ -97,6 +97,11 @@ from the plugin source sets and are not production plugins.
 - `StemcraftMobAuditReference` checks Paper spawn and death events for
   one UUID, a natural-spawn decoy, and separate entity/block lookups.
 
+- `StemcraftMobRemovalReference` previews and removes one fresh, unchanged
+  cow after 40 ticks; repeat with `-Djournal.mob.pig=true` for a pig. Both
+  require a new disposable world, and check that an identical nearby animal
+  and a renamed target survive and that no drops were produced.
+
 - `SurvivalDropLoopback` and `CoreProtectSurvivalDropReference` use the
   actual Paper Survival block-break path with an embedded player. The
   reference leaves the original cobblestone drop; STEMCraft reclaims it
