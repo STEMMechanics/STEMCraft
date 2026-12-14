@@ -11,9 +11,18 @@ import java.util.UUID;
 
 final class JournalStore {
     record Change(int x, int y, int z, String before, String after, byte[] beforeItems, byte[] afterItems, boolean reversible) {}
-    record Entry(long id, long operation, UUID world, long time, String actor, String mode, String action, Change change) {}
+    record Entry(long id, long operation, UUID world, long time, String actor, String mode, String action, Change change,
+                 UUID waterCause) {
+        Entry(long id,long operation,UUID world,long time,String actor,String mode,String action,Change change) {
+            this(id,operation,world,time,actor,mode,action,change,null);
+        }
+    }
     record Filter(UUID world, Long from, Long until, String player, String mode, Integer x, Integer y, Integer z,
-                  String action, Long operation) {
+                  String action, Long operation, UUID waterCause) {
+        Filter(UUID world, Long from, Long until, String player, String mode, Integer x, Integer y, Integer z,
+               String action, Long operation) {
+            this(world,from,until,player,mode,x,y,z,action,operation,null);
+        }
         Filter(UUID world, Long from, Long until, String player, String mode, Integer x, Integer y, Integer z) {
             this(world,from,until,player,mode,x,y,z,null,null);
         }
@@ -28,6 +37,8 @@ final class JournalStore {
                 s.execute("CREATE TABLE IF NOT EXISTS world_journal_operations(id INTEGER PRIMARY KEY AUTOINCREMENT, world TEXT NOT NULL, stamp INTEGER NOT NULL, actor TEXT, actor_uuid TEXT, mode TEXT, action TEXT NOT NULL)");
                 s.execute("CREATE TABLE IF NOT EXISTS world_journal_changes(id INTEGER PRIMARY KEY AUTOINCREMENT, op INTEGER NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL, before_data TEXT NOT NULL, after_data TEXT NOT NULL, before_items BLOB, after_items BLOB, reversible INTEGER NOT NULL)");
                 s.execute("CREATE INDEX IF NOT EXISTS world_journal_world_time ON world_journal_operations(world,stamp,id)");
+                s.execute("CREATE TABLE IF NOT EXISTS world_journal_water_causes(op INTEGER PRIMARY KEY, cause TEXT NOT NULL)");
+                s.execute("CREATE INDEX IF NOT EXISTS world_journal_water_chain ON world_journal_water_causes(cause,op)");
                 s.execute("CREATE INDEX IF NOT EXISTS world_journal_op ON world_journal_changes(op)");
                 s.execute("CREATE INDEX IF NOT EXISTS world_journal_position ON world_journal_changes(x,y,z,op)");
                 s.execute("CREATE TABLE IF NOT EXISTS world_journal_checkpoints(world TEXT NOT NULL, name TEXT NOT NULL, op INTEGER NOT NULL, stamp INTEGER NOT NULL, PRIMARY KEY(world,name))");
@@ -35,15 +46,25 @@ final class JournalStore {
         });
     }
 
-    record PendingOperation(UUID world,long time,String actor,UUID actorId,String mode,String action,List<Change> changes) {}
+    record PendingOperation(UUID world,long time,String actor,UUID actorId,String mode,String action,List<Change> changes,
+                            UUID waterCause) {
+        PendingOperation(UUID world,long time,String actor,UUID actorId,String mode,String action,List<Change> changes) {
+            this(world,time,actor,actorId,mode,action,changes,null);
+        }
+    }
     void appendBatch(List<PendingOperation> operations) {
         if (operations.isEmpty()) return;
         transaction(c -> {
             for (var operation: operations) append(c,operation.world(),operation.time(),operation.actor(),
-                operation.actorId(),operation.mode(),operation.action(),operation.changes());
+                operation.actorId(),operation.mode(),operation.action(),operation.changes(),operation.waterCause());
         });
     }
     void append(java.sql.Connection c, UUID world,long time,String actor,UUID actorId,String mode,String action,List<Change> changes) throws SQLException {
+        append(c,world,time,actor,actorId,mode,action,changes,null);
+    }
+
+    private void append(java.sql.Connection c, UUID world,long time,String actor,UUID actorId,String mode,String action,
+                        List<Change> changes,UUID waterCause) throws SQLException {
             try (var s = c.prepareStatement("INSERT INTO world_journal_operations(world,stamp,actor,actor_uuid,mode,action) VALUES(?,?,?,?,?,?)")) {
                 s.setString(1, world.toString());
                 s.setLong(2, time);
@@ -57,6 +78,13 @@ final class JournalStore {
             try (var s = c.createStatement(); var r = s.executeQuery("SELECT last_insert_rowid()")) {
                 if (!r.next()) throw new SQLException("Missing journal operation ID");
                 operation = r.getLong(1);
+            }
+            if (waterCause!=null) {
+                try (var s=c.prepareStatement("INSERT INTO world_journal_water_causes(op,cause) VALUES(?,?)")) {
+                    s.setLong(1,operation);
+                    s.setString(2,waterCause.toString());
+                    s.executeUpdate();
+                }
             }
             try (var s = c.prepareStatement("INSERT INTO world_journal_changes(op,x,y,z,before_data,after_data,before_items,after_items,reversible) VALUES(?,?,?,?,?,?,?,?,?)")) {
                 for (var change : changes) {
@@ -77,7 +105,7 @@ final class JournalStore {
 
     List<Entry> find(Filter f, long after, int limit) {
         List<Entry> entries = new ArrayList<>();
-        var sql = new StringBuilder("SELECT b.id,o.id,o.world,o.stamp,o.actor,o.mode,o.action,b.x,b.y,b.z,b.before_data,b.after_data,b.before_items,b.after_items,b.reversible FROM world_journal_changes b JOIN world_journal_operations o ON b.op=o.id WHERE o.world=? AND o.id>?");
+        var sql = new StringBuilder("SELECT b.id,o.id,o.world,o.stamp,o.actor,o.mode,o.action,b.x,b.y,b.z,b.before_data,b.after_data,b.before_items,b.after_items,b.reversible,w.cause FROM world_journal_changes b JOIN world_journal_operations o ON b.op=o.id LEFT JOIN world_journal_water_causes w ON w.op=o.id WHERE o.world=? AND o.id>?");
         List<Object> args = new ArrayList<>(List.of(f.world().toString(), after));
         add(sql, args, "o.stamp>=?", f.from());
         add(sql, args, "o.stamp<=?", f.until());
@@ -86,15 +114,19 @@ final class JournalStore {
         add(sql, args, "o.mode=?", f.mode());
         add(sql, args, "o.action=?", f.action());
         add(sql, args, "o.id=?", f.operation());
+        add(sql, args, "w.cause=?", f.waterCause()==null ? null : f.waterCause().toString());
         add(sql, args, "b.x=?", f.x()); add(sql, args, "b.y=?", f.y()); add(sql, args, "b.z=?", f.z());
         args.add(limit);
         transaction(c -> {
             try (var s = c.prepareStatement(sql + " ORDER BY b.id DESC LIMIT ?")) {
                 bind(s, args);
                 try (var r = s.executeQuery()) {
-                    while (r.next()) entries.add(new Entry(r.getLong(1),r.getLong(2),UUID.fromString(r.getString(3)),
+                    while (r.next()) {
+                        String waterCause=r.getString(16);
+                        entries.add(new Entry(r.getLong(1),r.getLong(2),UUID.fromString(r.getString(3)),
                         r.getLong(4),r.getString(5),r.getString(6),r.getString(7),new Change(r.getInt(8),r.getInt(9),r.getInt(10),
-                        r.getString(11),r.getString(12),r.getBytes(13),r.getBytes(14),r.getBoolean(15))));
+                        r.getString(11),r.getString(12),r.getBytes(13),r.getBytes(14),r.getBoolean(15)),waterCause==null ? null : UUID.fromString(waterCause)));
+                    }
                 }
             }
         });
@@ -144,6 +176,7 @@ final class JournalStore {
                     p.setLong(1,cutoff);
                     p.executeUpdate();
                 }
+                s.executeUpdate("DELETE FROM world_journal_water_causes WHERE op IN (SELECT id FROM journal_expired_ids)");
                 s.executeUpdate("DELETE FROM world_journal_changes WHERE op IN (SELECT id FROM journal_expired_ids)");
                 s.executeUpdate("DELETE FROM world_journal_operations WHERE id IN (SELECT id FROM journal_expired_ids)");
             }

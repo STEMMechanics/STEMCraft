@@ -45,9 +45,13 @@ final class JournalRollbackExecutor {
      * The recovery record is the only source of truth after a process or database failure.
      */
     static void apply(UUID intent, Plan plan, WorldAccess world, Journal journal) {
+        apply(intent,plan,world,journal,MAX_CHANGES);
+    }
+
+    static void apply(UUID intent, Plan plan, WorldAccess world, Journal journal, int limit) {
         Objects.requireNonNull(intent, "intent");
-        if (plan.changes().isEmpty() || plan.changes().size() > MAX_CHANGES)
-            throw new IllegalArgumentException("Rollback requires 1–" + MAX_CHANGES + " verified changes.");
+        if (limit<1 || limit>JournalWaterRollback.MAX_CELLS || plan.changes().isEmpty() || plan.changes().size()>limit)
+            throw new IllegalArgumentException("Rollback requires 1–" + limit + " verified changes.");
 
         var scope = plan.changes().getFirst().cell().world();
         var distinct = new HashSet<Cell>();

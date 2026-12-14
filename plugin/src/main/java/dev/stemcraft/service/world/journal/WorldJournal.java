@@ -58,6 +58,10 @@ public final class WorldJournal {
     private record ApprovedRollback(JournalStore.Filter filter,long after,boolean strict,long expires,
                                     JournalRollbackPlanner.Plan plan) {}
     private final Map<ApprovalKey,ApprovedRollback> approvals = new HashMap<>();
+    private record ApprovedWater(UUID cause,long expires,JournalRollbackPlanner.Plan plan) {}
+    private final Map<ApprovalKey,ApprovedWater> waterApprovals=new HashMap<>();
+    private static final int WATER_HISTORY_LIMIT=4096;
+
     private boolean failed;
     private boolean queued;
     private int queuedCells;
@@ -79,7 +83,8 @@ public final class WorldJournal {
             this.stroke=stroke; this.before=before; this.time=time; this.extending=extending;
         }
     }
-    private record Observation(String actor,UUID actorId,String mode,String action,long time,List<Snapshot> snapshots) {}
+    private record Observation(String actor,UUID actorId,String mode,String action,long time,List<Snapshot> snapshots,
+                               UUID waterCause) {}
     public WorldJournal(STEMCraftAPI api) { this.api=api; store=new JournalStore(api); }
 
     public void start() {
@@ -128,8 +133,14 @@ public final class WorldJournal {
         events.register(BlockIgniteEvent.class,e -> observe(e.getPlayer(),"ignite",List.of(e.getBlock().getState())),EventPriority.MONITOR,true);
         events.register(BlockFromToEvent.class,this::waterFlow,EventPriority.MONITOR,true);
         events.register(FluidLevelChangeEvent.class,e -> {
-            if (e.getNewData().getMaterial()!=Material.WATER) waterOrigins.forget(waterCell(e.getBlock()));
-            block("fluid-level",e.getBlock());
+            var target=e.getBlock();
+            var origin=waterOrigins.at(waterCell(target),System.currentTimeMillis());
+            var next=e.getNewData().getMaterial();
+            if (next!=Material.WATER && !next.isAir()) {
+                waterOrigins.forget(waterCell(target));
+                origin=null;
+            }
+            observeWater(origin,"fluid-level",target);
         },EventPriority.MONITOR,true);
         events.register(SpongeAbsorbEvent.class,e -> observe(null,"sponge",e.getBlocks().stream()
             .map(s -> s.getBlock().getState()).toList()),EventPriority.MONITOR,true);
@@ -152,9 +163,12 @@ public final class WorldJournal {
         events.register(PlayerBucketEmptyEvent.class,e -> {
             Block target=e.getBlock();
             boolean fresh=target.getType().isAir();
-            observe(e.getPlayer(),"bucket-empty",List.of(target.getState()));
-            if (ready && !failed && matches(target.getWorld()) && fresh && e.getBucket()==Material.WATER_BUCKET)
-                waterOrigins.bucket(waterCell(target),waterActor(e.getPlayer()),System.currentTimeMillis());
+            var actor=waterActor(e.getPlayer());
+            var targetCell=waterCell(target);
+            waterOrigins.forget(targetCell);
+            var origin=ready && !failed && matches(target.getWorld()) && fresh && e.getBucket()==Material.WATER_BUCKET
+                ? waterOrigins.bucket(targetCell,actor,System.currentTimeMillis()) : null;
+            observeAttributed(actor,"bucket-empty",List.of(target.getState()),origin==null ? null : origin.chain());
         },EventPriority.MONITOR,true);
         events.register(InventoryClickEvent.class,e -> observe(e.getWhoClicked() instanceof Player p ? p : null,
             "container-click", inventory(e.getView().getTopInventory())),EventPriority.MONITOR,true);
@@ -183,6 +197,7 @@ public final class WorldJournal {
         ready=false;
         api.tasks().cancel(EXTERNAL_TASK);
         approvals.clear();
+        waterApprovals.clear();
         waterOrigins.clear();
         api.tasks().cancel(MAINTENANCE);
     }
@@ -218,7 +233,7 @@ public final class WorldJournal {
                         before.items(),after.items(),reversible));
                 }
                 if (!changes.isEmpty()) operations.add(new JournalStore.PendingOperation(event.snapshots().getFirst().cell().world(),
-                    event.time(),event.actor(),event.actorId(),event.mode(),event.action(),changes));
+                    event.time(),event.actor(),event.actorId(),event.mode(),event.action(),changes,event.waterCause()));
             }
             var ordered=new ArrayList<>(operations.reversed());
             for (var batch:outside) {
@@ -353,18 +368,23 @@ public final class WorldJournal {
         var source=event.getBlock();
         var target=event.getToBlock();
         if (!ready || failed || !matches(target.getWorld())) return;
-        JournalWaterOrigins.Actor attributed=null;
+        JournalWaterOrigins.Origin attributed=null;
+        long now=System.currentTimeMillis();
         if (source.getType()==Material.WATER && target.getType().isAir()) {
-            attributed=waterOrigins.flow(waterCell(source),waterCell(target),System.currentTimeMillis());
-        } else if (target.getType()!=Material.WATER) {
-            waterOrigins.forget(waterCell(target));
+            attributed=waterOrigins.flowOrigin(waterCell(source),waterCell(target),now);
+        } else {
+            waterOrigins.boundary(waterCell(source),waterCell(target),now);
         }
-        observeAttributed(attributed,"flow",List.of(target.getState()));
+        observeWater(attributed,"flow",target);
+    }
+    private void observeWater(JournalWaterOrigins.Origin origin,String action,Block target) {
+        observeAttributed(origin==null ? null : origin.actor(),action,List.of(target.getState()),
+            origin==null ? null : origin.chain());
     }
     private void observe(Player actor,String action,List<BlockState> states) {
-        observeAttributed(actor==null ? null : waterActor(actor),action,states);
+        observeAttributed(actor==null ? null : waterActor(actor),action,states,null);
     }
-    private void observeAttributed(JournalWaterOrigins.Actor actor,String action,List<BlockState> states) {
+    private void observeAttributed(JournalWaterOrigins.Actor actor,String action,List<BlockState> states,UUID waterCause) {
         if (!ready || failed || states.isEmpty() || !matches(states.getFirst().getWorld())) return;
         if (queuedCells+states.size()>MAX_CELLS_PER_TICK) {
             failure("Journal observation limit exceeded. Capture is paused until restart.",new IllegalStateException("Journal tick too large."));
@@ -375,7 +395,7 @@ public final class WorldJournal {
             for (BlockState state: states) {
                 if (!state.getWorld().equals(states.getFirst().getWorld())) throw new IllegalStateException("Cross-world observation.");
                 var entry=snapshot(state);
-                if (!"flow".equals(action) && !"fluid-level".equals(action))
+                if (waterCause==null && !"flow".equals(action) && !"fluid-level".equals(action))
                     waterOrigins.forget(new JournalWaterOrigins.Cell(entry.cell().world(),entry.cell().x(),entry.cell().y(),entry.cell().z()));
                 distinct.putIfAbsent(entry.cell(),entry);
             }
@@ -385,7 +405,7 @@ public final class WorldJournal {
             queuedCells+=batch.size();
             batch.forEach(s -> observed.merge(s.cell(),1,Integer::sum));
             pending.add(new Observation(actor==null ? null : actor.name(),actor==null ? null : actor.id(),
-                actor==null ? null : actor.gameMode(),action,System.currentTimeMillis(),batch));
+                actor==null ? null : actor.gameMode(),action,System.currentTimeMillis(),batch,waterCause));
             if (!queued) { queued=true; api.tasks().runLater(1,this::flush); }
         } catch (RuntimeException e) { failure("Journal could not capture a starting state.",e); }
     }
@@ -426,7 +446,15 @@ public final class WorldJournal {
             if (world==null) throw new IllegalArgumentException("Specify a loaded world using world:<name>.");
             if (!record && action.equals("confirm")) {
                 if (!options.isEmpty()) throw new IllegalArgumentException("Confirm takes only the world filter.");
-                confirm(ctx,world,player);
+                if (waterApprovals.containsKey(approvalKey(player,world))) confirmWater(ctx,world,player);
+                else confirm(ctx,world,player);
+                return;
+            }
+            if (!record && action.equals("water")) {
+                String raw=options.remove("operation");
+                if (!options.isEmpty() || raw==null || !raw.matches("[1-9][0-9]{0,17}"))
+                    throw new IllegalArgumentException("Use /world audit water operation:<number> [world:<name>].");
+                previewWater(ctx,world,player,Long.parseLong(raw));
                 return;
             }
             if (record) {
@@ -454,7 +482,7 @@ public final class WorldJournal {
                             throw new IllegalArgumentException("You cannot release journal checkpoints.");
                         if (checkpoint==null) throw new IllegalArgumentException("Use /world record release <name> [world:<name>].");
                         boolean released=store.release(world.getUID(),checkpoint);
-                        if (released) approvals.keySet().removeIf(key -> key.world().equals(world.getUID()));
+                                if (released) approvals.keySet().removeIf(key -> key.world().equals(world.getUID()));
                         ctx.info(released ? "Released " + checkpoint + "; normal retention now applies." : "Checkpoint not found.");
                     }
                     case "rewind" -> {
@@ -504,7 +532,7 @@ public final class WorldJournal {
                 var c=row.change();
                 ctx.info(Instant.ofEpochMilli(row.time()) + " " + (row.actor()==null ? "Unattributed" : row.actor())
                     + (row.mode()==null ? "" : " (" + row.mode().toLowerCase(Locale.ROOT) + ")") + " " + row.action()
-                    + " #" + row.operation() + " at " + c.x()+","+c.y()+","+c.z()+": "+ c.before()+" to "+c.after()
+                    + " #" + row.operation() + (row.waterCause()!=null ? " [water chain]" : "") + " at " + c.x()+","+c.y()+","+c.z()+": "+ c.before()+" to "+c.after()
                     + (Arrays.equals(c.beforeItems(),c.afterItems()) ? "" : " (contents changed)"));
             }
             if (rows.size()>QUERY_LIMIT) ctx.info("Showing newest " + QUERY_LIMIT + " changes. Narrow with since:, until:, player: or gamemode:.");
@@ -524,6 +552,7 @@ public final class WorldJournal {
                          long since,boolean strict) {
         var key=approvalKey(player,world);
         approvals.remove(key);
+        waterApprovals.remove(key);
         var plan=plan(world,filter,after);
         ctx.info("Journal preview: " + plan.changes().size() + " block positions to restore; " + plan.skippedOperations().size()
             + " operations skipped because the state could not be safely changed.");
@@ -566,6 +595,76 @@ public final class WorldJournal {
         return externalHookFailed || externalGaps.contains(world.getUID()) || hasExternalEditor
             || Bukkit.getPluginManager().isPluginEnabled("WorldEdit")
             || Bukkit.getPluginManager().isPluginEnabled("FastAsyncWorldEdit");
+    }
+
+    private void previewWater(CommandContext ctx,World world,Player player,long operation) {
+        var key=approvalKey(player,world);
+        approvals.remove(key);
+        waterApprovals.remove(key);
+        var seed=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,null,null,null,null,operation),0,1);
+        if (seed.isEmpty() || seed.getFirst().waterCause()==null)
+            throw new IllegalArgumentException("That operation is not linked to an observed bucket spill.");
+        UUID cause=seed.getFirst().waterCause();
+        var plan=planWater(world,cause);
+        if (plan.changes().isEmpty()) {
+            ctx.info("Nothing to drain: the observed spill is already dry.");
+            return;
+        }
+        ctx.info("Water rollback preview: drain " + plan.changes().size()
+            + " positions from one observed bucket spill, restoring their original air states.");
+        if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback")
+            || externalApplyBlocked(world) || pistonApplyBlocked(world)) {
+            ctx.info("Preview only. Rollback is disabled or this world has unverified external or piston activity.");
+            return;
+        }
+        long now=System.currentTimeMillis();
+        waterApprovals.values().removeIf(approval -> approval.expires()<now);
+        if (waterApprovals.size()>=32) throw new IllegalStateException("Too many open spill previews.");
+        waterApprovals.put(key,new ApprovedWater(cause,now+300_000L,plan));
+        var positions=plan.changes().stream().map(JournalRollbackPlanner.Change::cell).toList();
+        int minX=positions.stream().mapToInt(JournalRollbackPlanner.Cell::x).min().orElseThrow();
+        int minY=positions.stream().mapToInt(JournalRollbackPlanner.Cell::y).min().orElseThrow();
+        int minZ=positions.stream().mapToInt(JournalRollbackPlanner.Cell::z).min().orElseThrow();
+        int maxX=positions.stream().mapToInt(JournalRollbackPlanner.Cell::x).max().orElseThrow();
+        int maxY=positions.stream().mapToInt(JournalRollbackPlanner.Cell::y).max().orElseThrow();
+        int maxZ=positions.stream().mapToInt(JournalRollbackPlanner.Cell::z).max().orElseThrow();
+        ctx.info("Bounds: "+minX+","+minY+","+minZ+" to "+maxX+","+maxY+","+maxZ
+            + ". Use /world audit confirm world:"+world.getName()+" within five minutes.");
+    }
+
+    private void confirmWater(CommandContext ctx,World world,Player player) {
+        var saved=waterApprovals.remove(approvalKey(player,world));
+        if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback")
+            || saved==null || saved.expires()<System.currentTimeMillis())
+            throw new IllegalArgumentException("There is no current water rollback preview for you in this world.");
+        if (externalApplyBlocked(world) || pistonApplyBlocked(world))
+            throw new IllegalArgumentException("Apply is unavailable while this world's coverage is incomplete.");
+        var current=planWater(world,saved.cause());
+        if (!saved.plan().equals(current)) throw new IllegalArgumentException("The spill changed. Review a fresh preview.");
+        new JournalWaterRollback(world).apply(api,store,current,ctx.getSenderName(),
+            player==null ? null : player.getUniqueId(),player==null ? null : player.getGameMode().name());
+        ctx.info("Drained "+current.changes().size()+" recorded wet positions. No bucket was returned.");
+    }
+
+    private JournalRollbackPlanner.Plan planWater(World world,UUID cause) {
+        if (failed || !matches(world) || !waterOrigins.complete(cause))
+            throw new IllegalArgumentException("This spill mixed with other water, has an unobserved change, or capture is paused.");
+        var chain=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,null,null,null,null,null,cause),
+            0,WATER_HISTORY_LIMIT+1);
+        if (chain.isEmpty() || chain.size()>WATER_HISTORY_LIMIT)
+            throw new IllegalArgumentException("The spill history is missing or too large.");
+        if (chain.stream().mapToLong(JournalStore.Entry::time).min().orElseThrow()<captureStarted)
+            throw new IllegalArgumentException("This spill predates the current recording session.");
+        long earliest=chain.stream().mapToLong(JournalStore.Entry::operation).min().orElseThrow();
+        var newer=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,null,null,null),
+            earliest-1,WATER_HISTORY_LIMIT+1);
+        if (newer.size()>WATER_HISTORY_LIMIT)
+            throw new IllegalArgumentException("Too much intervening history to verify the entire spill.");
+        var access=new JournalWaterRollback(world);
+        var plan=JournalWaterRollback.plan(chain,newer,cause,access::read);
+        if (!access.closedBoundary(plan))
+            throw new IllegalArgumentException("The spill touches water outside the recorded area or an unloaded chunk.");
+        return plan;
     }
 
     private void confirm(CommandContext ctx,World world,Player player) {

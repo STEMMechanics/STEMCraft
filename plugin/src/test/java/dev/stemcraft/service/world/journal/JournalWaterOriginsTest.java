@@ -22,12 +22,14 @@ class JournalWaterOriginsTest {
 
     @Test void mixedSourcesNeverGetCreditedToEitherPlayer() {
         var trace=new JournalWaterOrigins();
-        trace.bucket(cell(1),ALEX,10);
-        trace.bucket(cell(3),EVE,11);
+        var first=trace.bucket(cell(1),ALEX,10);
+        var second=trace.bucket(cell(3),EVE,11);
         assertEquals(ALEX,trace.flow(cell(1),cell(2),500));
         assertNull(trace.flow(cell(3),cell(2),501));
         assertNull(trace.flow(cell(1),cell(2),502));
         assertNull(trace.flow(cell(2),cell(4),503));
+        assertFalse(trace.complete(first.chain()));
+        assertFalse(trace.complete(second.chain()));
     }
 
     @Test void unobservedWaterCrossWorldChangesAndReplacementsClearOwnership() {
@@ -38,6 +40,16 @@ class JournalWaterOriginsTest {
         trace.forget(cell(1));
         assertNull(trace.flow(cell(1),cell(2),110));
         assertNull(trace.flow(other,cell(3),120));
+    }
+
+    @Test void bucketAndLevelObservationsShareAnIdButReplacingWaterInvalidatesIt() {
+        var trace=new JournalWaterOrigins();
+        var source=trace.bucket(cell(1),ALEX,100);
+        assertEquals(source.chain(),trace.flowOrigin(cell(1),cell(2),105).chain());
+        assertEquals(source.chain(),trace.at(cell(2),106).chain());
+        assertTrue(trace.complete(source.chain()));
+        trace.forget(cell(2));
+        assertFalse(trace.complete(source.chain()));
     }
 
     private static Cell cell(int x) { return new Cell(WORLD,x,62,3); }
