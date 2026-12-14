@@ -1409,6 +1409,7 @@ public final class WorldJournal {
             var proof=JournalTileSettlement.preview(api,store,world);
             recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,null,null,null,proof,null));
             ctx.info(proof.inventory() ? "Both containers match the saved result. Finish the audit without moving items."
+                : proof.door() ? "Both door positions match the saved result. Finish the audit without changing blocks."
                 : "The tiles match the saved result. Finish the audit without changing blocks.");
             label="[Finish recovery]";
             hover="Record the saved tile restoration and release the recovery lock";
@@ -1455,6 +1456,7 @@ public final class WorldJournal {
             JournalTileSettlement.reconcile(api,store,world,saved.tile(),ctx.getSenderName(),
                 player==null?null:player.getUniqueId(),player==null?null:player.getGameMode().name());
             ctx.info(saved.tile().inventory() ? "Container recovery recorded. Lock cleared; no items moved."
+                : saved.tile().door() ? "Door recovery recorded. Lock cleared; no blocks changed."
                 : "Tile recovery recorded. Lock cleared; no blocks changed.");
             return;
         }

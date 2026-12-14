@@ -15,12 +15,16 @@ import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.Cell;
 import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.Change;
 import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.Plan;
 
-/** Reconciles a saved supported block entity rollback without applying its data twice. */
+/** Reconciles a saved supported block entity or paired door rollback without applying its data twice. */
 final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
     private static final String TABLE="world_journal_recovery_verified_tiles";
     private static final String ACTION=JournalPlacementRollback.APPLIED_ACTION;
     record Receipt(UUID intent,UUID world,long time,String actor,UUID player,String mode) {}
-    record Candidate(Receipt receipt,JournalStore.Recovery recovery,boolean inventory) {}
+    enum Kind { TILE, CONTAINER, DOOR }
+    record Candidate(Receipt receipt,JournalStore.Recovery recovery,Kind kind) {
+        boolean inventory() { return kind==Kind.CONTAINER; }
+        boolean door() { return kind==Kind.DOOR; }
+    }
 
     private final STEMCraftAPI api;
     private final JournalStore store;
@@ -34,7 +38,7 @@ final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
     }
 
     @Override public void prepare(UUID id,Plan plan) {
-        if (!supported(plan)) throw new IllegalArgumentException("The tile result is not supported.");
+        if (!supported(plan)) throw new IllegalArgumentException("This block result is not supported.");
         new JournalRollbackIntents(api,world.getUID(),(c,ignored)->{}).prepare(id,plan);
     }
 
@@ -42,7 +46,7 @@ final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
         world.save(true);
         var access=new JournalPlacementRollback(world);
         if (plan.changes().stream().anyMatch(change->!change.replacement().equals(access.read(change.cell()))))
-            throw new IllegalStateException("The saved tile states changed. Recovery stays locked.");
+            throw new IllegalStateException("The saved block states changed. Recovery stays locked.");
         var receipt=new Receipt(id,world.getUID(),System.currentTimeMillis(),actor,player,mode);
         if (!api.database().transaction(c -> {
             try (var ddl=c.createStatement()) {
@@ -63,9 +67,30 @@ final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
     }
 
     static boolean supported(Plan plan) {
-        return !plan.changes().isEmpty() && plan.changes().size()<=JournalRollbackExecutor.MAX_CHANGES
-            && (plan.changes().stream().allMatch(change -> supported(change.expected(),change.replacement()))
-                || pairedContainers(plan.changes()));
+        return kind(plan.changes())!=null;
+    }
+
+    private static Kind kind(List<Change> changes) {
+        if (changes.isEmpty() || changes.size()>JournalRollbackExecutor.MAX_CHANGES) return null;
+        if (changes.stream().allMatch(change -> supported(change.expected(),change.replacement()))) return Kind.TILE;
+        if (pairedContainers(changes)) return Kind.CONTAINER;
+        if (pairedDoors(changes)) return Kind.DOOR;
+        return null;
+    }
+
+    private static boolean pairedDoors(List<Change> changes) {
+        if (changes.size()!=2 || changes.getFirst().cell().equals(changes.getLast().cell())) return false;
+        boolean restoring=door(changes.getFirst().replacement());
+        return changes.stream().allMatch(c -> restoring
+            ? JournalWaterRollback.air(c.expected()) && door(c.replacement())
+            : door(c.expected()) && JournalWaterRollback.air(c.replacement()))
+            && JournalBlockPair.complete(changes);
+    }
+
+    private static boolean door(String data) {
+        var shape=JournalBlockPair.shape(data);
+        // Beds have separate block-entity state, which this receipt does not verify.
+        return shape!=null && shape.hinge()!=null && !JournalInventoryState.hasInventory(data);
     }
 
     private static boolean pairedContainers(List<Change> changes) {
@@ -100,17 +125,17 @@ final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
         if (recovery==null || recovery.drops()!=0 || recovery.player()!=null || recovery.plainAfterOperation()!=null
             || recovery.cells().isEmpty() || recovery.cells().size()>JournalRollbackExecutor.MAX_CHANGES)
             throw new IllegalArgumentException("No supported saved block entity rollback. Recovery stays locked.");
-        boolean inventory=pairedContainers(recovery.cells().stream().map(row ->
+        var kind=kind(recovery.cells().stream().map(row ->
             new Change(new Cell(world.getUID(),row.x(),row.y(),row.z()),row.expected(),row.replacement())).toList());
-        if (!inventory && recovery.cells().stream().anyMatch(row->!supported(row.expected(),row.replacement())))
-            throw new IllegalArgumentException("The recovery does not describe a verified tile or conserved container pair.");
+        if (kind==null)
+            throw new IllegalArgumentException("The recovery does not describe a verified tile, container pair or door.");
         var receipt=receipt(api,world);
         if (receipt==null || !receipt.intent().equals(recovery.id()))
             throw new IllegalArgumentException("This tile rollback has no confirmed saved outcome. Recovery stays locked.");
         var access=new JournalPlacementRollback(world);
         if (recovery.cells().stream().anyMatch(row -> !row.replacement().equals(access.read(new Cell(world.getUID(),row.x(),row.y(),row.z())))))
-            throw new IllegalArgumentException("Restored tile data is unavailable or no longer matches the saved outcome.");
-        return new Candidate(receipt,recovery,inventory);
+            throw new IllegalArgumentException("Restored block data is unavailable or no longer matches the saved outcome.");
+        return new Candidate(receipt,recovery,kind);
     }
 
     static void reconcile(STEMCraftAPI api,JournalStore store,World world,Candidate expected,String admin,UUID user,String mode) {
@@ -121,7 +146,11 @@ final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
             if (!Objects.equals(r,read(c,world.getUID()))) throw new SQLException("The saved tile receipt changed.");
             store.append(c,r.world(),r.time(),r.actor(),r.player(),r.mode(),ACTION,expected.recovery().cells().stream().map(cell ->
                 change(cell.x(),cell.y(),cell.z(),cell.expected(),cell.replacement())).toList());
-            store.append(c,r.world(),System.currentTimeMillis(),admin,user,mode,expected.inventory()?"journal-container-reconciled":"journal-tile-reconciled",List.of());
+            store.append(c,r.world(),System.currentTimeMillis(),admin,user,mode,switch(expected.kind()) {
+                case TILE -> "journal-tile-reconciled";
+                case CONTAINER -> "journal-container-reconciled";
+                case DOOR -> "journal-door-reconciled";
+            },List.of());
             deleteReceipt(c,r.intent());
             try (var cells=c.prepareStatement("DELETE FROM world_journal_recovery_cells WHERE intent=?");
                  var header=c.prepareStatement("DELETE FROM world_journal_recovery WHERE id=? AND world=?")) {
