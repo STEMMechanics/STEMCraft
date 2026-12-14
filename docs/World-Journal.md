@@ -133,3 +133,9 @@ same recovery preview. It confirms the exact loaded result and finishes
 the database audit; it does not replay block physics or reclaim items
 again. If a previous attempt did not reach a verified save, the lock
 remains in place instead of guessing what happened.
+
+For an ordinary chest-to-hopper pull, the journal records the original
+physical source before the hopper temporarily presents the moving item in
+its source slot. A conserved pair can be previewed and reversed. If its
+result was saved but the audit write failed, a matching recovery receipt
+finishes the audit without changing either inventory again.

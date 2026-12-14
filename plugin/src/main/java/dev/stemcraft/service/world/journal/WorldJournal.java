@@ -90,6 +90,7 @@ public final class WorldJournal {
     private record ApprovedRollback(UUID id,JournalStore.Filter filter,long after,boolean strict,long expires,
                                     JournalRollbackPlanner.Plan plan) {}
     private final Map<ApprovalKey,ApprovedRollback> approvals = new HashMap<>();
+    private final JournalHopperWitness hopperWitness=new JournalHopperWitness();
     private final JournalInventoryTransfers playerTransfers;
     private record ApprovedInventory(UUID id,long expires,JournalInventoryTransfers.Verified checked) {}
     private final Map<ApprovalKey,ApprovedInventory> inventoryApprovals=new HashMap<>();
@@ -345,11 +346,20 @@ public final class WorldJournal {
         events.register(EntityPickupItemEvent.class,e -> {
             if (e.getEntity() instanceof Player player) playerTransfers.playerChanged(player.getUniqueId());
         },EventPriority.MONITOR,true);
-        events.register(InventoryMoveItemEvent.class,e -> {
-            var states=new ArrayList<>(inventory(e.getSource()));
-            states.addAll(inventory(e.getDestination()));
-            observe(null,"container-transfer",states);
+        events.register(HopperInventorySearchEvent.class,e -> {
+            if (e.getContainerType()==HopperInventorySearchEvent.ContainerType.SOURCE
+                && ready && !failed && matches(e.getBlock().getWorld())) hopperWitness.search(
+                    e,e.getInventory()==null || e.getInventory().isEmpty()?List.of():inventory(e.getInventory()),Bukkit.getCurrentTick());
         },EventPriority.MONITOR,true);
+        events.register(InventoryMoveItemEvent.class,e -> {
+            var source=inventory(e.getSource());
+            var destination=inventory(e.getDestination());
+            var early=hopperWitness.take(source,destination,e.getInitiator(),Bukkit.getCurrentTick());
+            if (e.isCancelled()) return;
+            var states=new ArrayList<>(early==null?source:List.of(early));
+            states.addAll(destination);
+            observe(null,"container-transfer",states);
+        },EventPriority.MONITOR,false);
         events.register(InventoryPickupItemEvent.class,e ->
             observe(null,"container-pickup",inventory(e.getInventory())),EventPriority.MONITOR,true);
         events.register(com.destroystokyo.paper.event.entity.EntityAddToWorldEvent.class,e -> {
@@ -1360,7 +1370,8 @@ public final class WorldJournal {
         } else if (recovery!=null && JournalTileSettlement.hasReceipt(api,world)) {
             var proof=JournalTileSettlement.preview(api,store,world);
             recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,null,null,null,proof,null));
-            ctx.info("The tiles match the saved result. Finish the audit without changing blocks.");
+            ctx.info(proof.inventory() ? "Both containers match the saved result. Finish the audit without moving items."
+                : "The tiles match the saved result. Finish the audit without changing blocks.");
             label="[Finish recovery]";
             hover="Record the saved tile restoration and release the recovery lock";
         } else {
@@ -1405,7 +1416,8 @@ public final class WorldJournal {
         if (saved.tile()!=null) {
             JournalTileSettlement.reconcile(api,store,world,saved.tile(),ctx.getSenderName(),
                 player==null?null:player.getUniqueId(),player==null?null:player.getGameMode().name());
-            ctx.info("Tile recovery recorded. Lock cleared; no blocks changed.");
+            ctx.info(saved.tile().inventory() ? "Container recovery recorded. Lock cleared; no items moved."
+                : "Tile recovery recorded. Lock cleared; no blocks changed.");
             return;
         }
         if (saved.environment()!=null) {
