@@ -33,8 +33,8 @@ Do not enable journal rollback on a live server until a disposable copy with the
 
 | Scenario | Verify |
 | --- | --- |
-| Doors and beds | Place, use, power, and break each half independently, including across a chunk edge. Both matching, loaded halves are captured for breaks; observed door interactions and power changes are logged. Paired rollback is not implemented. |
-| Buckets and water | Source placement, flow, waterlogged stairs, removals, and blocks washed away. Flow is not attributed to the bucket placer. Only simple isolated states can be applied. |
-| Vines and pistons | Natural spread, sticky and ordinary pistons in all directions, and moves across a chunk border. Journal apply does not reconstruct these operations. |
+| Doors and beds | Place, use, power, and break each half independently, including across a chunk edge. Both matching, loaded halves are captured for breaks; observed door interactions and power changes are logged. Apply is restricted to both matching, unoccupied halves of a recorded placement or Creative break. Check cancellation, support and recovery when one half changed. |
+| Buckets and water | Source placement, flow, waterlogged stairs, removals, and blocks washed away. Flow is not attributed to the bucket placer. Only isolated water placement and fluid states can be removed, without restoring a bucket. |
+| Vines and pistons | Natural spread, sticky and ordinary pistons in all directions, and moves across a chunk border. Only isolated new vine growth can be removed; piston movement still cannot be reconstructed. |
 | Chest and hopper | Transfer named items, let other players change either container, and simulate interrupted apply. Both endpoints must balance; no duplicate items or overwrite on conflict. |
 | WorldEdit and FAWE | Paste, set, undo, and large chunk writes on each installed version. Verify lookup results and coverage warnings. Apply remains preview-only alongside either editor. |

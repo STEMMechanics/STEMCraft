@@ -35,6 +35,9 @@ class JournalPlacementRollbackTest {
         assertTrue(JournalPlacementRollback.reversible(row("burn","minecraft:oak_planks","minecraft:fire[age=1]",true)));
         assertTrue(JournalPlacementRollback.reversible(row("flow","minecraft:air","minecraft:water[level=3]",true)));
         assertFalse(JournalPlacementRollback.reversible(row("fluid-level","minecraft:water[level=1]","minecraft:air",true)));
+        assertTrue(JournalPlacementRollback.reversible(row("bucket-empty","minecraft:air","minecraft:water[level=0]",true)));
+        assertFalse(JournalPlacementRollback.reversible(row("bucket-empty","minecraft:air","minecraft:lava[level=0]",true)));
+        assertTrue(JournalPlacementRollback.reversible(row("spread","minecraft:air","minecraft:vine[east=true]",true)));
         assertFalse(JournalPlacementRollback.reversible(row("burn","minecraft:chest","minecraft:air",true)));
     }
 

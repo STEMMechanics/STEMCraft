@@ -497,6 +497,8 @@ public final class WorldJournal {
             }
         }
         var plan=JournalRollbackPlanner.plan(edits,ids,live);
+        if (!JournalBlockPair.complete(plan.changes()))
+            throw new IllegalArgumentException("A door or bed is missing its matching half. No rollback was prepared.");
         boolean inventory=plan.changes().stream().anyMatch(change -> JournalInventoryState.hasInventory(change.expected())
             || JournalInventoryState.hasInventory(change.replacement()));
         if (!inventory) return plan;
