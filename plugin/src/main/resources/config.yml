@@ -50,8 +50,8 @@ worlds:
 
 # Opt in after reviewing scope and storage; legacy recording is unchanged.
 world-journal:
-  # Only isolated plain blocks placed into air; keep disabled until tested on a copy.
-  placement-rollback-enabled: false
+  # Keep rollback apply disabled until tested on a disposable world.
+  rollback-enabled: false
   enabled: false
   worlds: [survival, 'survival_*']
   retention-months: 4

@@ -12,7 +12,12 @@ import java.util.UUID;
 final class JournalStore {
     record Change(int x, int y, int z, String before, String after, byte[] beforeItems, byte[] afterItems, boolean reversible) {}
     record Entry(long id, long operation, UUID world, long time, String actor, String mode, String action, Change change) {}
-    record Filter(UUID world, Long from, Long until, String player, String mode, Integer x, Integer y, Integer z) {}
+    record Filter(UUID world, Long from, Long until, String player, String mode, Integer x, Integer y, Integer z,
+                  String action, Long operation) {
+        Filter(UUID world, Long from, Long until, String player, String mode, Integer x, Integer y, Integer z) {
+            this(world,from,until,player,mode,x,y,z,null,null);
+        }
+    }
     final STEMCraftAPI api;
 
     JournalStore(STEMCraftAPI api) { this.api = api; }
@@ -79,6 +84,8 @@ final class JournalStore {
         add(sql, args, "(lower(o.actor)=? OR o.actor_uuid=?)", f.player() == null ? null : f.player().toLowerCase(Locale.ROOT));
         if (f.player() != null) args.add(f.player().toLowerCase(Locale.ROOT));
         add(sql, args, "o.mode=?", f.mode());
+        add(sql, args, "o.action=?", f.action());
+        add(sql, args, "o.id=?", f.operation());
         add(sql, args, "b.x=?", f.x()); add(sql, args, "b.y=?", f.y()); add(sql, args, "b.z=?", f.z());
         args.add(limit);
         transaction(c -> {

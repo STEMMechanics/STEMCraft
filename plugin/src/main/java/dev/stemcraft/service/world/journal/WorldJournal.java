@@ -68,7 +68,7 @@ public final class WorldJournal {
         try {
             store.start();
             captureStarted = System.currentTimeMillis();
-            rollbackEnabled = config.getBoolean("world-journal.placement-rollback-enabled",false);
+            rollbackEnabled = config.getBoolean("world-journal.rollback-enabled",false);
             ready = true;
         } catch (IllegalStateException e) {
             api.messages().error("Journal could not start.",e);
@@ -142,8 +142,11 @@ public final class WorldJournal {
                     }
                     shadow.put(cell,before);
                     if (before.data().equals(after.data()) && Arrays.equals(before.items(),after.items())) continue;
-                    boolean reversible = !before.tile() && !after.tile() && observed.get(cell)==1
-                        && (event.action().equals("place") || event.action().equals("break"));
+                    boolean unambiguous = observed.get(cell)==1;
+                    boolean reversible = unambiguous && ((!before.tile() && !after.tile()
+                        && JournalPlacementRollback.observedBlockAction(event.action()))
+                        || (event.action().equals("container-transfer") && before.items()!=null
+                            && after.items()!=null && before.data().equals(after.data())));
                     changes.add(new JournalStore.Change(cell.x(),cell.y(),cell.z(),before.data(),after.data(),
                         before.items(),after.items(),reversible));
                 }
@@ -245,6 +248,8 @@ public final class WorldJournal {
                 if (!options.isEmpty()) throw new IllegalArgumentException("Checkpoints only take a name and world:<name>.");
                 switch (action) {
                     case "checkpoint" -> {
+                        if (!ctx.hasPermission("stemcraft.command.world.audit.rollback"))
+                            throw new IllegalArgumentException("You cannot create journal checkpoints.");
                         if (failed || !matches(world)) throw new IllegalArgumentException("Journal capture is not healthy for this world.");
                         if (checkpoint==null) throw new IllegalArgumentException("Use /world record checkpoint <name> [world:<name>].");
                         String name=checkpoint;
@@ -260,9 +265,12 @@ public final class WorldJournal {
                             : "Checkpoints: " + entries.stream().map(k -> k.name()+" ("+Instant.ofEpochMilli(k.time())+")").limit(15).toList());
                     }
                     case "release" -> {
+                        if (!ctx.hasPermission("stemcraft.command.world.audit.rollback"))
+                            throw new IllegalArgumentException("You cannot release journal checkpoints.");
                         if (checkpoint==null) throw new IllegalArgumentException("Use /world record release <name> [world:<name>].");
-                        ctx.info(store.release(world.getUID(),checkpoint) ? "Released " + checkpoint + "; normal retention now applies."
-                            : "Checkpoint not found.");
+                        boolean released=store.release(world.getUID(),checkpoint);
+                        if (released) approvals.keySet().removeIf(key -> key.world().equals(world.getUID()));
+                        ctx.info(released ? "Released " + checkpoint + "; normal retention now applies." : "Checkpoint not found.");
                     }
                     case "rewind" -> {
                         if (checkpoint==null) throw new IllegalArgumentException("Use /world record rewind <name> [world:<name>].");
@@ -282,12 +290,16 @@ public final class WorldJournal {
             String mode=options.remove("gamemode");
             if (mode!=null) mode=GameMode.valueOf(mode.toUpperCase(Locale.ROOT)).name();
             String since=options.remove("since"), until=options.remove("until");
+            String source=options.remove("action");
+            String operationId=options.remove("operation");
+            Long operation=operationId==null ? null : Long.valueOf(operationId);
+            if (operation!=null && operation<=0) throw new IllegalArgumentException("Choose a positive operation number from the audit log.");
             Long from= since==null ? null : time(since), to=until==null ? null : time(until);
             if (from!=null && to!=null && from>to) throw new IllegalArgumentException("The since time must precede the until time.");
             if (!options.isEmpty()) throw new IllegalArgumentException("Unknown filter: " + options.keySet().iterator().next());
             if (action.equals("rollback")) {
                 if (from==null) throw new IllegalArgumentException("A rollback preview requires an explicit since: timeframe.");
-                preview(ctx,world,player,new JournalStore.Filter(world.getUID(),from,to,actor,mode,null,null,null),0,from,false);
+                preview(ctx,world,player,new JournalStore.Filter(world.getUID(),from,to,actor,mode,null,null,null,source,operation),0,from,false);
                 return;
             }
             Block block=null;
@@ -297,14 +309,15 @@ public final class WorldJournal {
                 if (block==null) throw new IllegalArgumentException("Look at a block within 8 blocks and run /world audit inspect.");
             }
             var rows=store.find(new JournalStore.Filter(world.getUID(),from,to,actor,mode,
-                block==null ? null : block.getX(),block==null ? null : block.getY(),block==null ? null : block.getZ()),0,QUERY_LIMIT+1);
+                block==null ? null : block.getX(),block==null ? null : block.getY(),block==null ? null : block.getZ(),
+                source,operation),0,QUERY_LIMIT+1);
             ctx.info("World journal: " + world.getName() + (failed ? " (capture paused; history incomplete)" : ""));
             if (rows.isEmpty()) ctx.info("No matching recorded changes. Unlogged edits cannot be identified.");
             for (var row: rows.stream().limit(QUERY_LIMIT).toList()) {
                 var c=row.change();
                 ctx.info(Instant.ofEpochMilli(row.time()) + " " + (row.actor()==null ? "Unattributed" : row.actor())
                     + (row.mode()==null ? "" : " (" + row.mode().toLowerCase(Locale.ROOT) + ")") + " " + row.action()
-                    + " at " + c.x()+","+c.y()+","+c.z()+": "+ c.before()+" to "+c.after()
+                    + " #" + row.operation() + " at " + c.x()+","+c.y()+","+c.z()+": "+ c.before()+" to "+c.after()
                     + (Arrays.equals(c.beforeItems(),c.afterItems()) ? "" : " (contents changed)"));
             }
             if (rows.size()>QUERY_LIMIT) ctx.info("Showing newest " + QUERY_LIMIT + " changes. Narrow with since:, until:, player: or gamemode:.");
@@ -325,9 +338,9 @@ public final class WorldJournal {
         var key=approvalKey(player,world);
         approvals.remove(key);
         var plan=plan(world,filter,after);
-        ctx.info("Journal preview: " + plan.changes().size() + " plain blocks to remove; " + plan.skippedOperations().size()
+        ctx.info("Journal preview: " + plan.changes().size() + " block positions to restore; " + plan.skippedOperations().size()
             + " operations skipped because the state could not be safely changed.");
-        if (!rollbackEnabled || since < captureStarted || (strict && !plan.skippedOperations().isEmpty())
+        if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback") || since < captureStarted || (strict && !plan.skippedOperations().isEmpty())
             || plan.changes().isEmpty() || plan.changes().size()>JournalRollbackExecutor.MAX_CHANGES) {
             ctx.info("Preview only: apply is disabled, has no safe changes, exceeds the batch limit, "
                 + "or goes back before continuous capture began.");
@@ -346,20 +359,23 @@ public final class WorldJournal {
             + world.getName() + " within five minutes.");
         for (var change : plan.changes()) {
             var cell=change.cell();
-            ctx.info(cell.x()+","+cell.y()+","+cell.z()+" "+change.expected()+" → air");
+            var before=JournalInventoryState.decode(change.expected());
+            var afterState=JournalInventoryState.decode(change.replacement());
+            ctx.info(cell.x()+","+cell.y()+","+cell.z()+" "+ (before.items()!=null ? "contents of "+before.block()
+                : before.block()+" → "+afterState.block()));
         }
     }
 
     private void confirm(CommandContext ctx,World world,Player player) {
         var saved=approvals.remove(approvalKey(player,world));
-        if (!rollbackEnabled || saved==null || saved.expires()<System.currentTimeMillis())
+        if (!rollbackEnabled || !ctx.hasPermission("stemcraft.command.world.audit.rollback") || saved==null || saved.expires()<System.currentTimeMillis())
             throw new IllegalArgumentException("There is no current rollback preview for you in this world.");
         var live=plan(world,saved.filter(),saved.after());
         if (!saved.plan().equals(live) || (saved.strict() && !live.skippedOperations().isEmpty()))
             throw new IllegalArgumentException("The journal or current blocks changed. Review a fresh preview.");
         JournalPlacementRollback.apply(api,store,world,live,ctx.getSenderName(),player==null ? null : player.getUniqueId(),
             player==null ? null : player.getGameMode().name());
-        ctx.info("Removed " + live.changes().size() + " recorded placements. The journal saved this rollback.");
+        ctx.info("Restored " + live.changes().size() + " block positions. The journal saved this rollback.");
     }
 
     private JournalRollbackPlanner.Plan plan(World world,JournalStore.Filter filter,long after) {
@@ -375,19 +391,32 @@ public final class WorldJournal {
         var edits=all.stream().map(row -> {
             var c=row.change();
             return new JournalRollbackPlanner.Edit(row.id(),row.operation(),new JournalRollbackPlanner.Cell(row.world(),c.x(),c.y(),c.z()),
-                c.before(),c.after(),JournalPlacementRollback.plainPlacement(row));
+                JournalInventoryState.encode(c.before(),c.beforeItems()),
+                JournalInventoryState.encode(c.after(),c.afterItems()),JournalPlacementRollback.reversible(row));
         }).toList();
         var ids=new HashSet<Long>(); selected.forEach(row -> ids.add(row.id()));
         var live=new HashMap<JournalRollbackPlanner.Cell,String>();
+        var access=new JournalPlacementRollback(world);
         for (var edit: edits) {
             if (!ids.contains(edit.id())) continue;
             var cell=edit.cell();
             if (world.isChunkLoaded(cell.x()>>4,cell.z()>>4)) {
-                var state=world.getBlockAt(cell.x(),cell.y(),cell.z()).getState();
-                if (!(state instanceof TileState)) live.put(cell,state.getBlockData().getAsString());
+                var state=access.read(cell);
+                if (state!=null) live.put(cell,state);
             }
         }
-        return JournalRollbackPlanner.plan(edits,ids,live);
+        var plan=JournalRollbackPlanner.plan(edits,ids,live);
+        boolean inventory=plan.changes().stream().anyMatch(change -> JournalInventoryState.hasInventory(change.expected())
+            || JournalInventoryState.hasInventory(change.replacement()));
+        if (!inventory) return plan;
+        var applied=new HashSet<>(plan.appliedEditIds());
+        var operations=edits.stream().filter(edit -> applied.contains(edit.id())).map(JournalRollbackPlanner.Edit::operation)
+            .distinct().toList();
+        if (operations.size()!=1 || !plan.skippedOperations().isEmpty())
+            throw new IllegalArgumentException("Preview exactly one uninterrupted container transfer using operation:<number>.");
+        var ordered=JournalInventoryState.orderPair(plan.changes()).orElseThrow(() ->
+            new IllegalArgumentException("The inventory snapshots do not show one fully conserved transfer."));
+        return new JournalRollbackPlanner.Plan(ordered,plan.appliedEditIds(),plan.skippedOperations());
     }
 
     private static long time(String value) {

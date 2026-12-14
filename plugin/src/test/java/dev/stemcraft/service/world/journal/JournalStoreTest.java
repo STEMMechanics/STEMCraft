@@ -43,6 +43,11 @@ class JournalStoreTest {
             var rows=store.find(matching,0,20);
             assertEquals(2,rows.size());
             assertEquals(rows.getFirst().operation(),rows.getLast().operation());
+            var operation=rows.getFirst().operation();
+            assertEquals(2,store.find(new JournalStore.Filter(survival,null,null,null,null,null,null,null,
+                "container-transfer",operation),0,20).size());
+            assertTrue(store.find(new JournalStore.Filter(survival,null,null,null,null,null,null,null,
+                "place",operation),0,20).isEmpty());
             assertArrayEquals(new byte[]{2},rows.getLast().change().afterItems());
             assertEquals(2,store.find(new JournalStore.Filter(survival,null,null,player.toString(),"SURVIVAL",null,null,null),0,20).size());
             store.prune(100);

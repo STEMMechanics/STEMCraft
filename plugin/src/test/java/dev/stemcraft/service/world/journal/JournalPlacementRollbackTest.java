@@ -27,6 +27,17 @@ class JournalPlacementRollbackTest {
         assertFalse(JournalPlacementRollback.plainPlacement(row("place", "minecraft:water", "minecraft:stone", true)));
     }
 
+    @Test void creativeBreaksAndCertainNaturalChangesAreEligibleWithoutRestoringDropsOrLiquids() {
+        var creativeBreak = new JournalStore.Entry(1,1,ID,1,"Alex","CREATIVE","break",
+            new JournalStore.Change(4,60,4,"minecraft:stone","minecraft:air",null,null,true));
+        assertTrue(JournalPlacementRollback.reversible(creativeBreak));
+        assertFalse(JournalPlacementRollback.reversible(row("break","minecraft:stone","minecraft:air",true)));
+        assertTrue(JournalPlacementRollback.reversible(row("burn","minecraft:oak_planks","minecraft:fire[age=1]",true)));
+        assertTrue(JournalPlacementRollback.reversible(row("flow","minecraft:air","minecraft:water[level=3]",true)));
+        assertFalse(JournalPlacementRollback.reversible(row("fluid-level","minecraft:water[level=1]","minecraft:air",true)));
+        assertFalse(JournalPlacementRollback.reversible(row("burn","minecraft:chest","minecraft:air",true)));
+    }
+
     @Test void plainPlacementRefusesUnloadedAndUnsafeNeighborsWithoutWorldWrites() {
         var world = mock(World.class);
         var air = mock(Block.class);

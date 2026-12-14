@@ -1,9 +1,9 @@
 # World journal
 
-The world journal is separate from the existing World Record snapshots. It is opt-in: set `world-journal.enabled: true`, configure `world-journal.worlds` (exact names or * patterns), then restart. The default scope, when enabled, is `survival` and `survival_*`. Existing data is not converted or deleted. Only operators or users granted `stemcraft.command.world.audit` can access it (along with the main world permission).
+The world journal is separate from the existing World Record snapshots. It is opt-in: set `world-journal.enabled: true`, configure `world-journal.worlds` (exact names or * patterns), then restart. The default scope, when enabled, is `survival` and `survival_*`. Existing data is not converted or deleted. Only operators or users granted `stemcraft.command.world.audit` can access it (along with the main world permission). Confirming a rollback and creating or releasing checkpoints also require `stemcraft.command.world.audit.rollback`.
 
 - `/world audit inspect` shows recorded changes for the block you are looking at.
-- `/world audit lookup world:survival player:Alex gamemode:survival since:7d` shows the most recent matches. Filters are optional; use a username or UUID and a UTC ISO timestamp or a relative `m`, `h` or `d` for `since:` or `until:`.
+- `/world audit lookup world:survival player:Alex gamemode:survival since:7d` shows the most recent matches. Filters are optional; use a username or UUID and a UTC ISO timestamp or a relative `m`, `h` or `d` for `since:` or `until:`. Filter by `action:container-transfer` or `operation:<number>` for an exact grouped event.
 - `/world record checkpoint <name> [world:<name>]` records a named position in the journal, `/world record checkpoints` lists them, and `/world record release <name>` stops a checkpoint retaining old rows.
 - Entries older than four calendar months (UTC, configurable) are deleted in bounded batches. A checkpoint retains every complete operation in its world after that checkpoint until it is released. Retention is not a disk quota, and SQLite may reuse freed pages rather than immediately shrinking its file.
 
@@ -11,6 +11,11 @@ Observed events include block placement/break, block fire, fluid flow and level 
 
 ## Limited rollback
 
-Both commands preview first. With `world-journal.placement-rollback-enabled: true`, an authorised administrator can confirm their own preview in the same world within five minutes using `/world audit confirm world:survival`. The command refuses stale histories or changed blocks and will not run with legacy recording active. The only supported change is removing isolated, plain blocks a player placed into air since this process started recording; it does not refund items. Batches are limited to 12 blocks. Breaks, fire, water, containers and transfers are recorded for inspection but cannot be restored by the journal yet. A checkpoint rewind refuses apply if any of its changes would be skipped; bare World Record and legacy minigame rollback still use the old snapshot service.
+Both commands preview first. With `world-journal.rollback-enabled: true`, an authorised administrator can confirm their own preview in the same world within five minutes using `/world audit confirm world:survival`. The command refuses stale histories or changed blocks and will not run with legacy recording active. Batches are limited to 12 positions and only cover the current uninterrupted recording period.
+
+- Block rollback covers isolated ordinary placements, Creative breaks and specific simple fire or water changes (for example, replacing a plain burned block or removing a remaining isolated fluid block). It will not replay physics, refill water, restore entities, or refund items. Survival breaks and blocks with special data stay read-only.
+- Inventory rollback covers exactly one isolated transfer between two supported block containers, selected with `operation:<number>`. It checks both live snapshots, rejects open or changed containers, and requires one identical stack type to balance across both endpoints. It removes the items from the receiving side first, then restores the source. Player inventory edits, pickups, multi-inventory chains and same-tick collisions stay read-only.
+- A checkpoint rewind refuses apply if any of its operations would be skipped. Bare World Record and legacy minigame rollback still use the original snapshot service.
+
 
 The full list of expected and replacement states is committed to the journal database before touching the world. If anything interrupts the operation, the reference and unfinished states are kept in `world_journal_recovery` and `world_journal_recovery_cells`; further rollback against that world is blocked. Stop and inspect a backed-up copy of both the world and database before manual recovery. The system never auto-reapplies or clears an interrupted plan.
