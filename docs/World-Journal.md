@@ -127,3 +127,9 @@ custom data, armour or an owner change during spawn causes refusal.
 For a supported FAWE block entity, the recovery preview can also finish
 the audit of a saved result after an interruption. It rechecks the exact
 saved tile data before unlocking. It does not apply the block data again.
+
+A verified saved piston, water or tracked spread rollback can offer the
+same recovery preview. It confirms the exact loaded result and finishes
+the database audit; it does not replay block physics or reclaim items
+again. If a previous attempt did not reach a verified save, the lock
+remains in place instead of guessing what happened.

@@ -178,10 +178,8 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
             return new JournalRollbackIntents.Drop(proof.entity(),proof.cell().x(),proof.cell().y(),proof.cell().z(),
                 live.getItemStack().serializeAsBytes());
         }).toList();
-        var durable=new JournalRollbackIntents(api,world.getUID(),(connection,committed) -> store.append(connection,
-            world.getUID(),System.currentTimeMillis(),actor,player,mode,"journal-water-rollback",committed.changes().stream()
-                .map(c -> new JournalStore.Change(c.cell().x(),c.cell().y(),c.cell().z(),c.expected(),c.replacement(),null,null,false))
-                .toList()),drops);
+        var durable=new JournalEnvironmentSettlement(api,store,world,this,
+            JournalEnvironmentSettlement.Kind.WATER,actor,player,mode,drops);
         JournalRollbackExecutor.apply(UUID.randomUUID(),plan,this,durable,MAX_CELLS,() -> {
             var entities=candidate.drops().stream().map(proof -> JournalWaterDrops.live(proof,world)).toList();
             if (entities.stream().anyMatch(java.util.Objects::isNull))

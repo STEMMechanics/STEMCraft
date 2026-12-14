@@ -228,10 +228,8 @@ final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
     void apply(STEMCraftAPI api,JournalStore store,Candidate candidate,String actor,UUID player,String mode) {
         if (!Bukkit.isPrimaryThread() || Bukkit.isTickingWorlds() || api.worlds().changes(world).isRecording())
             throw new IllegalArgumentException("Basin rollback requires no active world recording.");
-        var durable=new JournalRollbackIntents(api,world.getUID(),(connection,plan) -> store.append(connection,
-            world.getUID(),System.currentTimeMillis(),actor,player,mode,"journal-water-basin-rollback",plan.changes().stream()
-                .map(c -> new JournalStore.Change(c.cell().x(),c.cell().y(),c.cell().z(),c.expected(),c.replacement(),null,null,false))
-                .toList()));
+        var durable=new JournalEnvironmentSettlement(api,store,world,this,
+            JournalEnvironmentSettlement.Kind.BASIN,actor,player,mode,List.of());
         JournalRollbackExecutor.apply(UUID.randomUUID(),candidate.plan(),this,durable,MAX_CELLS);
     }
 }

@@ -240,10 +240,8 @@ final class JournalPistonRollback implements JournalRollbackExecutor.WorldAccess
             throw new IllegalArgumentException("Piston rollback needs the main server thread and no active world recording.");
         var access=new JournalPistonRollback(world,geometry(world.getUID(),rows.stream().map(JournalStore.Entry::change).toList(),ACTION.equals(rows.getFirst().action())));
         if (!access.atRest()) throw new IllegalArgumentException("Depower the piston before confirming.");
-        var durable=new JournalRollbackIntents(api,world.getUID(),(connection,committed) -> store.append(connection,
-            world.getUID(),System.currentTimeMillis(),actor,player,mode,"journal-piston-rollback",
-            committed.changes().stream().map(change -> new JournalStore.Change(change.cell().x(),change.cell().y(),
-                change.cell().z(),change.expected(),change.replacement(),null,null,false)).toList()));
+        var durable=new JournalEnvironmentSettlement(api,store,world,access,
+            JournalEnvironmentSettlement.Kind.PISTON,actor,player,mode,List.of());
         JournalRollbackExecutor.apply(UUID.randomUUID(),candidate.plan(),access,durable,MAX_WRITES);
     }
 }
