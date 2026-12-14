@@ -86,6 +86,7 @@ final class FaweJournalPostProcessor {
                         int low=(int)lo.invoke(changes),high=(int)hi.invoke(changes);
                         if (high<low || high-low>64) throw new IllegalStateException("Unsupported FAWE section bounds");
                         var rows=new ArrayList<Cell>();
+                        boolean relevantTile=false;
                         for (int section=low;section<=high;section++) {
                             char[] blocks=(char[])layer.invoke(changes,section);
                             if (blocks==null) continue;
@@ -96,10 +97,12 @@ final class FaweJournalPostProcessor {
                                 String oldState=(String)state.invoke(before.invoke(args[1],x,y,z));
                                 String newState=(String)state.invoke(after.invoke(changes,x,y,z));
                                 if (oldState.equals(newState)) continue;
+                                relevantTile|=WorldEditTileSnapshot.candidate(oldState) || WorldEditTileSnapshot.candidate(newState);
                                 if (rows.size()==MAX_CHUNK_CHANGES) throw new IllegalStateException("FAWE audit chunk limit exceeded");
                                 rows.add(new Cell((chunkX<<4)+x,y,(chunkZ<<4)+z,oldState,newState));
                             }
                         }
+                        if (relevantTile) gap.accept("FAWE changed a sign or chest whose tile state could not be verified.");
                         if (!rows.isEmpty()) sink.accept(List.copyOf(rows));
                     } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
                         gap.accept("FAWE chunk could not be audited ("+error.getClass().getSimpleName()+").");

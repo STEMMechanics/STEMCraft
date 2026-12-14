@@ -47,6 +47,18 @@ class JournalWaterRollbackTest {
             () -> JournalWaterRollback.plan(orphan,orphan,CAUSE,Map.of(FLOW,LEVEL2)::get));
     }
 
+    @Test void verifiedNoDropWashoutDrainsBeforeRestoringTheFloorTorch() {
+        String torch="minecraft:torch";
+        var proved=new JournalStore.Entry(2,2,WORLD,102,null,null,JournalWaterRollback.WASHOUT,
+            new JournalStore.Change(FLOW.x(),FLOW.y(),FLOW.z(),torch,LEVEL3,null,null,true),CAUSE);
+        var rows=List.of(row(1,CAUSE,"bucket-empty",ROOT,AIR,SOURCE),proved,row(3,CAUSE,"fluid-level",FLOW,LEVEL3,LEVEL2));
+        var plan=JournalWaterRollback.plan(rows,rows,CAUSE,Map.of(ROOT,SOURCE,FLOW,LEVEL2)::get);
+        assertEquals(List.of(new Change(ROOT,SOURCE,AIR),new Change(FLOW,LEVEL2,torch)),plan.changes());
+        var unproved=List.of(rows.getFirst(),row(2,CAUSE,JournalWaterRollback.WASHOUT,FLOW,torch,LEVEL3),rows.getLast());
+        assertThrows(IllegalArgumentException.class,
+            () -> JournalWaterRollback.plan(unproved,unproved,CAUSE,Map.of(ROOT,SOURCE,FLOW,LEVEL2)::get));
+    }
+
     private static List<JournalStore.Entry> spill() {
         return List.of(row(1,CAUSE,"bucket-empty",ROOT,AIR,SOURCE),
             row(2,CAUSE,"flow",FLOW,AIR,LEVEL3),

@@ -1,13 +1,16 @@
 package dev.stemcraft.service.world.journal;
 
 import dev.stemcraft.api.STEMCraftAPI;
+import dev.stemcraft.integration.worldedit.WorldEditTileSnapshot;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.Container;
 import org.bukkit.block.TileState;
+import org.bukkit.block.Sign;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.entity.Item;
 import org.bukkit.util.BoundingBox;
 
 import java.util.Set;
@@ -43,10 +46,19 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
             && EMPTY.contains(material(change.before())) && change.beforeItems()==null && change.afterItems()==null;
     }
 
+    static boolean chestShell(JournalStore.Entry entry) {
+        var c=entry.change();
+        return c.reversible() && entry.action().equals(JournalEmptyChest.NO_DROPS_EXPLOSION) && c.beforeItems()!=null && c.afterItems()==null
+            && JournalEmptyChest.removed(c.before(),c.after());
+    }
+
     static boolean reversible(JournalStore.Entry entry) {
+        if (chestShell(entry)) return true;
         if (plainPlacement(entry)) return true;
         var change = entry.change();
         if (!change.reversible()) return false;
+        if ("worldedit".equals(entry.action()) && change.before().equals(change.after())
+            && WorldEditTileSnapshot.isSign(change.beforeItems()) && WorldEditTileSnapshot.isSign(change.afterItems())) return true;
         if ("container-transfer".equals(entry.action()))
             return change.beforeItems()!=null && change.afterItems()!=null && change.before().equals(change.after())
                 && CONTAINERS.contains(material(change.before()));
@@ -84,6 +96,9 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
         Block block = existing(cell);
         if (block == null) return null;
         var state=block.getState();
+        if (state instanceof Sign sign)
+            return WorldEditTileSnapshot.signState(sign).map(bytes -> JournalInventoryState.encode(
+                state.getBlockData().getAsString(),bytes)).orElse(null);
         if (state instanceof Container container && CONTAINERS.contains(block.getType())) {
             var bytes=ItemStack.serializeItemsAsBytes(container.getSnapshotInventory().getContents());
             return JournalInventoryState.encode(state.getBlockData().getAsString(),bytes);
@@ -96,6 +111,13 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
         Block block = existing(cell);
         if (block == null) return false;
         var replacement=JournalInventoryState.decode(change.replacement());
+        if (JournalEmptyChest.restoration(change)) return canRestoreEmptyChest(change,block);
+        if (WorldEditTileSnapshot.isSign(replacement.items())) {
+            var expected=JournalInventoryState.decode(change.expected());
+            return block.getState() instanceof Sign sign && WorldEditTileSnapshot.signState(sign).isPresent()
+                && block.getBlockData().getAsString().equals(replacement.block()) && replacement.block().equals(expected.block())
+                && WorldEditTileSnapshot.isSign(expected.items());
+        }
         if (replacement.items()!=null)
             return CONTAINERS.contains(block.getType()) && block.getState() instanceof Container container
                 && container.getInventory().getViewers().isEmpty()
@@ -127,6 +149,19 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
         return noEntities(cell);
     }
 
+    private boolean canRestoreEmptyChest(Change change, Block block) {
+        Cell cell=change.cell();
+        if (!block.getBlockData().getAsString().equals(change.expected())) return false;
+        for (int[] offset : NEIGHBORS) {
+            Block neighbor=existing(new Cell(cell.world(),cell.x()+offset[0],cell.y()+offset[1],cell.z()+offset[2]));
+            if (neighbor==null || !(EMPTY.contains(neighbor.getType()) || PLAIN.contains(neighbor.getType()))) return false;
+        }
+        // Existing item drops are left exactly where they are. Players, mobs, minecarts,
+        // and other entities can interact with the chest and make this position unsafe.
+        return world.getNearbyEntities(new BoundingBox(cell.x()-1,cell.y()-1,cell.z()-1,
+            cell.x()+2,cell.y()+2,cell.z()+2), entity -> !(entity instanceof Item)).isEmpty();
+    }
+
     private boolean noEntities(Cell cell) {
         return world.getNearbyEntities(new BoundingBox(cell.x()-1,cell.y()-1,cell.z()-1,
             cell.x()+2,cell.y()+2,cell.z()+2)).isEmpty();
@@ -136,7 +171,19 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
         Block block = existing(cell);
         if (block == null) throw new IllegalStateException("Block can no longer be changed safely.");
         var writable=JournalInventoryState.decode(value);
-        if (writable.items()!=null) {
+        if (writable.items()!=null && JournalEmptyChest.shell(writable.block()) && EMPTY.contains(block.getType())) {
+            String current=block.getBlockData().getAsString();
+            var change=new Change(cell,current,value);
+            if (!JournalEmptyChest.restoration(change) || !canRestoreEmptyChest(change,block))
+                throw new IllegalStateException("Cannot restore the empty chest safely.");
+            block.setBlockData(Bukkit.createBlockData(writable.block()),false);
+            return;
+        }
+        if (WorldEditTileSnapshot.isSign(writable.items())) {
+            if (!(block.getState() instanceof Sign sign) || !block.getBlockData().getAsString().equals(writable.block()))
+                throw new IllegalStateException("The sign changed.");
+            WorldEditTileSnapshot.restoreSign(sign,writable.items());
+        } else if (writable.items()!=null) {
             if (!(block.getState() instanceof Container container) || !CONTAINERS.contains(block.getType())
                 || !container.getInventory().getViewers().isEmpty()
                 || !block.getBlockData().getAsString().equals(writable.block()))
@@ -169,6 +216,9 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
             throw new IllegalArgumentException("Rollback must run on the server thread with no active legacy world recording.");
         if (JournalFallingBlocks.order(plan.changes()).filter(plan.changes()::equals).isEmpty())
             throw new IllegalArgumentException("Falling block moves require the complete conserved pair, with the landed block removed first.");
+        if (plan.changes().stream().anyMatch(JournalEmptyChest::restoration)
+            && JournalEmptyChest.order(plan.changes()).isEmpty())
+            throw new IllegalArgumentException("Empty chest restoration cannot be mixed with inventory writes.");
         if (!JournalBlockPair.complete(plan.changes()))
             throw new IllegalArgumentException("Both matching halves of a door or bed must be present in the same rollback.");
         var access = new JournalPlacementRollback(world);

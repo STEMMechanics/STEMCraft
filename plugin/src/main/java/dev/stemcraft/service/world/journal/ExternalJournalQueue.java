@@ -13,7 +13,9 @@ final class ExternalJournalQueue implements WorldEditJournalBridge.Sink {
     private static final int MAX_PENDING_CELLS=32_768;
     private final ArrayDeque<WorldEditJournalBridge.Batch> queue=new ArrayDeque<>();
     private final Map<UUID,String> gaps=new LinkedHashMap<>();
+    private static final long MAX_PENDING_METADATA=16L*1024*1024;
     private int cells;
+    private long metadata;
     private final ExternalEditFence fence=new ExternalEditFence();
 
     @Override public Runnable beginFaweWrite(UUID world) { return fence.beginChunk(world)::close; }
@@ -22,12 +24,14 @@ final class ExternalJournalQueue implements WorldEditJournalBridge.Sink {
 
     @Override public synchronized void batch(WorldEditJournalBridge.Batch batch) {
         if (batch.cells().isEmpty()) return;
-        if (batch.cells().size()>MAX_PENDING_CELLS-cells) {
+        long bytes=batch.cells().stream().mapToLong(WorldEditJournalBridge.Cell::metadataBytes).sum();
+        if (batch.cells().size()>MAX_PENDING_CELLS-cells || bytes>MAX_PENDING_METADATA-metadata) {
             gap(batch.world(),"External audit queue capacity exceeded; operation was not partially retained.");
             return;
         }
         queue.add(batch);
         cells+=batch.cells().size();
+        metadata+=bytes;
     }
     @Override public synchronized void gap(UUID world,String reason) {
         if (gaps.size()<64) gaps.putIfAbsent(world,reason);
@@ -38,7 +42,7 @@ final class ExternalJournalQueue implements WorldEditJournalBridge.Sink {
 
     synchronized List<WorldEditJournalBridge.Batch> drain() {
         var result=new ArrayList<>(queue);
-        queue.clear(); cells=0;
+        queue.clear(); cells=0; metadata=0;
         return result;
     }
     synchronized Map<UUID,String> drainGaps() {

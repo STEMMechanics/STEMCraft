@@ -18,6 +18,8 @@ import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.*;
 /** Restore one observed spill into empty positions, never a connected pre-existing water body. */
 final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess {
     static final int MAX_CELLS = 256;
+    static final String WASHOUT="flow-washout";
+    private static final String TORCH="minecraft:torch";
     private static final Pattern WATER = Pattern.compile("minecraft:water\\[level=([0-9]|1[0-5])\\]");
     private static final int[][] NEIGHBORS={{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
     private final World world;
@@ -35,7 +37,9 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
         var cells=new java.util.HashMap<Cell,String>();
         for (var row:chain) {
             var change=row.change();
-            if (!(air(change.before()) || level(change.before())>=0)
+            boolean washout=WASHOUT.equals(row.action());
+            if ((washout ? !row.change().reversible() || !torch(change.before()) || level(change.after())<0
+                : !(air(change.before()) || level(change.before())>=0))
                 || !(air(change.after()) || level(change.after())>=0)
                 || change.beforeItems()!=null || change.afterItems()!=null)
                 throw new IllegalArgumentException("This spill includes changes other than water and empty space.");
@@ -53,9 +57,9 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
         }).toList();
         var result=JournalRollbackPlanner.plan(history,ids,cells);
         if (!result.skippedOperations().isEmpty() || result.changes().stream()
-            .anyMatch(change -> !air(change.replacement()) || level(change.expected())<0))
+            .anyMatch(change -> (!air(change.replacement()) && !torch(change.replacement())) || level(change.expected())<0))
             throw new IllegalArgumentException("The spill overlaps older water, later edits, or an unverified position.");
-        return new Plan(result.changes().stream().sorted(Comparator.comparingInt(c -> level(c.expected()))).toList(),
+        return new Plan(result.changes().stream().sorted(Comparator.comparingInt((Change c) -> torch(c.replacement()) ? 16 : level(c.expected()))).toList(),
             result.appliedEditIds(),result.skippedOperations());
     }
 
@@ -63,7 +67,9 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
         return "minecraft:air".equals(data) || "minecraft:cave_air".equals(data) || "minecraft:void_air".equals(data);
     }
 
-    private static int level(String data) {
+    static boolean torch(String state) { return TORCH.equals(state); }
+
+    static int level(String data) {
         if ("minecraft:water".equals(data)) return 0;
         if (data==null) return -1;
         var matcher=WATER.matcher(data);
@@ -98,13 +104,21 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
     }
 
     @Override public boolean canWrite(Change change) {
-        return air(change.replacement()) && level(change.expected())>=0;
+        Block target=block(change.cell());
+        if (target==null || level(change.expected())<0) return false;
+        if (air(change.replacement())) return true;
+        return torch(change.replacement()) && supportedTorch(target);
     }
 
     @Override public void write(Cell cell,String replacement) {
         Block block=block(cell);
-        if (block==null || !air(replacement)) throw new IllegalStateException("Water rollback position became unsafe.");
+        if (block==null || !(air(replacement) || torch(replacement) && supportedTorch(block)))
+            throw new IllegalStateException("Water rollback position became unsafe.");
         block.setBlockData(Bukkit.createBlockData(replacement),false);
+    }
+
+    private boolean supportedTorch(Block target) {
+        return target.getY()>world.getMinHeight() && Bukkit.createBlockData(TORCH).isSupported(target);
     }
 
     private Block block(Cell cell) {
