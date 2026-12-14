@@ -43,7 +43,10 @@ final class JournalMobDeath {
     private record Alive(EntitySnapshot snapshot,Location at,int tick,UUID killer,String damageType,List<String> gear,Pet pet,Passive passive,CreeperState creeper) {}
     record Pet(UUID owner,DyeColor collar,boolean sitting,Component name,NamespacedKey variant,
                NamespacedKey sound,boolean ai,double health) {}
-    record Passive(int age,boolean ageLocked,boolean canBreed,Component name,boolean ai,double health,GoatTraits goat) {}
+    record Passive(int age,boolean ageLocked,boolean canBreed,Component name,boolean ai,double health,GoatTraits goat,NamespacedKey frog,
+                   SheepTraits sheep,PandaTraits panda) {}
+    record PandaTraits(org.bukkit.entity.Panda.Gene main,org.bukkit.entity.Panda.Gene hidden) {}
+    record SheepTraits(DyeColor colour,boolean sheared) {}
     record GoatTraits(boolean leftHorn,boolean rightHorn,boolean screaming) {}
     record CreeperState(boolean powered,int maxFuse,int fuse,int radius,Component name,boolean ai,double health) {}
     record Loot(UUID entity,String item) {}
@@ -103,11 +106,10 @@ final class JournalMobDeath {
     private static List<String> eligibleGear(Mob mob) {
         boolean hostile=switch(mob.getType()) {
             case ZOMBIE,HUSK,SKELETON,STRAY -> true;
-            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM,GOAT,WOLF,CAT,CREEPER -> false;
-            default -> { yield false; }
+            default -> false;
         };
         if (!hostile && switch(mob.getType()) {
-            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM,GOAT,WOLF,CAT,CREEPER -> false;
+            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM,GOAT,FROG,PANDA,WOLF,CAT,CREEPER -> false;
             default -> true;
         }) return null;
         if (mob.isInsideVehicle() || !mob.getPassengers().isEmpty() || mob.isLeashed()
@@ -149,12 +151,12 @@ final class JournalMobDeath {
 
     private static boolean ordinaryPassive(Mob mob) {
         return switch(mob.getType()) {
-            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM,GOAT -> true;
+            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM,GOAT,FROG,PANDA -> true;
             default -> false;
         };
     }
 
-    /** Age and goat horn variants have no substitute if a native snapshot drops any of them. */
+    /** Check the original age and species-specific traits independently of the native snapshot. */
     static Passive passiveState(Mob mob) {
         if (!ordinaryPassive(mob) || !(mob instanceof Ageable ageable)) return null;
         GoatTraits traits=null;
@@ -162,7 +164,22 @@ final class JournalMobDeath {
             if (goat.getTarget()!=null || goat.getLoveModeTicks()!=0) return null;
             traits=new GoatTraits(goat.hasLeftHorn(),goat.hasRightHorn(),goat.isScreaming());
         }
-        return new Passive(ageable.getAge(),ageable.getAgeLock(),ageable.canBreed(),mob.customName(),mob.hasAI(),mob.getHealth(),traits);
+        NamespacedKey variant=null;
+        if (mob instanceof org.bukkit.entity.Frog frog) {
+            if (frog.getTarget()!=null || frog.getTongueTarget()!=null || frog.getLoveModeTicks()!=0 || !frog.isAdult()) return null;
+            variant=frog.getVariant().getKey();
+            if (!variant.getNamespace().equals("minecraft")) return null;
+        }
+        PandaTraits genes=null;
+        if (mob instanceof org.bukkit.entity.Panda panda) {
+            if (!panda.isAdult() || panda.getTarget()!=null || panda.getLoveModeTicks()!=0
+                || panda.isSitting() || panda.isOnBack() || panda.isEating() || panda.isRolling()
+                || panda.isSneezing() || panda.isScared() || panda.getUnhappyTicks()!=0
+                || panda.getSneezeTicks()!=0 || panda.getEatingTicks()!=0) return null;
+            genes=new PandaTraits(panda.getMainGene(),panda.getHiddenGene());
+        }
+        var fleece=mob instanceof org.bukkit.entity.Sheep sheep ? new SheepTraits(sheep.getColor(),sheep.isSheared()) : null;
+        return new Passive(ageable.getAge(),ageable.getAgeLock(),ageable.canBreed(),mob.customName(),mob.hasAI(),mob.getHealth(),traits,variant,fleece,genes);
     }
 
     /** Recreate no pending fuse or custom blast configuration, and separately attest the charge bit. */
@@ -235,20 +252,22 @@ final class JournalMobDeath {
         else d.accepted=true;
     }
 
-    void itemSpawn(ItemSpawnEvent event,int tick) {
+    JournalSurvivalPickupAudit.Origin itemSpawn(ItemSpawnEvent event,int tick) {
         var entity=event.getEntity();
         var stack=entity.getItemStack();
         String token=stack.getPersistentDataContainer().get(LOOT,PersistentDataType.STRING);
-        if (token==null) return;
+        if (token==null) return null;
         var clean=stack.clone();
-        if (!clean.editPersistentDataContainer(p -> p.remove(LOOT))) return;
+        if (!clean.editPersistentDataContainer(p -> p.remove(LOOT))) return null;
         entity.setItemStack(clean);
         var mark=markers.remove(token);
-        if (mark==null) return;
+        if (mark==null) return null;
         var death=deaths.get(mark.mob());
         if (death==null || event.isCancelled() || death.tick!=tick || !death.alive.at().getWorld().equals(entity.getWorld())
-            || !mark.bytes().equals(bytes(clean))) { deaths.remove(mark.mob()); return; }
+            || !mark.bytes().equals(bytes(clean))) { deaths.remove(mark.mob()); return null; }
         death.loot.add(new Loot(entity.getUniqueId(),mark.bytes()));
+        return death.accepted ? new JournalSurvivalPickupAudit.Origin(entity.getWorld().getUID(),entity.getUniqueId(),
+            mark.bytes(),JournalSurvivalPickupAudit.DEATH_ACTION,"mob death "+mark.mob(),tick) : null;
     }
 
     void added(Entity entity,int tick) {
@@ -283,6 +302,11 @@ final class JournalMobDeath {
             || candidate.getUniqueId().equals(proof.mob()) || candidate.collidesAt(location)
             || !candidate.getType().getKey().toString().equals(kind) || mob.getHealth()<=0)
             throw new IllegalArgumentException("The original spot is obstructed or the mob snapshot cannot be restored.");
+        // Paper can omit the age lock from passive snapshots. Reinstate the recorded flag before spawn,
+        // then check the complete state both here and again after other spawn handlers.
+        if (mob instanceof Ageable ageable && proof.passive()!=null
+            && (proof.passive().frog()!=null || proof.passive().panda()!=null))
+            ageable.setAgeLock(proof.passive().ageLocked());
         if (!samePet(proof,mob))
             throw new IllegalArgumentException("The pet snapshot did not preserve its verified owner, collar and state.");
         if (!samePassive(proof,mob))

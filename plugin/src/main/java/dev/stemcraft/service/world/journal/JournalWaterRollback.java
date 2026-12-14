@@ -26,7 +26,7 @@ final class JournalWaterRollback implements JournalRollbackExecutor.WorldAccess 
         Candidate { drops=List.copyOf(drops); }
     }
     // Only stateless blocks with one identical vanilla drop and predictable support.
-    private static final java.util.Set<String> WASHABLE=java.util.Set.of("minecraft:torch","minecraft:dandelion",
+    private static final java.util.Set<String> WASHABLE=java.util.Set.of("minecraft:torch","minecraft:soul_torch","minecraft:dandelion",
         "minecraft:poppy","minecraft:blue_orchid","minecraft:allium","minecraft:azure_bluet","minecraft:red_tulip",
         "minecraft:orange_tulip","minecraft:white_tulip","minecraft:pink_tulip","minecraft:oxeye_daisy",
         "minecraft:cornflower","minecraft:lily_of_the_valley");

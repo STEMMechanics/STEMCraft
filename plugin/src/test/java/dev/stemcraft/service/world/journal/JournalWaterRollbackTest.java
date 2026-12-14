@@ -56,6 +56,7 @@ class JournalWaterRollbackTest {
 
     @Test void onlyStatelessSupportedWashoutsCanRecreateAOneItemBlock() {
         assertTrue(JournalWaterRollback.washable("minecraft:torch"));
+        assertTrue(JournalWaterRollback.washable("minecraft:soul_torch"));
         assertTrue(JournalWaterRollback.washable("minecraft:poppy"));
         assertTrue(JournalWaterRollback.washable("minecraft:oxeye_daisy"));
         assertFalse(JournalWaterRollback.washable("minecraft:oak_sign[rotation=2,waterlogged=false]"));

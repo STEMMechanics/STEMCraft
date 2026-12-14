@@ -67,6 +67,42 @@ class JournalWaterBasinTest {
         assertFalse(JournalWaterBasin.regenerates(middle,List.of(horizontal.getFirst(),new Cell(WORLD,7,61,1)),true));
     }
 
+    @Test void steppedChannelRequiresOneRecordedFallAndNoOtherOutlets() {
+        var source=CHANNEL.getFirst();
+        var upper=CHANNEL.subList(0,3);
+        var bottom=new Cell(WORLD,6,59,1);
+        var middle=new Cell(WORLD,7,59,1);
+        var remaining=new Cell(WORLD,8,59,1);
+        var pool=new java.util.LinkedHashSet<>(upper);
+        pool.addAll(List.of(bottom,middle,remaining));
+        var records=new java.util.HashMap<Cell,JournalStore.Entry>();
+        for (var point:pool) {
+            int level=point.y()==60?point.x()-4 : point.x()==6?8:8-point.x();
+            long id=records.size()+1;
+            records.put(point,new JournalStore.Entry(id,id,WORLD,id,"Test","SURVIVAL",
+                level==0?"bucket-empty":"flow",new JournalStore.Change(point.x(),point.y(),1,AIR,water(level),null,null,true),
+                level==0?(point.equals(source)?A:B):null));
+        }
+        var roots=List.of(records.get(source),records.get(remaining));
+        java.util.function.Supplier<Plan> plan=()->JournalWaterBasin.provePool(pool,roots.getFirst(),roots,
+            point->records.containsKey(point)?List.of(records.get(point)):List.of(),
+            point->records.containsKey(point)?records.get(point).change().after():AIR);
+        var result=plan.get();
+        assertEquals(4,result.changes().size());
+        assertTrue(result.changes().contains(new Change(bottom,water(8),water(2))));
+        assertTrue(upper.stream().allMatch(point->result.changes().contains(
+            new Change(point,records.get(point).change().after(),AIR))));
+        var reverse=JournalWaterBasin.provePool(pool,roots.getLast(),roots,
+            point->List.of(records.get(point)),point->records.get(point).change().after());
+        assertEquals(List.of(new Change(remaining,water(0),water(2))),reverse.changes());
+        var extra=new Cell(WORLD,5,59,1);
+        pool.add(extra);
+        assertThrows(IllegalArgumentException.class,plan::get);
+        pool.remove(extra);
+        records.remove(bottom);
+        assertThrows(IllegalArgumentException.class,plan::get);
+    }
+
     private static int level(int x) { return Math.min(x-4,8-x); }
     private static String water(int level) { return "minecraft:water[level="+level+"]"; }
     private static List<JournalStore.Entry> rows(int x) {

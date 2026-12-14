@@ -93,10 +93,10 @@ public final class FaweSkullSoundJournalIntegration extends JavaPlugin {
     private void head(int x,String sound) {
         world.getBlockAt(x,y-1,35).setType(Material.STONE,false);
         var block=world.getBlockAt(x,y,35);
-        block.setType(Material.PLAYER_HEAD,false);
+        block.setType(Boolean.getBoolean("journal.fawe.zombie")?Material.ZOMBIE_HEAD:Material.PLAYER_HEAD,false);
         var head=(Skull)block.getState();
         head.setNoteBlockSound(sound==null ? null : NamespacedKey.minecraft(sound));
-        if (!head.update(true,false)) throw new AssertionError("seed ownerless player head");
+        if (!head.update(true,false)) throw new AssertionError("seed ownerless head");
     }
     private void later() { Bukkit.getScheduler().runTaskLater(this,()->check(this::finish),20); }
     private void finish() {
@@ -106,9 +106,9 @@ public final class FaweSkullSoundJournalIntegration extends JavaPlugin {
         var history=store.find(new JournalStore.Filter(world.getUID(),since.toEpochMilli(),null,null,null,35,y,35),0,10);
         if (history.isEmpty() && attempts++<15) { later(); return; }
         check(Arrays.equals(neighbor,WorldEditTileSnapshot.typedTileState(
-            world.getBlockAt(36,y,35).getState()).orElseThrow()),"FAWE modified neighbouring player head");
+            world.getBlockAt(36,y,35).getState()).orElseThrow()),"FAWE modified neighbouring head");
         check(store.find(new JournalStore.Filter(world.getUID(),since.toEpochMilli(),null,null,null,36,y,35),0,10)
-            .isEmpty(),"Unchanged neighbouring player head was journaled");
+            .isEmpty(),"Unchanged neighbouring head was journaled");
         check(history.size()==1, "Unexpected FAWE history: "+history);
         var row=history.getFirst();
         check(row.action().equals("fawe") && row.change().reversible()
@@ -128,7 +128,7 @@ public final class FaweSkullSoundJournalIntegration extends JavaPlugin {
         check(Arrays.equals(original,WorldEditTileSnapshot.typedTileState((Skull)block.getState()).orElseThrow()),"Restored note-block sound did not match original.");
         check(!store.find(new JournalStore.Filter(world.getUID(),since.toEpochMilli(),null,null,null,35,y,35),0,10).getFirst().action().equals("fawe"),"Rollback was not recorded");
         check(Arrays.equals(neighbor,WorldEditTileSnapshot.typedTileState(
-            world.getBlockAt(36,y,35).getState()).orElseThrow()),"Rollback modified neighbouring player head");
+            world.getBlockAt(36,y,35).getState()).orElseThrow()),"Rollback modified neighbouring head");
         check(((Skull)block.getState()).getNoteBlockSound()==null,"Rollback did not clear the sound");
         getLogger().info("STEM_FAWE_HEAD_SOUND_SQLITE_COMMAND_PASS exact unset note-block sound restored; neighbour intact");
 

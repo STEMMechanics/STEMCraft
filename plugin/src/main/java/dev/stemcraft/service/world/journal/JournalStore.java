@@ -67,6 +67,10 @@ final class JournalStore {
                     +" kind TEXT NOT NULL, cause TEXT NOT NULL, x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL)");
                 s.execute("CREATE TRIGGER IF NOT EXISTS world_journal_entity_retention AFTER DELETE ON world_journal_operations"
                     +" BEGIN DELETE FROM world_journal_entities WHERE op=OLD.id; END");
+                s.execute("CREATE TABLE IF NOT EXISTS world_journal_death_inventory("
+                    +"op INTEGER PRIMARY KEY,slots INTEGER NOT NULL,contents BLOB NOT NULL)");
+                s.execute("CREATE TRIGGER IF NOT EXISTS world_journal_death_retention AFTER DELETE ON world_journal_operations"
+                    +" BEGIN DELETE FROM world_journal_death_inventory WHERE op=OLD.id; END");
                 s.execute("CREATE TABLE IF NOT EXISTS world_journal_recovery(id TEXT PRIMARY KEY, world TEXT NOT NULL UNIQUE, stamp INTEGER NOT NULL)");
                 s.execute("CREATE TABLE IF NOT EXISTS world_journal_world_overrides(world TEXT NOT NULL PRIMARY KEY COLLATE BINARY, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))");
                 s.execute("CREATE TABLE IF NOT EXISTS world_journal_checkpoints(world TEXT NOT NULL, name TEXT NOT NULL, op INTEGER NOT NULL, stamp INTEGER NOT NULL, PRIMARY KEY(world,name))");
@@ -206,7 +210,14 @@ final class JournalStore {
                 row.setLong(1,id);
                 row.setString(2,entry.entity().toString()); row.setString(3,entry.kind()); row.setString(4,entry.cause());
                 row.setInt(5,entry.x()); row.setInt(6,entry.y()); row.setInt(7,entry.z());
-                if (row.executeUpdate()!=1) throw new SQLException("Could not record the observed mob event.");
+                if (row.executeUpdate()!=1) throw new SQLException("Could not record the observed entity event.");
+                if (entry.inventory()!=null) try (var q=c.prepareStatement(
+                        "INSERT INTO world_journal_death_inventory(op,slots,contents) VALUES(?,?,?)")) {
+                    q.setLong(1,id);
+                    q.setInt(2,entry.inventory().slots());
+                    q.setBytes(3,decodeStorage(entry.inventory().contents()));
+                    if (q.executeUpdate()!=1) throw new SQLException("Could not record the death inventory.");
+                }
             }
         }
     }
@@ -216,7 +227,9 @@ final class JournalStore {
         var args=new ArrayList<Object>();
         args.add(world.toString());
         var sql=new StringBuilder("SELECT o.id,o.stamp,e.x,e.y,e.z,e.entity,e.kind,o.action,e.cause,"
-            +"o.actor,o.actor_uuid,o.mode FROM world_journal_operations o JOIN world_journal_entities e ON e.op=o.id WHERE o.world=?");
+            +"o.actor,o.actor_uuid,o.mode"+(operation==null ? "" : ",d.slots,d.contents")
+            +" FROM world_journal_operations o JOIN world_journal_entities e ON e.op=o.id"
+            +(operation==null ? "" : " LEFT JOIN world_journal_death_inventory d ON d.op=o.id")+" WHERE o.world=?");
         add(sql,args,"o.id=?",operation); add(sql,args,"o.stamp>=?",since);
         add(sql,args,"lower(o.actor)=?",player==null?null:player.toLowerCase(Locale.ROOT));
         add(sql,args,"e.kind=?",kind);
@@ -227,10 +240,12 @@ final class JournalStore {
                 try (var rows=q.executeQuery()) {
                     while (rows.next()) {
                         String raw=rows.getString(11);
+                        var data=operation==null ? null : rows.getBytes(14);
+                        var inventory=data==null ? null : new JournalEntityAudit.DeathInventory(rows.getInt(13),encodeStorage(data));
                         result.add(new JournalEntityAudit.Entry(rows.getLong(1),world,rows.getLong(2),rows.getInt(3),
                             rows.getInt(4),rows.getInt(5),UUID.fromString(rows.getString(6)),rows.getString(7),
                             rows.getString(8),rows.getString(9),rows.getString(10),raw==null?null:UUID.fromString(raw),
-                            rows.getString(12)));
+                            rows.getString(12),inventory));
                     }
                 }
             }

@@ -20,10 +20,11 @@ final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
     private static final String TABLE="world_journal_recovery_verified_tiles";
     private static final String ACTION=JournalPlacementRollback.APPLIED_ACTION;
     record Receipt(UUID intent,UUID world,long time,String actor,UUID player,String mode) {}
-    enum Kind { TILE, CONTAINER, DOOR, CHEST_SHELL, FALLING }
+    enum Kind { TILE, CONTAINER, DOOR, BED, CHEST_SHELL, FALLING }
     record Candidate(Receipt receipt,JournalStore.Recovery recovery,Kind kind) {
         boolean inventory() { return kind==Kind.CONTAINER; }
         boolean door() { return kind==Kind.DOOR; }
+        boolean bed() { return kind==Kind.BED; }
         boolean chestShell() { return kind==Kind.CHEST_SHELL; }
         boolean falling() { return kind==Kind.FALLING; }
     }
@@ -76,6 +77,7 @@ final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
         if (changes.stream().allMatch(change -> supported(change.expected(),change.replacement()))) return Kind.TILE;
         if (pairedContainers(changes)) return Kind.CONTAINER;
         if (pairedDoors(changes)) return Kind.DOOR;
+        if (restoredBed(changes)) return Kind.BED;
         if (changes.size()==1 && JournalEmptyChest.restoration(changes.getFirst())) return Kind.CHEST_SHELL;
         if (fallingPair(changes)) return Kind.FALLING;
         return null;
@@ -98,8 +100,22 @@ final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
 
     private static boolean door(String data) {
         var shape=JournalBlockPair.shape(data);
-        // Beds have separate block-entity state, which this receipt does not verify.
         return shape!=null && shape.hinge()!=null && !JournalInventoryState.hasInventory(data);
+    }
+
+    // Restrict receipts to ordinary coloured beds. Never infer a mate or accept an occupied half.
+    private static boolean restoredBed(List<Change> changes) {
+        if (changes.size()!=2 || changes.getFirst().cell().equals(changes.getLast().cell())) return false;
+        for (var change:changes) {
+            var data=change.replacement();
+            var shape=JournalBlockPair.shape(data);
+            if (!JournalWaterRollback.air(change.expected()) || shape==null || shape.hinge()!=null
+                || !data.equals(shape.material()+"[facing="+shape.facing().name().toLowerCase(java.util.Locale.ROOT)
+                    +",occupied=false,part="+shape.part()+"]")
+                || java.util.Arrays.stream(org.bukkit.DyeColor.values()).noneMatch(colour ->
+                    shape.material().equals("minecraft:"+colour.name().toLowerCase(java.util.Locale.ROOT)+"_bed"))) return false;
+        }
+        return JournalBlockPair.complete(changes);
     }
 
     private static boolean pairedContainers(List<Change> changes) {
@@ -121,7 +137,7 @@ final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
         for (var change:changes) {
             var cell=change.cell();
             if (!change.replacement().equals(access.read(cell))) return false;
-            if (kind==Kind.FALLING && JournalFallingBlocks.supported(change.replacement())) {
+            if (kind==Kind.BED || kind==Kind.FALLING && JournalFallingBlocks.supported(change.replacement())) {
                 int y=cell.y()-1;
                 if (y<world.getMinHeight()) return false;
                 var floor=world.getBlockAt(cell.x(),y,cell.z());
@@ -181,6 +197,7 @@ final class JournalTileSettlement implements JournalRollbackExecutor.Journal {
                 case TILE -> "journal-tile-reconciled";
                 case CONTAINER -> "journal-container-reconciled";
                 case DOOR -> "journal-door-reconciled";
+                case BED -> "journal-bed-reconciled";
                 case CHEST_SHELL -> "journal-chest-shell-reconciled";
                 case FALLING -> "journal-falling-reconciled";
             },List.of());

@@ -86,6 +86,16 @@ public final class SurvivalPickupAuditSmoke extends JavaPlugin {
                 world.getBlockAt(x,Y,z).setType(Material.AIR,false);
                 world.getBlockAt(x,Y+1,z).setType(Material.AIR,false);
             }
+            if (Boolean.getBoolean("journal.pickup.trail")) {
+                nms.initInventoryMenu();
+                observePickupEvents(player);
+                attempt(nms,4,3,()->{
+                    server.getPlayerList().getPlayersByUUID().remove(profile.id());
+                    connection.channel.close();
+                    Bukkit.shutdown();
+                });
+                return;
+            }
             observePickupEvents(player);
             attempt(nms,4,0,()->attempt(nms,9,1,()->attempt(nms,13,2,()->{
                 server.getPlayerList().getPlayersByUUID().remove(profile.id());
@@ -134,6 +144,10 @@ public final class SurvivalPickupAuditSmoke extends JavaPlugin {
             }
             original.setPickupDelay(0);
             ((net.minecraft.world.entity.item.ItemEntity)((org.bukkit.craftbukkit.entity.CraftItem)original).getHandle()).playerTouch(nms);
+            if (variant==3) {
+                trace(nms,original,rows.getFirst().operation(),done);
+                return;
+            }
             var after=player.getInventory().getStorageContents();
             int changed=0;
             for(int i=0;i<before.length;i++) if(!Objects.equals(before[i],after[i])) changed++;
@@ -184,6 +198,67 @@ public final class SurvivalPickupAuditSmoke extends JavaPlugin {
             } else getLogger().info("STEM_PICKUP_AUDIT_AMBIGUOUS_REFUSED");
             done.run();
         }),10);
+    }
+
+    private void nativeOpen(net.minecraft.server.level.ServerPlayer nms,org.bukkit.block.Chest chest) {
+        var provider=nms.level().getBlockEntity(new net.minecraft.core.BlockPos(chest.getX(),chest.getY(),chest.getZ()));
+        check(provider instanceof net.minecraft.world.MenuProvider,"Chest tile did not provide a native menu.");
+        check(nms.openMenu((net.minecraft.world.MenuProvider)provider).isPresent(),"Expected native chest view.");
+    }
+
+    private void nativeClose(net.minecraft.server.level.ServerPlayer nms) {
+        nms.connection.handleContainerClose(new net.minecraft.network.protocol.game.ServerboundContainerClosePacket(nms.containerMenu.containerId));
+    }
+
+    private static void sendClick(net.minecraft.server.level.ServerPlayer nms,int slot,int button,
+                                  net.minecraft.world.inventory.ContainerInput kind) {
+        nms.connection.handleContainerClick(new net.minecraft.network.protocol.game.ServerboundContainerClickPacket(
+            nms.containerMenu.containerId,nms.containerMenu.getStateId(),(short)slot,(byte)button,kind,
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>(),net.minecraft.network.HashedStack.EMPTY));
+    }
+
+    private void trace(net.minecraft.server.level.ServerPlayer nms,org.bukkit.entity.Item original,long op,Runnable done) {
+        var player=nms.getBukkitEntity();
+        var block=world.getBlockAt(6,Y,4);
+        block.setType(Material.CHEST,false);
+        var chest=(org.bukkit.block.Chest)block.getState();
+        var inv=chest.getBlockInventory();
+        inv.setItem(0,new org.bukkit.inventory.ItemStack(Material.COBBLESTONE,3));
+        nms.setPos(5.5,Y,4.5);
+        check(!original.isValid() && player.getInventory().getItem(1).getAmount()==1,"Native pickup missing");
+        boolean intervened=Boolean.getBoolean("journal.pickup.intervene");
+        if (intervened) {
+            int was=slotChanges;
+            nms.inventoryMenu.broadcastChanges();
+            var copy=player.getInventory().getItem(1).clone();
+            player.getInventory().setItem(1,new org.bukkit.inventory.ItemStack(Material.DIAMOND));
+            nms.inventoryMenu.broadcastChanges();
+            check(slotChanges>was,"The fixture player did not receive a native slot notification");
+            player.getInventory().setItem(1,copy);
+            nms.inventoryMenu.broadcastChanges();
+        }
+        nativeOpen(nms,chest);
+        sendClick(nms,55,0,net.minecraft.world.inventory.ContainerInput.QUICK_MOVE);
+        Bukkit.getScheduler().runTaskLater(this,()->step(()->{
+            check(inv.getItem(0).getAmount()==4 && player.getInventory().getItem(1)==null,"Missing merged deposit");
+            sendClick(nms,0,0,net.minecraft.world.inventory.ContainerInput.QUICK_MOVE);
+            Bukkit.getScheduler().runTaskLater(this,()->step(()->{
+                nativeClose(nms);
+                execute("audit","entities","world:"+world.getName());
+                var links=store.entities(world.getUID(),player.getName(),"minecraft:item",null,null,10).stream()
+                    .filter(row->row.entity().equals(original.getUniqueId()) && row.action().equals(JournalPickupTrail.ACTION)).toList();
+                if (intervened) check(links.isEmpty(),"Observed replacement kept a pickup trace");
+                else check(links.size()==2 && links.getFirst().cause().contains("after #")
+                    && links.getLast().cause().contains("after pickup"),"Transfer evidence missing: "+links);
+                var before=JournalPlayerTransfer.encode(player.getInventory().getContents());
+                execute("audit","reclaim","world:"+world.getName(),"operation:"+op);
+                check(messages.stream().anyMatch(m->m.contains("no longer live")) && inv.isEmpty()
+                    && player.getInventory().getItem(8).getAmount()==4 && world.getBlockAt(4,Y,4).getType().isAir()
+                    && before.equals(JournalPlayerTransfer.encode(player.getInventory().getContents())),"Unproved reclaim changed state");
+                getLogger().info(intervened?"STEM_PICKUP_OBSERVED_REPLACEMENT_BREAKS_TRAIL":"STEM_PICKUP_MERGED_TWO_TRANSFERS_AUDIT_ONLY_PASS");
+                done.run();
+            }),4);
+        }),4);
     }
 
     private final List<String> observed=new ArrayList<>();

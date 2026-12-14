@@ -19,7 +19,7 @@ import java.util.function.Function;
 
 import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.*;
 
-/** Rebuilds the measured steady-state field of a small, enclosed, one-level pool. */
+/** Rebuilds the measured steady-state field of a small enclosed pool or a single stepped channel. */
 final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
     private static final int MAX_LEVEL=7, MAX_CELLS=32, MAX_ROOTS=4, MAX_HOPS=128;
     private static final long MAX_AGE=120_000;
@@ -85,18 +85,37 @@ final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
             var floor=offset(point,0,-1,0);
             var ceiling=offset(point,0,1,0);
             String roof=read.apply(ceiling);
-            // A full, stable roof bounds the same one-layer hydraulic field as a solid side wall.
-            // Partial blocks, waterlogged blocks and water above are not evidence of closure.
-            if (!wall(read.apply(floor)) || !(JournalWaterRollback.air(roof) || wall(roof))) throw unsupported();
-            boundary.add(floor);
-            boundary.add(ceiling);
+            // Discover the same fall from either bucket. Only level 8 with a flowing
+            // cell directly above it can join the two layers. Check the full shape below.
+            var below=read.apply(floor);
+            int levelHere=JournalWaterRollback.level(inside.get(point));
+            if (wall(below)) boundary.add(floor);
+            else if (levelHere>0 && levelHere<=MAX_LEVEL && JournalWaterRollback.level(below)==8) {
+                if (!inside.containsKey(floor)) {
+                    if (point.y()!=origin.y() || inside.size()>=MAX_CELLS || boundary.contains(floor)) throw unsupported();
+                    inside.put(floor,below);
+                    queue.add(floor);
+                }
+            } else throw unsupported();
+            if (levelHere==8) {
+                int above=JournalWaterRollback.level(roof);
+                if (above<=0 || above>MAX_LEVEL) throw unsupported();
+                if (!inside.containsKey(ceiling)) {
+                    if (point.y()!=origin.y() || inside.size()>=MAX_CELLS || boundary.contains(ceiling)) throw unsupported();
+                    inside.put(ceiling,roof);
+                    queue.add(ceiling);
+                }
+            } else {
+                if (!(JournalWaterRollback.air(roof) || wall(roof))) throw unsupported();
+                boundary.add(ceiling);
+            }
             for (var dir:DIRECTIONS) {
                 var neighbor=offset(point,dir[0],0,dir[1]);
                 if (inside.containsKey(neighbor) || boundary.contains(neighbor)) continue;
                 String state=read.apply(neighbor);
                 if (wall(state)) { boundary.add(neighbor); continue; }
                 int level=JournalWaterRollback.level(state);
-                if ((!JournalWaterRollback.air(state) && (level<0 || level>MAX_LEVEL)) || inside.size()>=MAX_CELLS)
+                if ((!JournalWaterRollback.air(state) && (level<0 || level>8)) || inside.size()>=MAX_CELLS)
                     throw unsupported();
                 inside.put(neighbor,state);
                 queue.add(neighbor);
@@ -120,14 +139,17 @@ final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
             || roots.stream().map(JournalStore.Entry::incidentId).distinct().count()!=roots.size()
             || roots.stream().noneMatch(r -> r.id()==removed.id())) throw unsupported();
         Cell anchor=cell(removed);
-        if (inside.stream().anyMatch(c -> c.y()!=anchor.y() || !c.world().equals(anchor.world()))) throw unsupported();
+        if (inside.stream().anyMatch(c -> !c.world().equals(anchor.world()))) throw unsupported();
+        boolean stepped=inside.stream().anyMatch(c -> c.y()!=anchor.y());
         for (var entry:roots) {
             if (!root(entry) || !inside.contains(cell(entry)) || byCell.put(cell(entry),entry)!=null) throw unsupported();
         }
-        var before=field(inside,byCell.keySet());
+        var highest=byCell.keySet().stream().max(Comparator.comparingInt(Cell::y)).orElseThrow();
+        var before=stepped ? steppedField(inside,highest,byCell.keySet(),true) : field(inside,byCell.keySet());
         var otherRoots=new LinkedHashSet<>(byCell.keySet());
         otherRoots.remove(cell(removed));
-        var after=field(inside,otherRoots);
+        var after=stepped && !anchor.equals(highest)
+            ? steppedField(inside,highest,byCell.keySet(),false) : field(inside,otherRoots);
         var changes=new ArrayList<Change>();
         var evidence=new ArrayList<Long>();
         for (var point:inside) {
@@ -157,7 +179,7 @@ final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
         for (var row:rows) {
             var change=row.change();
             int after=JournalWaterRollback.level(change.after());
-            if (!cell(row).equals(point) || change.beforeItems()!=null || change.afterItems()!=null || after<0 || after>MAX_LEVEL)
+            if (!cell(row).equals(point) || change.beforeItems()!=null || change.afterItems()!=null || after<0 || after>(JournalWaterRollback.level(actual)==8 ? 8 : MAX_LEVEL))
                 throw unsupported();
             if (source!=null && source.id()==row.id()) {
                 if (!root(row) || !JournalWaterRollback.air(previous)) throw unsupported();
@@ -171,6 +193,35 @@ final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
             evidence.add(row.id());
         }
         if (!rootFound || !previous.equals(actual)) throw unsupported();
+    }
+
+    // The upper source must be at the closed end of a straight run. The only outlet
+    // is the last cell, dropping one block onto a solid floor. Flow cannot climb back.
+    private static Map<Cell,Integer> steppedField(Set<Cell> inside,Cell source,Set<Cell> roots,boolean keepLower) {
+        if (roots.size()!=2) throw unsupported();
+        var lower=new LinkedHashSet<Cell>();
+        var upper=new LinkedHashSet<Cell>();
+        for (var c:inside) {
+            if (c.y()==source.y()) upper.add(c);
+            else if (c.y()==source.y()-1) lower.add(c);
+            else throw unsupported();
+        }
+        var lowerSource=roots.stream().filter(lower::contains).findFirst().orElseThrow(JournalWaterBasin::unsupported);
+        var outlets=upper.stream().map(c->offset(c,0,-1,0)).filter(lower::contains).toList();
+        if (outlets.size()!=1) throw unsupported();
+        var drop=outlets.getFirst();
+        int dx=drop.x()-source.x(), dz=drop.z()-source.z();
+        int length=Math.abs(dx)+Math.abs(dz);
+        if (length<1 || length>MAX_LEVEL || length+1!=upper.size() || dx!=0 && dz!=0
+            || lowerSource.equals(drop)) throw unsupported();
+        var levels=field(lower,keepLower ? Set.of(lowerSource,drop) : Set.of(drop));
+        levels.put(drop,8);
+        for (int i=0;i<=length;i++) {
+            var c=offset(source,i*Integer.signum(dx),0,i*Integer.signum(dz));
+            if (!upper.contains(c)) throw unsupported();
+            levels.put(c,i);
+        }
+        return levels;
     }
 
     private static Map<Cell,Integer> field(Set<Cell> inside,Set<Cell> sources) {
@@ -220,7 +271,7 @@ final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
     @Override public boolean canWrite(Change change) {
         int from=JournalWaterRollback.level(change.expected()), to=JournalWaterRollback.level(change.replacement());
         return block(change.cell())!=null && from>=0
-            && (JournalWaterRollback.air(change.replacement()) || from<to && to<=MAX_LEVEL);
+            && (JournalWaterRollback.air(change.replacement()) || (from<to || from==8 && to>0) && to<=MAX_LEVEL);
     }
     @Override public void write(Cell cell,String replacement) {
         var block=block(cell);

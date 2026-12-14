@@ -24,6 +24,7 @@ public final class StemcraftDoorSettlementReference extends JavaPlugin {
     private JournalStore store;
     private Connection data;
     private static final int Y=200;
+    private static final boolean BED=Boolean.getBoolean("journal.door.bed");
     private static final boolean VERIFY=Boolean.getBoolean("journal.door.verify");
     private static final boolean UNPROVED=Boolean.getBoolean("journal.door.unproved");
     private boolean armed, injected;
@@ -82,7 +83,7 @@ public final class StemcraftDoorSettlementReference extends JavaPlugin {
         store.appendBatch(List.of(new JournalStore.PendingOperation(world.getUID(),at.toEpochMilli(),"TestBuilder",
             UUID.randomUUID(),"CREATIVE","break",List.of(
                 new JournalStore.Change(4,Y,4,door("lower"),"minecraft:air",null,null,true),
-                new JournalStore.Change(4,Y+1,4,door("upper"),"minecraft:air",null,null,true)))));
+                new JournalStore.Change(BED?3:4,BED?Y:Y+1,4,door("upper"),"minecraft:air",null,null,true)))));
         var rows=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,4,Y,4,"break",null),0,5);
         check(!rows.isEmpty(),"Expected one seeded Creative door-break operation.");
         execute("audit","rollback","since:"+at,"operation:"+rows.getFirst().operation(),"world:"+world.getName());
@@ -95,18 +96,19 @@ public final class StemcraftDoorSettlementReference extends JavaPlugin {
         check(store.recovery(world.getUID())!=null,"Missing recovery lock.");
         check(rows("world_journal_recovery_verified_tiles","1=1")== (UNPROVED ? 0 : 1),"Wrong receipt state.");
         check(rows("world_journal_operations","action='journal-rollback'")==0,"Completion should have failed.");
-        getLogger().info("STEM_DOOR_SETTLEMENT_HALTING "+(UNPROVED ? "UNPROVED" : "SAVED"));
+        getLogger().info((BED?"STEM_BED":"STEM_DOOR")+"_SETTLEMENT_HALTING "+(UNPROVED ? "UNPROVED" : "SAVED"));
         System.out.flush();
         Runtime.getRuntime().halt(91); // Disposable process after intentional audit failure.
     }
 
     private static String door(String half) {
+        if (BED) return "minecraft:red_bed[facing=west,occupied=false,part="+(half.equals("lower")?"foot":"head")+"]";
         return "minecraft:oak_door[facing=west,half="+half+",hinge=right,open=false,powered=false]";
     }
 
     private void exactFootprint() {
         check(world.getBlockAt(4,Y,4).getBlockData().getAsString().equals(door("lower"))
-            && world.getBlockAt(4,Y+1,4).getBlockData().getAsString().equals(door("upper"))
+            && world.getBlockAt(BED?3:4,BED?Y:Y+1,4).getBlockData().getAsString().equals(door("upper"))
             && world.getBlockAt(5,Y,4).getType()==Material.DIAMOND_BLOCK,"Wrong saved door or changed neighbor.");
     }
 
@@ -124,21 +126,23 @@ public final class StemcraftDoorSettlementReference extends JavaPlugin {
             check(messages.stream().noneMatch(m -> m.contains("recovery-confirm")),messages.toString());
             check(store.recovery(world.getUID())!=null && rows("world_journal_operations","action='journal-rollback'")==0,
                 "Missing receipt did not preserve the lock.");
-            getLogger().info("STEM_DOOR_SETTLEMENT_RESTART_UNPROVED_REFUSED");
+            getLogger().info((BED?"STEM_BED":"STEM_DOOR")+"_SETTLEMENT_RESTART_UNPROVED_REFUSED");
         } else {
-            check(messages.stream().anyMatch(m -> m.contains("Both door positions match")),messages.toString());
+            check(messages.stream().anyMatch(m -> m.contains(BED?"Both bed positions match":"Both door positions match")),messages.toString());
             var lower=world.getBlockAt(4,Y,4);
-            lower.setBlockData(Bukkit.createBlockData(door("lower").replace("hinge=right","hinge=left")),false);
+            if (BED) world.getBlockAt(3,Y-1,4).setType(Material.AIR,false);
+            else lower.setBlockData(Bukkit.createBlockData(door("lower").replace("hinge=right","hinge=left")),false);
             execute("audit","recovery-confirm","preview:"+previewToken,"world:"+world.getName());
             check(store.recovery(world.getUID())!=null && rows("world_journal_operations","action='journal-rollback'")==0
-                && lower.getBlockData().getAsString().contains("hinge=left"),"Stale confirmation changed the door.");
-            lower.setBlockData(Bukkit.createBlockData(door("lower")),false);
+                && (BED ? world.getBlockAt(3,Y-1,4).getType()==Material.AIR : lower.getBlockData().getAsString().contains("hinge=left")),"Stale confirmation changed the door.");
+            if (BED) world.getBlockAt(3,Y-1,4).setType(Material.STONE,false);
+            else lower.setBlockData(Bukkit.createBlockData(door("lower")),false);
             execute("audit","recovery-preview","world:"+world.getName());
             execute("audit","recovery-confirm","preview:"+previewToken,"world:"+world.getName());
             check(store.recovery(world.getUID())==null && rows("world_journal_operations","action='journal-rollback'")==1
-                && rows("world_journal_operations","action='journal-door-reconciled'")==1,messages.toString());
+                && rows("world_journal_operations",BED?"action='journal-bed-reconciled'":"action='journal-door-reconciled'")==1,messages.toString());
             exactFootprint();
-            getLogger().info("STEM_DOOR_SETTLEMENT_RESTART_SAVED_RECONCILED");
+            getLogger().info((BED?"STEM_BED":"STEM_DOOR")+"_SETTLEMENT_RESTART_SAVED_RECONCILED");
         }
         Bukkit.shutdown();
     }

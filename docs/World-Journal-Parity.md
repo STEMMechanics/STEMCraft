@@ -67,6 +67,52 @@ rollback row count is not evidence that the blocks were restored.
 | Saved same-shape FAWE banner restore, then failed audit transaction | Standalone recovery safeguard | Native Paper restart preserved exact restored banner and unchanged neighbor; a post-preview pattern edit refused without writes, and the saved receipt could be reconciled without applying the tile data again |
 | Recent proved transfer, disconnect then authenticated rejoin | Not compared for this short player-data handoff | In one Paper process a second player instance loaded the one-use marker and exact inventory from Paper's real save file. A stale pre-disconnect preview refused; a fresh rollback conserved both sides. Missing marker, duplicate admission, changed chest and mismatched authenticated UUID refused. Fixture controls the Paper login callback, not a Mojang handshake |
 | Whole stack picked up from one chest and returned to one empty or matching partially filled slot on normal close | Not compared for this specific cursor lifecycle | Actual Paper menu packets and SQLite confirmation restored the exact named stack, including unmerging five items from a matching stack of two. Split destinations, intervening clicks, and plugin-triggered closes remained audit-only |
+| Survival player death, respawn, four original stacks plus an identical decoy | `co rollback u:DeathFixture t:5m r:#world a:inventory` left the inventory empty and all five stacks on the ground | All 43 slots matched the saved pickaxe, emeralds, helmet, offhand torches and empty slots. Only the four witnessed entities disappeared. A stale preview, a missing emerald stack and repeat confirmation refused. With keepInventory enabled the respawn retained the exact inventory and no return was offered. |
+| Player picks up a death stack, merges and deposits into a chest | Standalone custody test | Twelve emeralds from slot 8 joined five in slot 1 and two in the chest. Both pickup and deposit referenced the original UUID. Even with the player empty again, confirmation left all 19 in the chest, the identical decoy and the other three drops untouched. |
+| Pickup followed by two chest moves | Standalone observation test | Paper picked up one cobblestone, merged it with three in the chest, then withdrew four to hotbar slot 8. Both transfers linked to the pickup UUID. An observed substitution broke the trail even after the original bytes returned. Neither path authorised reclaim. |
+| Two bucket sources separated by a one-block descent | Upper channel drained but the lower fall still had level 8 after 60 ticks | All 84 cells matched an independent vanilla control with the lower source retained. The fall became level 2. A changed waterlogged roof refused before any writes. |
+| Remove the lower bucket instead | All three lower cells became air while the upper channel remained wet | All 84 cells matched a separate native withdrawal. The upper channel kept feeding the fall and only the lower bucket changed, from source to level 2. |
+| Floor soul torch and simultaneous collateral damage | Single soul torch restored with one spare item left on the ground | Restored the torch, poppy and dandelion, removed all three original items and preserved a separate spill. One missing original blocked the entire rollback and left the other two items intact. |
+| FAWE 2.16.3 empty decorated pot and ownerless standing zombie head | Standalone editor tests | Restored ordered pot decorations and the unset head sound without changing neighbours. Inserting three emeralds in the pot after preview blocked the write. Inventory, loot tables and unknown pot fields are excluded. |
+| Warm and cold adult frogs | Standalone mob tests | Restored variant, age, age lock, name, AI and four health points. Original XP removed. Missing XP or a listener changing the variant prevented restoration. |
+| Idle adult panda with two brown genes or a hidden brown gene | Standalone mob tests | Both genes, age lock, health, name and AI matched after revival. The original items and XP disappeared. Missing XP and a changed hidden gene prevented revival without consuming the remaining rewards. |
+| Player collected mutton and XP after sheep preview | Restored a red sheep with eight health points and AI enabled. The player kept six mutton and three XP. | Refused revival. The recorded pickup linked the original item to the killed sheep. No extra sheep, no debit of the merged stack or XP, and no change to unrelated items or remaining loot. |
+| Interrupted red bed restoration | Standalone recovery test | Restart loaded the west-facing pair and unchanged neighbour. A missing support refused confirmation. Restoring the support allowed audit completion only with a saved receipt. Identical cells without a receipt stayed locked. |
+| Interrupted player death return | Standalone recovery test | Restart loaded the exact saved player inventory, no originals and the same decoy UUID. With the final audit transaction rolled back, both player and world stayed locked. No automatic replay. |
+
+## Returning a witnessed player inventory
+
+Use `/world audit entities type:player [world:<name>]` to find the death.
+Admins with management permission can inspect the recorded slots with
+`/world audit entities operation:<id> [world:<name>]`. SQLite saves the
+inventory observed during the death event, including metadata, in the
+same transaction as the event. Normal history retention removes both.
+The command lists slot numbers, quantities and materials. An unsupported
+inventory shape or a snapshot above 128 KiB leaves only the event summary.
+Kept inventories and deaths without a complete set of witnessed drops
+remain history only. The saved inventory alone never authorises a return.
+
+Preview with `/world audit death-return operation:<id> [world:<name>]` and
+use the one-use confirmation link or `/world audit death-confirm world:<name> preview:<token>`.
+Both management and rollback permissions are required. The same Survival player
+must be online, respawned in the original world, with empty inventory and cursor
+and no external menu open. Evidence expires after 2,400 ticks. XP stays untouched.
+
+A temporary per-stack marker binds a slot to a spawning entity. The journal
+removes the marker at spawn and checks the original UUIDs and exact contents again
+at confirmation. Partial keeps, missing stacks, merges, logouts and incomplete
+observations prevent a return. A failed save or audit needs manual inspection.
+Player and world saves are separate operations.
+
+Use `/world audit entities type:item [world:<name>]` for pickup details.
+The pickup must move a complete, witnessed block drop, player death stack
+or mob drop into one slot. Removing one death stack cancels eligibility for
+restoration while preserving independent observations of the other drops.
+Pickup trails describe whole-stack moves through a single chest for up to
+120 seconds. The audit links confirmed transfer operations to the original
+item UUID, including moves into a matching stack. A split, expired observation
+or visible replacement ends the link. Paper can miss changes between callbacks.
+These observations never authorise taking items from a player or chest.
 
 ## Removing a witnessed mob spawn
 
@@ -96,7 +142,9 @@ player. The UUID changes. It reclaims the original item and XP entities only;
 picked-up, merged, missing or changed rewards fail closed. Scope is a small set of passive and hostile mobs without passengers,
 conversions, effects or plugin data. Ordinary hostile gear is allowed only
 when every equipped item was observed as a separately accounted original
-drop. The live fixtures cover a sheep and an equipped adult zombie.
+drop. Native fixtures include sheep, equipped adult zombies, adult frogs and idle adult pandas.
+Once rewards enter inventory or the XP balance, matching amounts cannot
+identify them. The journal refuses revival even if the total still matches.
 An unresolved restore keeps the world rollback lock and reports its mob IDs.
 If Paper saved a completed restore, or explicitly rejected a spawn before
 anything was written and the original rewards were verified intact, the
@@ -109,9 +157,9 @@ before a receipt stays locked.
 
 | Workstream | Acceptance still to prove |
 | --- | --- |
-| Items and inventories | Picked-up drops, ordinary merges and multi-slot transfers, plus offline/death inventories, with no lost or duplicated items. Existing exact-slot cases do not satisfy this. |
-| World damage | Mixed and waterlogged spills, additional washout and redstone cases, and editor block entities beyond the sign fixture. Compare actual before/after cells and adjacent unaffected cells. |
-| Mob deaths | More ordinary mob types, pets and equipment, with original reward accounting after collection and without changing unrelated entities. |
+| Items and inventories | Continuous custody after pickup, split or unobserved transfers, offline deaths and partially collected inventories remain unproved. |
+| World damage | Open overlapping spills, multiple falls, wider waterlogging and collateral damage, and additional editor block entities remain outside the tested shapes. |
+| Mob deaths | More pet states, equipment and mob variants. Collected rewards require independent evidence of custody before safe reversal is possible. |
 | Interrupted rollback | Correct resolution at each durable phase for blocks, tiles, drops, player inventories and mobs, including interruptions before a completed outcome is confirmed. Receipts cover a narrower case. |
 
 Mark a workstream complete only when its reference scenarios and regression
@@ -122,7 +170,7 @@ safety differences. Historical CoreProtect record import is not part of this wor
 
 The draft is not a CoreProtect replacement until the parity suite covers
 larger and multi-axis piston mechanisms and moving block entities, more washed-away block types,
-reconstruction of general mixed floods outside small enclosed one-layer pools, wider chest and player inventory
+reconstruction of general mixed floods outside small enclosed pools and the tested step, wider chest and player inventory
 transactions and Survival drop provenance, other editor tile data, and
 rollback/restore lifecycle across restart or interruption. Compare exact
 production Paper/FAWE versions before rollout. Reject unproved states instead

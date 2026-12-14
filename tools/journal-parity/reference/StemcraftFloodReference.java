@@ -32,6 +32,7 @@ public final class StemcraftFloodReference extends JavaPlugin {
     private static final boolean LOSE_DROP=Boolean.getBoolean("stem.parity.flood-lose-drop");
     private static final String SECOND=System.getProperty("stem.parity.second-spill","none");
     private final List<String> messages=new ArrayList<>();
+    private static final boolean MULTI=Boolean.getBoolean("stem.parity.multi-washout");
     private static final Material WASHED=Material.valueOf(System.getProperty("stem.parity.washed","TORCH"));
     @Override public void onEnable() { Bukkit.getScheduler().runTaskLater(this,() -> step(this::seed),40); }
 
@@ -57,7 +58,7 @@ public final class StemcraftFloodReference extends JavaPlugin {
             case "events" -> proxy(EventService.class,(method,values) -> {
                 Listener listener=new Listener(){};
                 Bukkit.getPluginManager().registerEvent((Class)values[0],listener,(EventPriority)values[2],
-                    (l,e) -> ((EventHandler)values[1]).handle(e),this,(boolean)values[3]);
+                    (l,e) -> { if (((Class)values[0]).isInstance(e)) ((EventHandler)values[1]).handle(e); },this,(boolean)values[3]);
                 return listener;
             });
             case "messages" -> proxy(MessageService.class,(method,values) -> {
@@ -73,6 +74,12 @@ public final class StemcraftFloodReference extends JavaPlugin {
         }
         if (WASHED!=Material.TORCH) world.getBlockAt(6,Y-1,5).setType(Material.DIRT,false);
         block(6).setType(WASHED,true);
+        if (MULTI) {
+            world.getBlockAt(5,Y-1,5).setType(Material.DIRT,false);
+            world.getBlockAt(7,Y-1,5).setType(Material.DIRT,false);
+            block(5).setType(Material.POPPY,true);
+            block(7).setType(Material.DANDELION,true);
+        }
         source("FloodTester",block(4));
         if ("mixed".equals(SECOND)) {
             source("OtherTester",block(8));
@@ -121,16 +128,21 @@ public final class StemcraftFloodReference extends JavaPlugin {
         var filter=new JournalStore.Filter(world.getUID(),null,null,null,null,null,null,null,DROPS ? "flow-washout-drop" : "flow-washout",null);
         var rows=store.find(filter,0,10);
         for (var row:rows) getLogger().info("FLOOD_AUDIT "+row.action()+" "+row.change());
-        check(rows.size()==1 && rows.getFirst().change().reversible(),"Missing attested torch washout");
+        check(rows.size()==(MULTI?3:1) && rows.stream().allMatch(row->row.change().reversible()),"Missing attested torch washout");
         execute("audit","water","operation:"+rows.getFirst().operation(),"world:"+world.getName());
         check(messages.stream().anyMatch(s -> s.contains("Water rollback preview:")),messages.toString());
         if (DROPS) check(drops().size()==1 && drops().getFirst().getItemStack().getAmount()==1
             && !drops().getFirst().getItemStack().hasItemMeta(),"Expected one unmodified torch drop.");
+        var originals=world.getEntitiesByClass(org.bukkit.entity.Item.class);
+        if (MULTI) check(originals.size()==3 && originals.stream().map(i->i.getItemStack().getType()).collect(
+            java.util.stream.Collectors.toSet()).equals(Set.of(WASHED,Material.POPPY,Material.DANDELION)),"Missing washout items");
         if (LOSE_DROP) {
             drops().getFirst().remove();
             execute("audit","confirm","world:"+world.getName());
             check(messages.stream().anyMatch(s -> s.contains("no longer available")),messages.toString());
             check(block(4).getType()==Material.WATER && block(6).getType()==Material.WATER,"Rollback changed blocks after the drop vanished.");
+            if (MULTI) check(originals.stream().filter(org.bukkit.entity.Item::isValid).count()==2
+                && block(5).getType()==Material.WATER && block(7).getType()==Material.WATER,"Partial collateral rollback");
             getLogger().info("STEM_FLOOD_MISSING_DROP_REFUSED");
             Bukkit.shutdown();
             return;
@@ -141,6 +153,11 @@ public final class StemcraftFloodReference extends JavaPlugin {
             getLogger().info("STEM_FLOOD_AFTER source="+block(4).getType()+" torch="+block(6).getType()+" far="+block(8).getType());
             check(block(4).getType().isAir() && block(6).getType()==WASHED && block(8).getType().isAir(),
                 "Reference outcome not matched.");
+            if (MULTI) {
+                check(block(5).getType()==Material.POPPY && block(7).getType()==Material.DANDELION
+                    && originals.stream().noneMatch(org.bukkit.entity.Item::isValid),"Collateral damage or drops remain");
+                getLogger().info("STEM_MULTI_WASHOUT_EXACT_THREE_ORIGINALS");
+            }
             var area=new org.bukkit.util.BoundingBox(3,Y-1,4,10,Y+4,7);
             check(world.getNearbyEntities(area).stream().noneMatch(e -> e instanceof org.bukkit.entity.Item),
                 "Rollback spawned a dropped item.");

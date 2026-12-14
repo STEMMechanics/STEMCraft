@@ -15,8 +15,14 @@ import java.util.UUID;
 final class JournalEntityAudit {
     private static final int MAX_PENDING=256, MAX_TRACKED=1024;
     private static final long TRACK_MS=20*60*1_000L;
+    record DeathInventory(int slots,String contents) {}
     record Entry(long operation,UUID world,long time,int x,int y,int z,UUID entity,String kind,
-                 String action,String cause,String actor,UUID player,String mode) {}
+                 String action,String cause,String actor,UUID player,String mode,DeathInventory inventory) {
+        Entry(long operation,UUID world,long time,int x,int y,int z,UUID entity,String kind,
+              String action,String cause,String actor,UUID player,String mode) {
+            this(operation,world,time,x,y,z,entity,kind,action,cause,actor,player,mode,null);
+        }
+    }
     private final STEMCraftAPI api;
     private final JournalStore store;
     private final List<Entry> pending=new ArrayList<>();

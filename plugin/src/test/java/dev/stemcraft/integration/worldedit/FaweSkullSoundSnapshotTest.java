@@ -19,6 +19,7 @@ class FaweSkullSoundSnapshotTest {
         assertEquals("minecraft:entity.zombie.ambient",SkullSoundSnapshot.decode(sound).toString());
         assertTrue(WorldEditTileSnapshot.isTypedTile(sound));
         assertTrue(WorldEditTileSnapshot.sameSupportedTile("minecraft:player_head[rotation=0]",unset,sound));
+        assertTrue(WorldEditTileSnapshot.sameSupportedTile("minecraft:zombie_head[rotation=0]",unset,sound));
         assertFalse(WorldEditTileSnapshot.sameSupportedTile("minecraft:skeleton_skull[rotation=0]",unset,sound));
     }
 

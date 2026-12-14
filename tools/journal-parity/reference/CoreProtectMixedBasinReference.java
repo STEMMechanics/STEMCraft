@@ -18,6 +18,8 @@ public final class CoreProtectMixedBasinReference extends JavaPlugin {
     private World world;
     private CoreProtectAPI audit;
     private static final int Y=200,Z=5;
+    private static final boolean LOWER=Boolean.getBoolean("stem.parity.lower");
+    private static final boolean STEP=LOWER || Boolean.getBoolean("stem.parity.step");
     private static final boolean MIXED=Boolean.getBoolean("stem.parity.mixed");
 
     private static final Material WASHED=Material.valueOf(System.getProperty("stem.parity.washed","TORCH"));
@@ -35,8 +37,13 @@ public final class CoreProtectMixedBasinReference extends JavaPlugin {
             world.getBlockAt(x,Y-1,z).setType(Material.STONE,false);
             world.getBlockAt(x,Y,z).setType(x==3 || x==9 || z!=Z ? Material.STONE : Material.AIR,false);
         }
-        source("FloodTester",4);
-        source("OtherTester",8);
+        if (STEP) {
+            for (int x=3;x<=9;x++) for (int y=Y-2;y<=Y+1;y++) for (int dz=-1;dz<=1;dz++)
+                world.getBlockAt(x,y,Z+dz).setType(dz==0 && ((y==Y && x>=4 && x<=6)
+                    || (y==Y-1 && x>=6 && x<=8)) ? Material.AIR : Material.STONE,false);
+        }
+        source(LOWER?"OtherTester":"FloodTester",4);
+        source(LOWER?"FloodTester":"OtherTester",8);
         Bukkit.getScheduler().runTaskLater(this,() -> step(this::query),180);
     }
     private void source(String name,int x) {
@@ -84,6 +91,8 @@ public final class CoreProtectMixedBasinReference extends JavaPlugin {
         });
     }
     private String waterLevels() {
+        if (STEP) return List.of(block(4),block(5),block(6),world.getBlockAt(6,Y-1,Z),block(7),block(8))
+            .stream().map(b->b.getBlockData().getAsString()).toList().toString();
         return java.util.stream.IntStream.rangeClosed(4,8).mapToObj(x -> block(x).getBlockData().getAsString()).toList().toString();
     }
     private int droppedTorches() {
@@ -91,7 +100,7 @@ public final class CoreProtectMixedBasinReference extends JavaPlugin {
             .filter(org.bukkit.entity.Item.class::isInstance).map(org.bukkit.entity.Item.class::cast)
             .filter(item -> item.getItemStack().getType()==WASHED).mapToInt(item -> item.getItemStack().getAmount()).sum();
     }
-    private Block block(int x) { return world.getBlockAt(x,Y,Z); }
+    private Block block(int x) { return world.getBlockAt(x,STEP && x>6 ? Y-1 : Y,Z); }
     private void step(Runnable step) {
         try { step.run(); } catch(Throwable error) {
             getLogger().log(java.util.logging.Level.SEVERE,"CP_PARITY_BASELINE_FAILED",error);

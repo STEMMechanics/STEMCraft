@@ -113,7 +113,7 @@ final class JournalPlacementRollback implements JournalRollbackExecutor.WorldAcc
         Block block = existing(cell);
         if (block == null) return null;
         var state=block.getState();
-        if (state instanceof Sign || state instanceof Banner || state instanceof Skull)
+        if (state instanceof Sign || state instanceof Banner || state instanceof Skull || state instanceof org.bukkit.block.DecoratedPot)
             return WorldEditTileSnapshot.typedTileState(state).map(bytes -> JournalInventoryState.encode(
                 state.getBlockData().getAsString(),bytes)).orElse(null);
         if (state instanceof Container container && CONTAINERS.contains(block.getType())) {

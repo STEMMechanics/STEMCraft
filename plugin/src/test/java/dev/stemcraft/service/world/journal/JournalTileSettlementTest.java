@@ -43,10 +43,19 @@ class JournalTileSettlementTest {
         assertFalse(JournalTileSettlement.supported(plan(landed,restore,new Change(UPPER,AIR,"minecraft:stone"))));
     }
 
-    @Test void bedsDoNotUseDoorReceipts() {
+    @Test void onlyCompleteUnoccupiedColouredBedRestorationsHaveReceipts() {
         var foot="minecraft:red_bed[facing=west,occupied=false,part=foot]";
-        assertFalse(JournalTileSettlement.supported(plan(new Change(LOWER,AIR,foot),
-            new Change(new Cell(WORLD,3,64,4),AIR,foot.replace("part=foot","part=head")))));
+        var head=foot.replace("part=foot","part=head");
+        var mate=new Cell(WORLD,3,64,4);
+        var first=new Change(LOWER,AIR,foot);
+        assertTrue(JournalTileSettlement.supported(plan(first,new Change(mate,AIR,head))));
+        assertFalse(JournalTileSettlement.supported(plan(first)));
+        assertFalse(JournalTileSettlement.supported(plan(first,new Change(UPPER,AIR,head))));
+        assertFalse(JournalTileSettlement.supported(plan(first,new Change(mate,head,AIR))));
+        for (var invalid:List.of(head.replace("false","true"),head.replace("west","east"),
+            head.replace("red","blue"),head.replace("head","foot"),head.replace("]",",extra=true]")))
+            assertFalse(JournalTileSettlement.supported(plan(first,new Change(mate,AIR,invalid))));
+        assertFalse(JournalTileSettlement.supported(plan(new Change(LOWER,foot,AIR),new Change(mate,head,AIR))));
     }
 
     private static Plan plan(Change... changes) { return new Plan(List.of(changes),List.of(),Map.of()); }

@@ -29,4 +29,24 @@ class JournalEntityAuditTest {
             }
         }
     }
+
+    @Test void deathInventoryIsScopedToExactOperationAndPrunedWithIt() throws Exception {
+        try (var connection=DriverManager.getConnection("jdbc:sqlite::memory:")) {
+            var store=new JournalStore(JournalPlayerTransferIntentsTest.api(connection));
+            store.start();
+            UUID world=UUID.randomUUID(), player=UUID.randomUUID();
+            var inventory=new JournalEntityAudit.DeathInventory(43,"AQID");
+            store.appendEntities(List.of(new JournalEntityAudit.Entry(0,world,10,3,60,-4,player,"minecraft:player",
+                JournalPlayerDeath.ACTION,"four stacks","Alex",player,"SURVIVAL",inventory)));
+            var row=store.entities(world,"alex","minecraft:player",null,null,10).getFirst();
+            assertNull(row.inventory());
+            assertTrue(store.entities(UUID.randomUUID(),null,null,null,row.operation(),1).isEmpty());
+            assertEquals(inventory,store.entities(world,null,null,null,row.operation(),1).getFirst().inventory());
+            store.prune(100);
+            try (var q=connection.createStatement(); var result=q.executeQuery("SELECT COUNT(*) FROM world_journal_death_inventory")) {
+                assertTrue(result.next());
+                assertEquals(0,result.getInt(1));
+            }
+        }
+    }
 }

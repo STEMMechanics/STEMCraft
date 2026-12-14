@@ -45,7 +45,12 @@ final class JournalInventoryTransfers {
     private record Suspended(long operation,long expires,JournalPlayerTransfer.Transfer material) {}
     private final JournalPlayerHandoffs<Suspended> handoffs=new JournalPlayerHandoffs<>(MAX_CANDIDATES);
 
-    JournalInventoryTransfers(STEMCraftAPI api,JournalStore store) {
+    private final JournalPickupTrail trail;
+    private final JournalEntityAudit audit;
+
+    JournalInventoryTransfers(STEMCraftAPI api,JournalStore store,JournalPickupTrail trail,JournalEntityAudit audit) {
+        this.trail=trail;
+        this.audit=audit;
         this.api=api;
         this.store=store;
     }
@@ -93,6 +98,7 @@ final class JournalInventoryTransfers {
 
     private void stage(JournalPlayerTransfer.Pending start,BooleanSupplier healthy,Runnable flush) {
         var key=start.session().getUniqueId();
+        var trace=trail.take(start);
         pending.put(key,start);
         api.tasks().runLater(1,() -> {
             if (pending.get(key)!=start) return;
@@ -101,7 +107,10 @@ final class JournalInventoryTransfers {
             flush.run();
             if (!healthy.getAsBoolean()) return;
             try {
-                JournalPlayerTransfer.finish(start).ifPresent(transfer -> accept(start.session(),transfer));
+                JournalPlayerTransfer.finish(start).ifPresent(transfer -> {
+                    long operation=accept(start.session(),transfer);
+                    if (trace!=null) audit.enqueue(trail.transfer(trace,start.session(),operation,transfer,System.currentTimeMillis()));
+                });
             } catch (RuntimeException error) {
                 api.messages().warn("Inventory transfer could not be verified; no rollback capability was issued.",error);
             }
@@ -267,6 +276,7 @@ final class JournalInventoryTransfers {
     }
 
     void slotChanged(Player player) {
+        trail.slotChanged(player);
         // The original click's slot notification may be delayed. Only its exact final storage
         // is acceptable. A new click/drop/etc revokes immediately, even if contents return to the same value.
         try {
@@ -287,6 +297,11 @@ final class JournalInventoryTransfers {
     }
 
     void blockTouched(Cell cell) {
+        trail.touched(cell);
+        inventoryClicked(cell);
+    }
+
+    void inventoryClicked(Cell cell) {
         handoffs.revokeIf(e -> e.material().touches(cell));
         pending.values().removeIf(e -> e.touches(cell));
         cursor.values().removeIf(e -> e.start().touches(cell));

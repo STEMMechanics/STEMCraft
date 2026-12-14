@@ -10,6 +10,7 @@ import org.bukkit.event.entity.*;
 import org.bukkit.plugin.java.JavaPlugin;
 
 public final class CoreProtectMobRevivalReference extends JavaPlugin implements Listener {
+    private static final boolean COLLECT=Boolean.getBoolean("journal.mob.collected");
     private World world;
     private Sheep sheep;
     private EntitySnapshot alive;
@@ -36,6 +37,7 @@ public final class CoreProtectMobRevivalReference extends JavaPlugin implements 
         var attacker=nms.getBukkitEntity(); attacker.setGameMode(GameMode.SURVIVAL);
         nms.setPos(3.5,200,3.5);
         nms.connection.handleAcceptPlayerLoad(new net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket());
+        if (COLLECT) { level.addNewPlayer(nms); nms.setNoGravity(true); }
         var at=new Location(world,6.5,200,6.5);
         sheep=world.spawn(at,Sheep.class,c->{c.customName(net.kyori.adventure.text.Component.text("Clover")); c.setAI(false); c.setHealth(4); c.setColor(DyeColor.RED);});
         sheep.damage(20,attacker);
@@ -44,6 +46,17 @@ public final class CoreProtectMobRevivalReference extends JavaPlugin implements 
             var items=world.getNearbyEntities(at,4,3,4).stream().filter(e->e instanceof Item).map(Entity::getUniqueId).toList();
             var orbs=world.getNearbyEntities(at,4,3,4).stream().filter(e->e instanceof ExperienceOrb).map(e->(ExperienceOrb)e).toList();
             require(alive!=null && sheep.isDead(),"Need native loot and XP");
+            if (COLLECT) {
+                var first=(Item)Bukkit.getEntity(items.getFirst());
+                var stack=first.getItemStack().clone();
+                attacker.getInventory().setItem(2,stack.asQuantity(4));
+                first.setPickupDelay(0);
+                ((net.minecraft.world.entity.item.ItemEntity)((org.bukkit.craftbukkit.entity.CraftItem)first).getHandle()).playerTouch(nms);
+                ((net.minecraft.world.entity.ExperienceOrb)((org.bukkit.craftbukkit.entity.CraftExperienceOrb)orbs.getFirst()).getHandle()).playerTouch(nms);
+                require(!first.isValid() && !orbs.getFirst().isValid() && attacker.getTotalExperience()==3
+                    && stack.asQuantity(4+stack.getAmount()).equals(attacker.getInventory().getItem(2)),"Native pickup failed");
+                getLogger().info("CP_COLLECT_BEFORE "+attacker.getInventory().getItem(2)+" XP="+attacker.getTotalExperience());
+            }
             require(Bukkit.dispatchCommand(Bukkit.getConsoleSender(),
                 "co rollback u:DeathFixture t:5m r:#"+world.getName()+" a:kill"),"CoreProtect command not dispatched");
             Bukkit.getScheduler().runTaskLater(this,()->check(()->{
@@ -55,6 +68,7 @@ public final class CoreProtectMobRevivalReference extends JavaPlugin implements 
                     +" colour="+result.getColor()+" AI="+result.hasAI()
                     +" startingDrops="+items.size()+" startingOrbs="+orbs.size()+" originalDropsRemaining="+items.stream().filter(i->Bukkit.getEntity(i)!=null).count()
                     +" originalOrbsRemaining="+orbs.stream().filter(Entity::isValid).count());
+                if (COLLECT) getLogger().info("CP_COLLECT_AFTER "+attacker.getInventory().getItem(2)+" XP="+attacker.getTotalExperience());
                 server.getPlayerList().getPlayersByUUID().remove(player); con.channel.close();
                 Bukkit.shutdown();
             }),100);
@@ -66,9 +80,10 @@ public final class CoreProtectMobRevivalReference extends JavaPlugin implements 
         getLogger().info("DAMAGE health="+sheep.getHealth()+" final="+e.getFinalDamage());
         alive=sheep.createSnapshot();
     }
-    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
+    @EventHandler(priority=EventPriority.NORMAL,ignoreCancelled=true)
     public void death(EntityDeathEvent e) {
         if(e.getEntity()!=sheep) return;
+        if (COLLECT) e.setDroppedExp(3);
         loot=e.getDrops().size(); xp=e.getDroppedExp();
         getLogger().info("DEATH loot="+loot+" xp="+xp);
     }

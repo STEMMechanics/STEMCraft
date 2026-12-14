@@ -110,3 +110,23 @@ from the plugin source sets and are not production plugins.
 - `CursorCloseLoopback` exercises native left pickup and normal close,
   then checks exact named-stack restoration and rejects merged stacks,
   intervening clicks, and plugin-initiated close.
+
+## Additional native cases after 925bc3a
+
+Use fresh loopback copies for each independent case. Use the same files only
+for the second start of a restart pair. The first start of those pairs halts
+the disposable JVM with exit code 91. Keep server jars and saves outside the
+repository. Paper internals in the embedded-player fixtures require the
+patched 26.3-273 server jar and its libraries on the compiler classpath.
+
+| Fixture | JVM properties and checks |
+| --- | --- |
+| `CoreProtectPlayerDeathReference`, `PlayerDeathLoopback` | Default compares all player slots and four original entities against an identical spare. Run the latter separately with `-Djournal.death.missing=true` and `-Djournal.death.keep=true`. Use `-Djournal.death.collected=true` for the native pickup, two merges and deposit into a chest followed by a refused return. |
+| `PlayerDeathLoopback` | First use `-Djournal.death.interrupt=true`, then replace it with `-Djournal.death.verify=true` to read player data, entity UUIDs and both locks. |
+| `SurvivalPickupAuditSmoke` | `-Djournal.pickup.trail=true` follows a merge and withdrawal. Add `-Djournal.pickup.intervene=true` in a fresh copy to exercise an observed substitution. |
+| `CoreProtectMixedBasinReference`, `StemcraftRoofedBasinReference` | `-Dstem.parity.step=true` selects the two-height channel. Use `-Dstem.parity.lower=true` instead for lower-source withdrawal. Compare each direction with its separate native control. |
+| `CoreProtectFloodReference`, `StemcraftFloodReference` | `-Dstem.parity.washed=SOUL_TORCH -Dstem.parity.flood-drops=true`. For the standalone three-block case add `-Dstem.parity.multi-washout=true -Dstem.parity.second-spill=separate`. Add `-Dstem.parity.flood-lose-drop=true` for refusal. |
+| `FawePotJournalIntegration`, `FaweSkullSoundJournalIntegration` | Use FAWE 2.16.3. Default pot run checks contents, side order and neighbour. Use `-Djournal.fawe.zombie=true` for the standing zombie head. |
+| `StemcraftFrogRevivalReference` | Default checks warm and cold variants, a missing orb and a changed spawn. Use `-Djournal.mob.panda=true` for visible and hidden brown genes, missing XP and a changed hidden gene. |
+| `CoreProtectMobRevivalReference`, `StemcraftMobRevivalReference` | `-Djournal.mob.collected=true` compares a sheep death after native pickup into a matching stack and XP collection. |
+| `StemcraftDoorSettlementReference` | `-Djournal.door.bed=true` on both starts. Add `-Djournal.door.verify=true` on restart. Use a separate pair with `-Djournal.door.unproved=true` on both starts to withhold the receipt. |

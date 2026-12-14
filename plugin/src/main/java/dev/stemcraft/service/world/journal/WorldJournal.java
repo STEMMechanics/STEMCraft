@@ -56,6 +56,9 @@ public final class WorldJournal {
     private final STEMCraftAPI api;
     private final JournalStore store;
     private final JournalEntityAudit entityAudit;
+    private final JournalPlayerDeath playerDeaths=new JournalPlayerDeath();
+    private record DeathReturn(JournalPlayerDeath.Proof proof,UUID token) {}
+    private final Map<ApprovalKey,DeathReturn> deathReturns=new HashMap<>();
     private final JournalMobDeath mobDeath=new JournalMobDeath();
     private final Map<ApprovalKey,MobRevival> mobRevivalApprovals=new HashMap<>();
     private record MobRevival(JournalEntityAudit.Entry row,JournalMobDeath.Ready proof,UUID token) {}
@@ -137,7 +140,7 @@ public final class WorldJournal {
         this.api=api;
         store=new JournalStore(api);
         entityAudit=new JournalEntityAudit(api,store);
-        playerTransfers=new JournalInventoryTransfers(api,store);
+        playerTransfers=new JournalInventoryTransfers(api,store,survivalPickups.trail,entityAudit);
         fallingBlocks=new JournalFallingBlocks(world -> ready && !failed && matches(world),operation -> {
             flush();
             World world=Bukkit.getWorld(operation.world());
@@ -230,7 +233,9 @@ public final class WorldJournal {
                 waterDrops.breaking(e,waterCell(e.getBlock()),waterCell(e.getSource()),Bukkit.getCurrentTick());
         },EventPriority.HIGHEST,false);
         events.register(ItemSpawnEvent.class,e -> {
-            waterDrops.spawning(e,Bukkit.getCurrentTick()); mobDeath.itemSpawn(e,Bukkit.getCurrentTick());
+            survivalPickups.track(playerDeaths.spawning(e,Bukkit.getCurrentTick()));
+            waterDrops.spawning(e,Bukkit.getCurrentTick());
+            survivalPickups.track(mobDeath.itemSpawn(e,Bukkit.getCurrentTick()));
         },EventPriority.LOWEST,false);
         events.register(ItemMergeEvent.class,e -> {
             invalidateItemEvidence(e.getEntity().getUniqueId());
@@ -240,9 +245,9 @@ public final class WorldJournal {
         events.register(EntityPickupItemEvent.class,e -> {
             if (!Bukkit.isPrimaryThread()) return;
             var item=e.getItem().getUniqueId();
-            survivalPickups.invalidate(item);
             int tick=Bukkit.getCurrentTick();
-            var origin=survivalBreaks.pickupProof(item,tick);
+            var origin=survivalPickups.take(item,survivalBreaks.pickupProof(item,tick),tick);
+            survivalPickups.invalidate(item);
             if (!e.isCancelled()) invalidateItemEvidence(item);
             if (ready && !failed && matches(e.getItem().getWorld())) survivalPickups.witness(e,origin,tick);
         },EventPriority.MONITOR,false);
@@ -338,14 +343,22 @@ public final class WorldJournal {
                     && states.stream().allMatch(state -> Integer.valueOf(1).equals(observed.get(snapshotCell(state))));
                 playerTransfers.click(e,isolated,
                     () -> ready && !failed && matches(world),this::flush,collection,placement);
+                // A staged transfer has already consumed its source trace. Unsupported clicks
+                // must break the trail even if the endpoint later returns to the same bytes.
+                survivalPickups.trail.quit(player.getUniqueId());
             }
+            for (var state:states) survivalPickups.trail.touched(new JournalRollbackPlanner.Cell(
+                state.getWorld().getUID(),state.getX(),state.getY(),state.getZ()));
         },EventPriority.MONITOR,false);
         events.register(InventoryCloseEvent.class,playerTransfers::close,EventPriority.MONITOR,true);
         events.register(InventoryOpenEvent.class,e -> playerTransfers.playerChanged(e.getPlayer().getUniqueId()),EventPriority.MONITOR,true);
         events.register(InventoryDragEvent.class,e -> {
             var player=e.getWhoClicked() instanceof Player p ? p : null;
             var proof=playerTransfers.beforeDrag(e);
-            if (player!=null) playerTransfers.playerChanged(player.getUniqueId());
+            if (player!=null) {
+                survivalPickups.trail.quit(player.getUniqueId());
+                playerTransfers.playerChanged(player.getUniqueId());
+            }
             if (!e.isCancelled()) observe(player,"container-drag",inventory(e.getView().getTopInventory()));
             if (player!=null) playerTransfers.retainDrag(player,proof);
         },EventPriority.MONITOR,false);
@@ -353,6 +366,9 @@ public final class WorldJournal {
             e -> playerTransfers.slotChanged(e.getPlayer()),EventPriority.MONITOR,true);
         events.register(org.bukkit.event.player.PlayerQuitEvent.class,e -> {
             flush();
+            survivalPickups.trail.quit(e.getPlayer().getUniqueId());
+            playerDeaths.forget(e.getPlayer().getUniqueId());
+            deathReturns.values().removeIf(returning->returning.proof().player()==e.getPlayer());
             playerTransfers.quit(e.getPlayer(),ready && !failed && matches(e.getPlayer().getWorld())
                 && e.getReason()==org.bukkit.event.player.PlayerQuitEvent.QuitReason.DISCONNECTED);
         },EventPriority.MONITOR,true);
@@ -365,7 +381,17 @@ public final class WorldJournal {
         events.register(org.bukkit.event.player.PlayerDropItemEvent.class,e -> playerTransfers.playerChanged(e.getPlayer().getUniqueId()),EventPriority.MONITOR,true);
         events.register(org.bukkit.event.player.PlayerTeleportEvent.class,e -> playerTransfers.playerChanged(e.getPlayer().getUniqueId()),EventPriority.MONITOR,true);
         events.register(org.bukkit.event.player.PlayerGameModeChangeEvent.class,e -> playerTransfers.playerChanged(e.getPlayer().getUniqueId()),EventPriority.MONITOR,true);
-        events.register(org.bukkit.event.entity.PlayerDeathEvent.class,e -> playerTransfers.playerChanged(e.getEntity().getUniqueId()),EventPriority.MONITOR,true);
+        events.register(org.bukkit.event.entity.PlayerDeathEvent.class,e -> {
+            if (ready && !failed && rollbackEnabled && matches(e.getEntity().getWorld()))
+                playerDeaths.mark(e,Bukkit.getCurrentTick());
+        },EventPriority.HIGHEST,true);
+        events.register(org.bukkit.event.entity.PlayerDeathEvent.class,e -> {
+            survivalPickups.trail.quit(e.getEntity().getUniqueId());
+            playerTransfers.playerChanged(e.getEntity().getUniqueId());
+            if (ready && !failed && matches(e.getEntity().getWorld()))
+                entityAudit.enqueue(playerDeaths.finish(e,Bukkit.getCurrentTick()));
+            else playerDeaths.forget(e.getEntity().getUniqueId());
+        },EventPriority.MONITOR,false);
         events.register(EntityPickupItemEvent.class,e -> {
             if (e.getEntity() instanceof Player player) playerTransfers.playerChanged(player.getUniqueId());
         },EventPriority.MONITOR,true);
@@ -389,6 +415,10 @@ public final class WorldJournal {
             mobRemoval.added(e.getEntity()); mobDeath.added(e.getEntity(),Bukkit.getCurrentTick());
         },EventPriority.MONITOR,true);
         events.register(com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent.class,e -> {
+            if (e.getEntity() instanceof org.bukkit.entity.Item) {
+                playerDeaths.invalidate(e.getEntity().getUniqueId());
+                survivalPickups.forgetDrop(e.getEntity().getUniqueId());
+            }
             mobRemoval.forget(e.getEntity().getUniqueId()); mobDeath.invalidate(e.getEntity().getUniqueId());
         },EventPriority.MONITOR,true);
         events.register(com.destroystokyo.paper.event.entity.ExperienceOrbMergeEvent.class,e -> {
@@ -417,6 +447,8 @@ public final class WorldJournal {
         if (ready) { flush(); entityAudit.flush(); }
         entityAudit.clear();
         mobRemoval.clear();
+        playerDeaths.clear();
+        deathReturns.clear();
         mobDeath.clear();
         mobRevivalApprovals.clear();
         mobRemovalApprovals.clear();
@@ -607,6 +639,8 @@ public final class WorldJournal {
         playerTransfers.clear(world);
         entityAudit.forgetWorld(id);
         mobRemoval.forgetWorld(id);
+        playerDeaths.clearWorld(id);
+        deathReturns.keySet().removeIf(key->key.world().equals(id));
         mobDeath.forgetWorld(id);
         mobRevivalApprovals.clear();
         mobRemovalApprovals.clear();
@@ -719,6 +753,7 @@ public final class WorldJournal {
         waterDrops.invalidate(id);
         survivalBreaks.invalidate(id);
         survivalPickups.invalidate(id);
+        playerDeaths.invalidate(id);
         mobDeath.invalidate(id);
     }
 
@@ -844,7 +879,8 @@ public final class WorldJournal {
                     waterOrigins.forget(new JournalWaterOrigins.Cell(entry.cell().world(),entry.cell().x(),entry.cell().y(),entry.cell().z()));
                 var position=new JournalRollbackPlanner.Cell(entry.cell().world(),entry.cell().x(),entry.cell().y(),entry.cell().z());
                 incidentOrigins.invalidate(position,incidentId);
-                playerTransfers.blockTouched(position);
+                if ("container-click".equals(action)) playerTransfers.inventoryClicked(position);
+                else playerTransfers.blockTouched(position);
                 fallingBlocks.invalidate(position);
                 distinct.putIfAbsent(entry.cell(),entry);
             }
@@ -911,6 +947,10 @@ public final class WorldJournal {
                 return;
             }
             if (world==null) throw new IllegalArgumentException("Specify a loaded world using world:<name>.");
+            if (!record && (action.equals("death-return") || action.equals("death-confirm"))) {
+                returnDeath(ctx,player,world,action,options);
+                return;
+            }
             if (!record && (action.equals("entity-revive") || action.equals("entity-revive-confirm"))) {
                 reviveMob(ctx,player,world,action,options);
                 return;
@@ -1224,15 +1264,72 @@ public final class WorldJournal {
                         Component.text(Instant.ofEpochMilli(entry.time())+" "+entry.cause()+" "+entry.entity())));
                     if (!linkable(world)) return line;
                     if (raw==null) line=line.append(Component.space()).append(auditLink("[View]",ChatMenuStyle.ACTION_VIEW,
-                        "/world audit entities world:"+world.getName()+" operation:"+entry.operation(),"Read the exact observed mob event"));
+                        "/world audit entities world:"+world.getName()+" operation:"+entry.operation(),"Read the recorded entity event"));
                     if (ctx.hasPermission(MANAGE_PERMISSION) && ctx.hasPermission("stemcraft.command.world.audit.rollback")
                         && rollbackEnabled && mobDeath.match(world,entry,Bukkit.getCurrentTick())!=null)
                         line=line.append(Component.space()).append(auditLink("[Restore]",ChatMenuStyle.ACTION_WARNING,
                             "/world audit entity-revive world:"+world.getName()+" operation:"+entry.operation(),"Preview restoring this mob"));
+                    if (JournalPlayerDeath.ACTION.equals(entry.action()) && rollbackEnabled
+                        && ctx.hasPermission(MANAGE_PERMISSION) && ctx.hasPermission("stemcraft.command.world.audit.rollback")) {
+                        try {
+                            playerDeaths.preview(world,entry,Bukkit.getCurrentTick());
+                            line=line.append(Component.space()).append(auditLink("[Return]",ChatMenuStyle.ACTION_WARNING,
+                                "/world audit death-return world:"+world.getName()+" operation:"+entry.operation(),
+                                "Preview returning original drops to the player"));
+                        } catch (IllegalArgumentException unavailable) {
+                            // Retain the audit row when custody or the original session has ended.
+                        }
+                    }
                     return line;
                 }).toList(),"No matching recorded entity events.");
         }
+        if (raw!=null && shown.getFirst().inventory()!=null && ctx.hasPermission(MANAGE_PERMISSION))
+            ctx.info("Inventory at death: "+JournalPlayerDeath.describe(shown.getFirst().inventory()));
         if (entries.size()>shown.size()) ctx.info("Showing latest "+shown.size()+". Narrow the filters.");
+    }
+
+    private void returnDeath(CommandContext ctx,Player player,World world,String action,Map<String,String> options) {
+        requireRecoveryPermission(ctx,world);
+        if (!Bukkit.isPrimaryThread() || Bukkit.isTickingWorlds() || api.worlds().changes(world).isRecording()
+            || store.recovery(world.getUID())!=null)
+            throw new IllegalArgumentException("A death return needs an idle world and no unfinished rollback.");
+        entityAudit.flush();
+        var key=approvalKey(player,world);
+        if (action.equals("death-return")) {
+            deathReturns.remove(key);
+            var ref=options.remove("operation");
+            if (!options.isEmpty() || ref==null || !ref.matches("[1-9][0-9]{0,17}"))
+                throw new IllegalArgumentException("Use /world audit death-return operation:<id> [world:<name>].");
+            var rows=store.entities(world.getUID(),null,"minecraft:player",captureSince(world),Long.valueOf(ref),1);
+            if (rows.isEmpty()) throw new IllegalArgumentException("No recorded player death for this operation.");
+            var proof=playerDeaths.preview(world,rows.getFirst(),Bukkit.getCurrentTick());
+            var snapshot=rows.getFirst().inventory();
+            if (snapshot==null || !snapshot.contents().equals(proof.inventory())
+                || snapshot.slots()!=proof.player().getInventory().getContents().length)
+                throw new IllegalArgumentException("Death inventory history is incomplete.");
+            if (deathReturns.size()>=64) deathReturns.clear();
+            var token=UUID.randomUUID();
+            deathReturns.put(key,new DeathReturn(proof,token));
+            ctx.info("Return "+proof.drops().size()+" original ground stacks to "+proof.player().getName()+" in their original slots. XP stays unchanged.");
+            String command="/world audit death-confirm world:"+world.getName()+" preview:"+token;
+            if (player!=null && linkable(world)) player.sendMessage(auditLink("[Return drops]",ChatMenuStyle.ACTION_WARNING,
+                command,"Move all verified drops back into the original slots"));
+            else ctx.info("Review, then "+command);
+            return;
+        }
+        var saved=deathReturns.remove(key);
+        if (saved==null || !saved.token().toString().equals(options.remove("preview")) || !options.isEmpty())
+            throw new IllegalArgumentException("Review a fresh death return preview first.");
+        try (var permit=externalQueue.tryRollback(world.getUID())) {
+            if (permit==null) throw new IllegalArgumentException("External edits in progress.");
+            requireRecoveryPermission(ctx,world);
+            var row=saved.proof().row();
+            if (!store.entities(world.getUID(),null,"minecraft:player",captureSince(world),row.operation(),1).equals(List.of(row)))
+                throw new IllegalArgumentException("The death record changed. Nothing was returned.");
+            playerDeaths.restore(api,store,world,saved.proof(),ctx.getSenderName(),
+                player==null?null:player.getUniqueId(),player==null?null:player.getGameMode().name());
+            ctx.info("Returned the original death drops to "+saved.proof().player().getName()+".");
+        }
     }
 
     private void reviveMob(CommandContext ctx,Player player,World world,String action,Map<String,String> options) {
@@ -1347,6 +1444,11 @@ public final class WorldJournal {
     private static String entitySummary(JournalEntityAudit.Entry entry) {
         return "#"+entry.operation()+" "+shortData(entry.kind())+" "
             +(switch(entry.action()) {
+                case JournalPlayerDeath.OBSERVED -> "inventory at death (history only)";
+                case JournalPlayerDeath.ACTION -> "dropped inventory on death";
+                case "player-death-return" -> "returned death drops";
+                case JournalPickupTrail.ACTION -> "later transfer from pickup slot (ownership unproved)";
+                case JournalSurvivalPickupAudit.DEATH_ACTION -> "picked up a witnessed death drop";
                 case JournalSurvivalPickupAudit.ACTION -> "picked up a tracked block drop";
                 case "entity-spawn" -> "spawned"; case "entity-death" -> "died";
                 case "entity-revive-complete" -> "restored";
@@ -1387,6 +1489,8 @@ public final class WorldJournal {
             });
             label="[Finish recovery]";
             hover="Finish the audit record and release the lock without changing the world";
+        } else if (recovery!=null && recovery.player()!=null && recovery.drops()>0) {
+            throw new IllegalArgumentException("Interrupted death return. Verify the player save and original drops manually. Both locks stay in place.");
         } else if (recovery!=null && recovery.player()!=null) {
             var proof=JournalPlayerSettlement.preview(api,store,world);
             recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,null,null,proof,null,null));
@@ -1410,6 +1514,7 @@ public final class WorldJournal {
             recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,null,null,null,proof,null));
             ctx.info(proof.inventory() ? "Both containers match the saved result. Finish the audit without moving items."
                 : proof.door() ? "Both door positions match the saved result. Finish the audit without changing blocks."
+                : proof.bed() ? "Both bed positions match the saved result. Finish the audit without changing blocks."
                 : proof.chestShell() ? "The empty chest matches the saved result. Finish the audit without changing the chest."
                 : proof.falling() ? "Both falling-block positions match. Finish the audit without changing blocks."
                 : "The tiles match the saved result. Finish the audit without changing blocks.");
@@ -1459,6 +1564,7 @@ public final class WorldJournal {
                 player==null?null:player.getUniqueId(),player==null?null:player.getGameMode().name());
             ctx.info(saved.tile().inventory() ? "Container recovery recorded. Lock cleared; no items moved."
                 : saved.tile().door() ? "Door recovery recorded. Lock cleared; no blocks changed."
+                : saved.tile().bed() ? "Bed recovery recorded. Lock cleared without changing blocks."
                 : saved.tile().chestShell() ? "Empty chest recovery recorded. Lock cleared; no items moved."
                 : saved.tile().falling() ? "Falling-block recovery recorded. Lock cleared; no blocks changed."
                 : "Tile recovery recorded. Lock cleared; no blocks changed.");
@@ -1495,6 +1601,10 @@ public final class WorldJournal {
                     else ctx.info("Preview: "+command);
                 } catch (IllegalArgumentException unproved) { ctx.info(unproved.getMessage()); }
             }
+            return;
+        }
+        if (recovery.player()!=null && recovery.drops()>0) {
+            ctx.warn("Death return interrupted for "+recovery.player()+". Verify the player save and original drops manually. Both locks stay in place.");
             return;
         }
         if (ctx.hasPermission("stemcraft.command.world.audit.rollback") && JournalEnvironmentSettlement.hasReceipt(api,world)) {

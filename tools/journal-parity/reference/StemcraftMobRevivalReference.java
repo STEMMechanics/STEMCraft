@@ -76,6 +76,8 @@ public final class StemcraftMobRevivalReference extends JavaPlugin {
         nms.joining=false;
         nms.valid=true; // Fixture substitutes for registration by the ordinary login/world lifecycle.
         nms.setHealth(20f);
+        level.addNewPlayer(nms);
+        nms.setNoGravity(true);
         player.setGameMode(GameMode.SURVIVAL);
         nms.connection.handleAcceptPlayerLoad(new net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket());
         check(player.isOnline(),"Embedded player not online");
@@ -95,6 +97,7 @@ public final class StemcraftMobRevivalReference extends JavaPlugin {
             connection.channel.close();
             Bukkit.shutdown();
         };
+        if (Boolean.getBoolean("journal.mob.collected")) { attempt(player,4,3,completed); return; }
         attempt(player,4,0,()->attempt(player,10,1,()->attempt(player,4,2,completed)));
     }
 
@@ -121,6 +124,34 @@ public final class StemcraftMobRevivalReference extends JavaPlugin {
             check(messages.stream().anyMatch(line -> line.contains("Mob restore preview:")),messages.toString());
             var token=messages.stream().filter(line -> line.contains("preview:")).reduce((a,b)->b).orElseThrow();
             token=token.substring(token.lastIndexOf("preview:"));
+            if (scenario==3) {
+                var nms=((org.bukkit.craftbukkit.entity.CraftPlayer)player).getHandle();
+                var stack=((org.bukkit.entity.Item)items.getFirst()).getItemStack().clone();
+                player.getInventory().setItem(2,stack.asQuantity(4));
+                ((org.bukkit.entity.Item)items.getFirst()).setPickupDelay(0);
+                ((net.minecraft.world.entity.item.ItemEntity)((org.bukkit.craftbukkit.entity.CraftItem)items.getFirst()).getHandle()).playerTouch(nms);
+                int xp=player.getTotalExperience();
+                ((net.minecraft.world.entity.ExperienceOrb)((org.bukkit.craftbukkit.entity.CraftExperienceOrb)orbs.getFirst()).getHandle()).playerTouch(nms);
+                check(!items.getFirst().isValid() && !orbs.getFirst().isValid() && player.getTotalExperience()==xp+3,
+                    "Missing native loot or XP pickup");
+                var merged=stack.asQuantity(4+stack.getAmount());
+                check(merged.equals(player.getInventory().getItem(2)),"Expected reward merge");
+                var decoy=world.dropItem(at,stack.clone());
+                execute("audit","entity-revive-confirm","world:"+world.getName(),token);
+                check(world.getNearbyEntities(at,2,2,2).stream().noneMatch(e->e instanceof org.bukkit.entity.Sheep && !e.isDead())
+                    && messages.stream().anyMatch(line->line.contains("Nothing restored")) && decoy.isValid()
+                    && stack.equals(decoy.getItemStack()) && player.getTotalExperience()==xp+3
+                    && merged.equals(player.getInventory().getItem(2)) && items.stream().skip(1).allMatch(org.bukkit.entity.Entity::isValid)
+                    && store.recovery(world.getUID())==null,"Collected rewards, lookalike or original mob changed");
+                execute("audit","entities","world:"+world.getName());
+                check(store.entities(world.getUID(),player.getName(),"minecraft:item",null,null,10).stream()
+                    .anyMatch(event->event.entity().equals(items.getFirst().getUniqueId())
+                        && event.action().equals(JournalSurvivalPickupAudit.DEATH_ACTION)
+                        && event.cause().contains("mob death "+original.getUniqueId())),"Missing mob pickup evidence");
+                getLogger().info("STEM_SHEEP_COLLECTED_MERGE_XP_REFUSED");
+                done.run();
+                return;
+            }
             if(scenario==1) items.getFirst().remove();
             if(scenario==2) {
                 var listener=new Listener(){};
@@ -158,7 +189,7 @@ public final class StemcraftMobRevivalReference extends JavaPlugin {
                 getLogger().info("STEM_MOB_REVIVAL_NATIVE_PASS drops="+items.size()+" orbs="+orbs.size());
             }
             done.run();
-        }),45);
+        }),120);
     }
 
     private void execute(String... args) {

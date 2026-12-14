@@ -7,7 +7,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 
-/** A single vanilla sound on an otherwise uncustomized, ownerless player head. */
+/** A single vanilla sound on an otherwise uncustomized, ownerless head. */
 final class SkullSoundSnapshot {
     private static final long FORMAT=0x5354454D534B4C01L;
     private static final int MAX_KEY=160;
@@ -46,7 +46,7 @@ final class SkullSoundSnapshot {
     }
 
     static void restore(Skull skull,byte[] data) {
-        if (capture(skull).isEmpty()) throw new IllegalStateException("The player head has unsupported data.");
+        if (capture(skull).isEmpty()) throw new IllegalStateException("The head has unsupported data.");
         skull.setNoteBlockSound(decode(data));
         if (!skull.update(false,false)) throw new IllegalStateException("Could not apply the head sound snapshot.");
     }
