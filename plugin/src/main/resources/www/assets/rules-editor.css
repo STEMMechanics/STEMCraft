@@ -121,6 +121,8 @@
 }
 .blockly-stem-controls { display:flex; align-items:center; gap:.4rem; }
 .blockly-stem-controls :is(button,a) { display:grid; place-items:center; width:36px; height:36px; min-height:36px; margin:0; padding:0; }
+.blockly-stem-controls a.button { color:var(--text); border-color:var(--line-strong); background:var(--surface); }
+.blockly-stem-controls a.button:hover { border-color:#7dd3fc; background:var(--surface-soft); }
 .blockly-stem-controls :is(button,a) svg { width:18px; height:18px; }
 .blockly-stem-canvas { position:relative; min-width:0; }
 .blockly-stem-expanded .blockly-stem-canvas { flex:1 1 auto; min-height:0; }

@@ -182,23 +182,46 @@ final class ConsumableScriptInterpreter<P> {
     private static final int STEP_LIMIT = 1024;
     private static final int STEPS = 0;
     private static final int WARNED_RECIPIENT = 1;
+    private static final int WAITS = 2;
 
     private final Host<P> host;
     @FunctionalInterface interface Extension<P> {
         void run(RuleBlock block, P target, java.util.function.Function<Object,String> text);
     }
 
+    private static final class Paused extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        private final int ticks;
+        private final transient java.util.ArrayDeque<Runnable> remaining = new java.util.ArrayDeque<>();
+        Paused(int ticks) {
+            super(null, null, false, false);
+            this.ticks = ticks;
+        }
+    }
+
+    private final RuleWait.Delay delay;
     private final Extension<P> extensions;
 
     ConsumableScriptInterpreter(Host<P> host) { this(host, block -> {
         throw new IllegalStateException("Uncompiled block: " + block.type());
     }); }
 
+    ConsumableScriptInterpreter(Host<P> host, RuleWait.Delay delay) {
+        this(host, (block,target,text) -> {
+            throw new IllegalStateException("Uncompiled block: " + block.type());
+        }, delay);
+    }
+
     ConsumableScriptInterpreter(Host<P> host, java.util.function.Consumer<RuleBlock> extensions) {
         this(host,(block,target,text) -> extensions.accept(block));
     }
 
     ConsumableScriptInterpreter(Host<P> host, Extension<P> extensions) {
+        this(host,extensions,null);
+    }
+
+    ConsumableScriptInterpreter(Host<P> host, Extension<P> extensions, RuleWait.Delay delay) {
+        this.delay = delay;
         this.host = host;
         this.extensions = extensions;
     }
@@ -641,8 +664,17 @@ final class ConsumableScriptInterpreter<P> {
 
     private void executeRoot(List<RuleBlock> blocks,P owner,P target,String block,String tool,
                              IntConsumer multiplier,EventValues<P> values) {
+        var pending = new java.util.ArrayDeque<Runnable>();
+        pending.add(() -> execute(blocks,owner,target,block,tool,multiplier,new HashMap<>(),values,null,new int[]{STEP_LIMIT,0,0}));
+        advance(owner,pending);
+    }
+
+    private void advance(P owner, java.util.ArrayDeque<Runnable> pending) {
         try {
-            execute(blocks,owner,target,block,tool,multiplier,new HashMap<>(),values,null,new int[]{STEP_LIMIT,0});
+            while (!pending.isEmpty()) pending.removeFirst().run();
+        } catch (Paused paused) {
+            paused.remaining.addAll(pending);
+            delay.schedule(paused.ticks,() -> advance(owner,paused.remaining));
         } catch (MissingMyBlockValue missing) {
             String message = "ScriptBlocks stopped: " + missing.getMessage();
             if (host.canMessagePlayer(owner)) host.message(owner,message);
@@ -788,15 +820,40 @@ final class ConsumableScriptInterpreter<P> {
         return value;
     }
 
+    private static void each(int from, int end, IntConsumer iteration) {
+        for (int i = from; i < end; i++) {
+            try {
+                iteration.accept(i);
+            } catch (Paused paused) {
+                int next = i + 1;
+                if (next < end) paused.remaining.add(() -> each(next,end,iteration));
+                throw paused;
+            }
+        }
+    }
+
     private void execute(List<RuleBlock> blocks, P owner, P target, String brokenBlock, String heldTool,
                          IntConsumer multiplier, Map<String,List<Entry<P>>> lists, EventValues<P> values, Entry<P> entry,int[] fuel) {
-        for (RuleBlock block : blocks) {
+        for (int index = 0; index < blocks.size(); index++) {
+            RuleBlock block = blocks.get(index);
+            try {
             if (fuel[STEPS] <= 0) {
                 if (fuel[STEPS]-- == 0) host.message(owner,"ScriptBlocks stopped: too many steps in one event.");
                 return;
             }
             fuel[STEPS]--;
             switch (block.type()) {
+                case RuleWait.ACTION -> {
+                    if (delay == null) throw new IllegalStateException("Wait is unavailable here.");
+                    if (++fuel[WAITS] > 12) throw new MissingMyBlockValue("use at most 12 waits in one run.");
+                    double amount = RuleExpressions.numberValue(block.args().get("amount"),
+                        raw -> number(raw,owner,target,lists,values,entry),
+                        objectValues(owner,target,brokenBlock,heldTool,values,entry,lists));
+                    int ticks;
+                    try { ticks = RuleWait.delay(amount,block.text("unit")); }
+                    catch (IllegalArgumentException invalid) { throw new MissingMyBlockValue(invalid.getMessage()); }
+                    throw new Paused(ticks);
+                }
                 case TypedProcedures.EXEC_CALL -> runProcedure((TypedProcedures.CheckedCall)block.args().get("call"),
                     owner,target,brokenBlock,heldTool,multiplier,lists,values,entry,fuel);
                 case TypedProcedures.EXEC_RETURN -> throw new Returned(procedureOperand(
@@ -833,9 +890,14 @@ final class ConsumableScriptInterpreter<P> {
                 case "set-player-list", "for-each-player" -> {
                     var entries = list((Map<?,?>)block.args().get("list"),owner,target,lists,values);
                     if ("set-player-list".equals(block.type())) lists.put(block.text("name"), entries);
-                    else for (Entry<P> element : List.copyOf(entries))
-                        execute(block.children(),owner,element.player() == null ? target : element.player(),
-                            brokenBlock,heldTool,multiplier,lists,values,element,fuel);
+                    else {
+                        var snapshot = List.copyOf(entries);
+                        each(0,snapshot.size(),i -> {
+                            Entry<P> element = snapshot.get(i);
+                            execute(block.children(),owner,element.player() == null ? target : element.player(),
+                                brokenBlock,heldTool,multiplier,lists,values,element,fuel);
+                        });
+                    }
                 }
                 case "clear-list" -> {
                     var source = (Map<?,?>)block.args().get("list");
@@ -917,8 +979,10 @@ final class ConsumableScriptInterpreter<P> {
                     int count = RuleLoopCount.iterations(RuleExpressions.numberValue(block.args().get("times"),
                         operand -> number(operand,owner,target,lists,values,entry),
                         objectValues(owner,target,brokenBlock,heldTool,values,entry,lists)));
-                    for (int i=0;i<count && fuel[STEPS]>=0;i++)
-                        execute(block.children(),owner,target,brokenBlock,heldTool,multiplier,lists,values,entry,fuel);
+                    each(0,count,i -> {
+                        if (fuel[STEPS]>=0)
+                            execute(block.children(),owner,target,brokenBlock,heldTool,multiplier,lists,values,entry,fuel);
+                    });
                 }
                 case "spawn-mob", RuleMobSpawns.CUSTOM -> {
                     String id = mobTypeText(block.args().get(RuleMobSpawns.CUSTOM.equals(block.type()) ? "custom-id" : "mob"),
@@ -1011,8 +1075,10 @@ final class ConsumableScriptInterpreter<P> {
                     if (entry != null && entry.scale() != null) entry.scale().accept(block.number("factor"));
                 }
                 case "for-each-nearby-player" -> {
-                    for (P nearby : host.nearby(owner, block.number("radius")))
-                        execute(block.children(), owner, nearby, brokenBlock, heldTool, multiplier, lists,values,entry,fuel);
+                    var players = new java.util.ArrayList<P>();
+                    host.nearby(owner,block.number("radius")).forEach(players::add);
+                    each(0,players.size(),i -> execute(block.children(),owner,players.get(i),
+                        brokenBlock,heldTool,multiplier,lists,values,entry,fuel));
                 }
                 case "if-player-hurt" -> {
                     if (host.hurt(target)) execute(block.children(), owner, target, brokenBlock, heldTool, multiplier, lists,values,entry,fuel);
@@ -1051,6 +1117,12 @@ final class ConsumableScriptInterpreter<P> {
                 default -> extensions.run(block,target,raw -> RuleExpressions.textValue(raw,
                     objectValues(owner,target,brokenBlock,heldTool,values,entry,lists),
                     reporter -> number(reporter,owner,target,lists,values,entry)));
+            }
+            } catch (Paused paused) {
+                int next = index + 1;
+                if (next < blocks.size()) paused.remaining.add(() -> execute(blocks.subList(next,blocks.size()),
+                    owner,target,brokenBlock,heldTool,multiplier,lists,values,entry,fuel));
+                throw paused;
             }
         }
     }

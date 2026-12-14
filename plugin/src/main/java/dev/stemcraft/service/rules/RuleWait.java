@@ -4,6 +4,12 @@ package dev.stemcraft.service.rules;
 public final class RuleWait {
     public static final String ACTION = "wait";
 
+    /** Schedules a continuation on the Minecraft thread, not a blocking sleep. */
+    @FunctionalInterface
+    public interface Delay {
+        void schedule(int ticks, Runnable resume);
+    }
+
     private RuleWait() { }
 
     public static String unit(Object value) {

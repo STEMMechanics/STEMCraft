@@ -229,7 +229,7 @@ public final class WebPageComponents {
                     .child(node("p").attr("class", "reference-eyebrow").text("STEMCraft · ScriptBlocks"))
                     .child(node("h1").text("Block reference"))
                     .child(node("p").text("Find what a block does, what fits in its slots, what it gives back and which editors can use it."))
-                    .child(node("p").attr("class", "reference-tip").text("Looking for Wait? Use Control in a regular custom item, such as an emerald, under When player uses this item. It isn’t a potion, armour, sword or shield block."))
+                    .child(node("p").attr("class", "reference-tip").text("Looking for Wait? Use Control in regular item use scripts or armour scripts. In armour, it works under walk and wear events, not damage events."))
                     .child(node("div").attr("id", "reference-filters"))
                     .child(node("p").attr("id", "reference-status").attr("role", "status").text("Loading blocks…"))
                     .child(node("div").attr("id", "reference-results")))

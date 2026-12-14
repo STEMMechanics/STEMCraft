@@ -15,10 +15,18 @@ const item = {
     ],'context-warning':'Use Wait under When player uses this item.'}
   ])
 };
-const profiles = {'Custom item use & holding':item,
-  'Armour':{'$root-type':'attached-events','$root-context':'ATTACH',
-    '$catalogue':JSON.stringify([{id:'armour-hurt',label:'When player is hurt in this armour',category:'event',
-      contexts:['ATTACH'],children:'DAMAGE',fields:[],'event-values':{player:'player',damage:'damage'}}])}};
+const armour = process.env.ARMOUR_ATTRIBUTES ? JSON.parse(fs.readFileSync(process.env.ARMOUR_ATTRIBUTES,'utf8')) : {
+  '$root-type':'attached-events','$root-context':'ATTACH',
+  '$catalogue':JSON.stringify([
+    {id:'armour-hurt',label:'When player is hurt in this armour',category:'event',
+      contexts:['ATTACH'],children:'DAMAGE',fields:[],'event-values':{player:'player',damage:'damage'}},
+    {id:'armour-walk',label:'When player walks in this armour',category:'event',
+      contexts:['ATTACH'],children:'WALK',fields:[],'event-values':{player:'player'}},
+    {...JSON.parse(item.$catalogue).find(block=>block.id==='wait'),
+      contexts:['WALK','TIMER'],'context-warning':'Use Wait under a walk or wear event.'}
+  ])
+};
+const profiles = {'Custom item use & holding':item,'Armour':armour};
 const scripts = ['vendor/blockly/blockly_compressed.js','vendor/blockly/en.js','rules-editor.js'];
 const load = files => files.map(file=>'<script defer src="/assets/'+file+'"></script>').join('');
 const fixture = '<main id="block-reference" data-profiles="'+JSON.stringify(profiles).replaceAll('&','&amp;').replaceAll('"','&quot;')+'">'+
@@ -39,7 +47,7 @@ const html = process.env.REFERENCE_HTML ? fs.readFileSync(process.env.REFERENCE_
       const pathname = new URL(route.request().url()).pathname;
       if (pathname.startsWith('/assets/')) return route.fulfill({path:path.join(assets,pathname.slice(8))});
       if (pathname === '/editor/block-reference') return route.fulfill({body:html,contentType:'text/html'});
-      return route.fulfill({body:'<link rel="stylesheet" href="/assets/rules-editor.css"><main id="workspace"></main>'+
+      return route.fulfill({body:'<link rel="stylesheet" href="/assets/site.css"><link rel="stylesheet" href="/assets/rules-editor.css"><main id="workspace"></main>'+
         load(scripts),contentType:'text/html'});
     });
     await page.goto('http://reference.test/editor');
@@ -54,6 +62,8 @@ const html = process.env.REFERENCE_HTML ? fs.readFileSync(process.env.REFERENCE_
     assert.equal(await help.getAttribute('target'),'_blank');
     assert.equal(await help.evaluate(node=>node.previousElementSibling.dataset.ruleAddNote),'');
     assert.equal(await help.evaluate(node=>node.nextElementSibling.dataset.ruleExpand),'');
+    assert.equal(await help.evaluate(node=>getComputedStyle(node).color),
+      await page.getByRole('button',{name:'Fullscreen'}).evaluate(node=>getComputedStyle(node).color));
     await page.locator('.blocklyToolboxCategory').filter({hasText:/^Control$/}).click();
     const wait = await page.evaluate(() => {
       const flyout = Blockly.getMainWorkspace().getToolbox().getFlyout().getWorkspace();
@@ -69,12 +79,27 @@ const html = process.env.REFERENCE_HTML ? fs.readFileSync(process.env.REFERENCE_
     assert.ok(await reference.getByRole('row').count() > (process.env.REFERENCE_HTML ? 130 : 10));
     await reference.getByRole('searchbox',{name:'Find a block'}).fill('wait');
     const waitRow = reference.getByRole('row').filter({has:reference.getByRole('rowheader',{name:/^wait/i})});
-    await waitRow.waitFor();
-    assert.match(await waitRow.innerText(),/Pauses this stack/);
-    assert.match(await waitRow.innerText(),/Number/);
-    assert.match(await waitRow.innerText(),/No value/);
+    await waitRow.first().waitFor();
+    assert.match(await waitRow.first().innerText(),/Pauses this stack/);
+    assert.match(await waitRow.first().innerText(),/Number/);
+    assert.match(await waitRow.first().innerText(),/No value/);
     await reference.getByRole('combobox',{name:'Editor',exact:true}).selectOption('Armour');
-    assert.equal(await waitRow.count(),0);
+    assert.match(await waitRow.innerText(),/walk or wear event/i);
+    await page.reload();
+    await page.evaluate(attributes => {
+      const renderer = STEMCraftRulesEditor({esc:s=>String(s).replaceAll('&','&amp;').replaceAll('"','&quot;'),
+        iconSvg:()=>'',nextId:()=>1});
+      const root = document.querySelector('#workspace');
+      root.innerHTML = renderer.render({attributes},[],'','');
+      renderer.bind(root.firstElementChild);
+    },armour);
+    await page.locator('.blocklyToolboxCategory').filter({hasText:/^Control$/}).click();
+    const armourWait = await page.evaluate(() => {
+      const flyout = Blockly.getMainWorkspace().getToolbox().getFlyout().getWorkspace();
+      const block = flyout.getTopBlocks(false).find(block=>block.type.endsWith('_wait'));
+      return block && {amount:block.getInputTargetBlock('NUMBER')?.getFieldValue('NUMBER'),unit:block.getFieldValue('unit')};
+    });
+    assert.deepEqual(armourWait,{amount:1,unit:'seconds'});
     await reference.getByRole('searchbox',{name:'Find a block'}).fill('');
     await reference.getByRole('row').filter({hasText:/hurt.*armour/i}).first().waitFor();
     if (process.env.REFERENCE_HTML) {

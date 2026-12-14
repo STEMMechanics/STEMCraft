@@ -20,6 +20,79 @@ class AttachedScriptsTest {
     }
 
     @Test
+    void armourWaitResumesNestedLoopsAndThenTheOuterStack() {
+        var player = mock(org.bukkit.entity.Player.class);
+        when(player.isOnline()).thenReturn(true);
+        when(player.getMaximumAir()).thenReturn(240);
+        var wait = Map.<String,Object>of("type","wait","amount",
+            Map.of("reporter","player-max-air","player","owner"),"unit","ticks");
+        var repeat = Map.of("type","repeat-times","times",2,"children",List.of(
+            Map.of("type","set-player-air","who","owner","amount",70),wait,
+            Map.of("type","set-player-air","who","owner","amount",100)));
+        var raw = List.of(Map.of("type","attached-events","children",List.of(
+            Map.of("type","armour-walk","children",List.of(repeat,Map.of("type","set-player-air","who","owner","amount",200))))));
+        var program = AttachedScripts.compile(raw,AttachedScripts.Profile.ARMOUR);
+        var steps = new java.util.ArrayDeque<Runnable>();
+        program.walk(player,null,null,(ticks,resume) -> {
+            assertEquals(240,ticks);
+            steps.add(resume);
+        });
+        verify(player).setRemainingAir(70);
+        verify(player,never()).setRemainingAir(100);
+        assertFalse(AttachedScripts.running());
+        steps.remove().run();
+        verify(player,times(2)).setRemainingAir(70);
+        verify(player).setRemainingAir(100);
+        verify(player,never()).setRemainingAir(200);
+        steps.remove().run();
+        verify(player,times(2)).setRemainingAir(100);
+        verify(player).setRemainingAir(200);
+        assertTrue(steps.isEmpty());
+        assertFalse(AttachedScripts.running());
+    }
+
+    @Test
+    void wornWaitIsBoundedAndCannotRunInAHitCallback() {
+        var wait = Map.<String,Object>of("type","wait","amount",0.15,"unit","seconds");
+        var player = mock(org.bukkit.entity.Player.class);
+        var pending = new java.util.ArrayDeque<Runnable>();
+        var script = AttachedScripts.compile(program("armour-worn",wait),AttachedScripts.Profile.ARMOUR);
+        script.tickArmour(player,20,stack -> (ticks,resume) -> {
+            assertEquals(3,ticks);
+            pending.add(resume);
+        });
+        pending.remove().run();
+        assertThrows(IllegalArgumentException.class,() -> AttachedScripts.compile(program("armour-worn",
+            Map.of("type","wait","amount",61,"unit","seconds")),AttachedScripts.Profile.ARMOUR));
+        for (String hat : List.of("armour-hurt","armour-fire"))
+            assertThrows(IllegalArgumentException.class,() -> AttachedScripts.compile(program(hat,wait),AttachedScripts.Profile.ARMOUR));
+    }
+
+    @Test
+    void pendingArmourWaitsDoNotOverlapAndStopOnUnequip() {
+        var waits = new ArmourWaits();
+        var owner = java.util.UUID.randomUUID();
+        var head = org.bukkit.inventory.EquipmentSlot.HEAD;
+        var stack = new Object();
+        var wearing = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var resumed = new java.util.concurrent.atomic.AtomicInteger();
+        var delay = waits.begin(owner,head,stack,wearing::get);
+        delay.schedule(2,resumed::incrementAndGet);
+        assertNull(waits.begin(owner,head,stack,wearing::get));
+        waits.tick(org.junit.jupiter.api.Assertions::fail);
+        assertEquals(0,resumed.get());
+        waits.tick(org.junit.jupiter.api.Assertions::fail);
+        assertEquals(1,resumed.get());
+        waits.begin(owner,head,stack,wearing::get).schedule(2,resumed::incrementAndGet);
+        wearing.set(false);
+        waits.tick(org.junit.jupiter.api.Assertions::fail);
+        wearing.set(true);
+        waits.tick(org.junit.jupiter.api.Assertions::fail);
+        assertEquals(1,resumed.get());
+        assertNotNull(waits.begin(owner,head,stack,wearing::get));
+    }
+
+    @Test
     void mobHurtCanHealTheZombieOrTheAttackerByExplicitReference() {
         var zombie = mock(LivingEntity.class);
         when(zombie.getLocation()).thenReturn(new org.bukkit.Location(null,0,64,0));

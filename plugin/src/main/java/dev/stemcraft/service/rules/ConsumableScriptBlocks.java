@@ -795,6 +795,10 @@ final class ConsumableScriptBlocks {
         return check(raw, walking ? Context.WALK : damage ? Context.DAMAGE : Context.TIMER, 3, count, true, false);
     }
 
+    static List<RuleBlock> checkWaitingArmourBody(Object raw, boolean walking, int[] count) {
+        return check(raw, walking ? Context.WALK : Context.TIMER, 3, count, true, false, null, true);
+    }
+
     static List<RuleBlock> sharedBody(List<?> raw, Map<String,String> eventValues, java.util.function.BiConsumer<String, Map<String, Object>> extension) {
         var blocks = check(raw, Context.TIMER, 3, new int[1], true, false, extension);
         checkTypes(blocks,eventValues,new LinkedHashMap<>(),null);
@@ -807,6 +811,12 @@ final class ConsumableScriptBlocks {
 
     private static List<RuleBlock> check(Object raw, Context context, int depth, int[] count, boolean checkContext,
                                          boolean nearbyAncestor, java.util.function.BiConsumer<String, Map<String,Object>> extension) {
+        return check(raw, context, depth, count, checkContext, nearbyAncestor, extension, false);
+    }
+
+    private static List<RuleBlock> check(Object raw, Context context, int depth, int[] count, boolean checkContext,
+                                         boolean nearbyAncestor, java.util.function.BiConsumer<String, Map<String,Object>> extension,
+                                         boolean allowWait) {
         if (!(raw instanceof List<?> rows))
             throw new IllegalArgumentException("Add blocks using the Rules editor.");
         if (rows.isEmpty()) return List.of();
@@ -831,7 +841,7 @@ final class ConsumableScriptBlocks {
                     throw new IllegalArgumentException("Connect My Block values inside an event or definition.");
                 var bindings = checkProcedureBindings(eval.bindings(),context,depth,count,checkContext,nearbyAncestor);
                 --count[0]; // Wrappers are implementation details, not authored statement blocks.
-                var body = check(List.of(eval.block()),context,depth,count,checkContext,nearbyAncestor,extension);
+                var body = check(List.of(eval.block()),context,depth,count,checkContext,nearbyAncestor,extension,allowWait);
                 result.add(new RuleBlock(TypedProcedures.EXEC_EVAL,Map.of("bindings",bindings),body));
                 continue;
             }
@@ -842,6 +852,16 @@ final class ConsumableScriptBlocks {
                     || row.containsKey("children") || row.containsKey("otherwise"))
                     throw new IllegalArgumentException("Put a My Block call inside an event or a definition.");
                 result.add(new RuleBlock(kind, Map.of(ScriptProcedures.ID, ScriptProcedures.identifier(row.get(ScriptProcedures.ID))), List.of()));
+                continue;
+            }
+            if (RuleWait.ACTION.equals(kind)) {
+                if (!allowWait) throw new InvalidContext("Wait works in armour walk or wear events, not here.");
+                if (row.containsKey("children") || row.containsKey("otherwise"))
+                    throw new IllegalArgumentException("Connect the next block below Wait.");
+                String unit = RuleWait.unit(row.get("unit"));
+                Object amount = RuleExpressions.numberOperand(row.get("amount"), (op, reporter, input) -> reporter);
+                if (amount instanceof Number literal) RuleWait.delay(literal.doubleValue(), unit);
+                result.add(new RuleBlock(kind, Map.of("amount", amount, "unit", unit), List.of()));
                 continue;
             }
             if (extension != null && kind.indexOf(':') >= 0) {
@@ -998,7 +1018,7 @@ final class ConsumableScriptBlocks {
             Object children = row.containsKey("children") ? row.get("children") : List.of();
             List<RuleBlock> nested = List.of();
             if (block.children() != null) {
-                nested = check(children, inheritsContext(block) ? context : block.children(), depth + 1, count, checkContext, nearbyAncestor || playerLoop(kind), extension);
+                nested = check(children, inheritsContext(block) ? context : block.children(), depth + 1, count, checkContext, nearbyAncestor || playerLoop(kind), extension, allowWait);
                 if (nested.isEmpty() && !(row.get("otherwise") instanceof List<?> alternate && !alternate.isEmpty()) && !event && !ACTIVE.equals(kind)) throw new IllegalArgumentException("Add at least one block inside “" + block.label() + "”.");
             } else if (!(children instanceof List<?> list) || !list.isEmpty()) {
                 throw new IllegalArgumentException("“" + block.label() + "” does not take blocks inside it.");
@@ -1006,7 +1026,7 @@ final class ConsumableScriptBlocks {
             List<RuleBlock> otherwise = List.of();
             if (row.containsKey("otherwise")) {
                 if (!"if-expression".equals(kind)) throw new IllegalArgumentException("Only If supports Else.");
-                otherwise = check(row.get("otherwise"), context, depth + 1, count, checkContext, nearbyAncestor, extension);
+                otherwise = check(row.get("otherwise"), context, depth + 1, count, checkContext, nearbyAncestor, extension, allowWait);
             }
             if ("spawn-mob".equals(kind) && row.containsKey("result"))
                 args.put("result",RuleMobActions.spawnId(row.get("result")));

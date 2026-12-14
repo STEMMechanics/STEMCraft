@@ -105,9 +105,15 @@ public final class AttachedScripts {
         }
 
         public void tickArmour(Player player, long elapsed) {
+            tickArmour(player,elapsed,null);
+        }
+
+        public void tickArmour(Player player, long elapsed, java.util.function.Function<Object,RuleWait.Delay> delays) {
             armourTimers.forEach(timer -> {
-                if (timer.due(elapsed))
-                    runBlocks(Hat.ARMOUR_WORN,timer.blocks(),player,null,player,null,null,null,null,new RuleVariables());
+                if (!timer.due(elapsed)) return;
+                var delay = delays == null ? null : delays.apply(timer);
+                if (delays == null || delay != null)
+                    runBlocks(Hat.ARMOUR_WORN,timer.blocks(),player,null,player,null,null,null,null,new RuleVariables(),delay);
             });
         }
         public boolean mobDue(long previous,long elapsed) {
@@ -117,7 +123,7 @@ public final class AttachedScripts {
         public void tickMob(LivingEntity mob,long previous,long elapsed,RuleVariables variables) {
             mobTimers.forEach(timer -> {
                 if (timer.crossed(previous,elapsed))
-                    runBlocks(Hat.MOB_TICK,timer.blocks(),mob,null,null,null,null,null,null,variables);
+                    runBlocks(Hat.MOB_TICK,timer.blocks(),mob,null,null,null,null,null,null,variables,null);
             });
         }
 
@@ -132,7 +138,11 @@ public final class AttachedScripts {
         }
 
         public void walk(Player player, org.bukkit.Location from, org.bukkit.Location to) {
-            run(Hat.ARMOUR_WALK,player,null,player,null,null,from,to,new RuleVariables());
+            walk(player,from,to,null);
+        }
+
+        public void walk(Player player, org.bukkit.Location from, org.bukkit.Location to, RuleWait.Delay delay) {
+            runBlocks(Hat.ARMOUR_WALK,hats.get(Hat.ARMOUR_WALK),player,null,player,null,null,from,to,new RuleVariables(),delay);
         }
 
         public void runMob(Hat hat,LivingEntity owner,Entity other,Player observer,EntityDamageEvent incoming,
@@ -143,16 +153,26 @@ public final class AttachedScripts {
         private void run(Hat hat, LivingEntity owner, Entity other, Player observer, EntityDamageEvent incoming,
                          List<org.bukkit.inventory.ItemStack> drops, org.bukkit.Location from, org.bukkit.Location to,
                          RuleVariables variables) {
-            runBlocks(hat,hats.get(hat),owner,other,observer,incoming,drops,from,to,variables);
+            runBlocks(hat,hats.get(hat),owner,other,observer,incoming,drops,from,to,variables,null);
         }
 
         private void runBlocks(Hat hat, List<RuleBlock> blocks, LivingEntity owner, Entity other, Player observer,
                                EntityDamageEvent incoming, List<org.bukkit.inventory.ItemStack> drops,
-                               org.bukkit.Location from, org.bukkit.Location to, RuleVariables variables) {
+                               org.bukkit.Location from, org.bukkit.Location to, RuleVariables variables, RuleWait.Delay delay) {
             if (blocks == null || blocks.isEmpty() || running() || owner == null) return;
             RUNNING.set(true);
             try {
-                ConsumableScriptInterpreter<LivingEntity> interpreter = new ConsumableScriptInterpreter<>(new Host(observer, hat == Hat.ARMOUR_WORN, from));
+                // Only the walk/wear hats offer Wait; neither has a live damage or loot event.
+                RuleWait.Delay guarded = delay == null ? null : (ticks,resume) -> delay.schedule(ticks,() -> {
+                    RUNNING.set(true);
+                    try { resume.run(); }
+                    finally {
+                        variables.detachEventLists();
+                        RUNNING.remove();
+                    }
+                });
+                ConsumableScriptInterpreter<LivingEntity> interpreter = new ConsumableScriptInterpreter<>(
+                    new Host(observer, hat == Hat.ARMOUR_WORN, from),guarded);
                 ConsumableScriptInterpreter.Damage context = incoming == null ? null : new ConsumableScriptInterpreter.Damage(
                     other == null ? "" : other instanceof Player ? "player" : "mob",
                     other == null ? null : other.getName(), damageHearts(hat, incoming),
@@ -314,7 +334,9 @@ public final class AttachedScripts {
             Hat hat = profile.hats.stream().filter(h -> h.id.equals(node.get("type"))).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("That event does not run for this item or mob."));
             Object children = node.containsKey("children") ? node.get("children") : List.of();
-            var validated = ConsumableScriptBlocks.checkAttachmentBody(children, hat.damage, hat == Hat.ARMOUR_WALK, count);
+            var validated = canWait(hat)
+                ? ConsumableScriptBlocks.checkWaitingArmourBody(children,hat == Hat.ARMOUR_WALK,count)
+                : ConsumableScriptBlocks.checkAttachmentBody(children,hat.damage,false,count);
             validateBody(validated, hat);
             var available = new LinkedHashMap<>(eventValues(hat));
             if (available.containsKey("items")) available.put("items","item");
@@ -340,9 +362,13 @@ public final class AttachedScripts {
         return hat == Hat.ARMOUR_HURT || hat == Hat.ARMOUR_FIRE || hat == Hat.MOB_HURT;
     }
 
+    private static boolean canWait(Hat hat) {
+        return hat == Hat.ARMOUR_WALK || hat == Hat.ARMOUR_WORN;
+    }
+
     private static void validateBody(List<RuleBlock> blocks, Hat hat) {
         for (RuleBlock block : blocks) {
-            if (!(BODY.contains(block.type()) || RuleMobActions.ACTIONS.contains(block.type()) || RuleSignals.ACTIONS.contains(block.type()) || RuleInventory.DROP.equals(block.type()) || RuleWorldActions.ACTIONS.contains(block.type()) || RuleMobSpawns.isSpawn(block.type())) || "cancel-hit".equals(block.type()) &&
+            if (!(RuleWait.ACTION.equals(block.type()) && canWait(hat) || BODY.contains(block.type()) || RuleMobActions.ACTIONS.contains(block.type()) || RuleSignals.ACTIONS.contains(block.type()) || RuleInventory.DROP.equals(block.type()) || RuleWorldActions.ACTIONS.contains(block.type()) || RuleMobSpawns.isSpawn(block.type())) || "cancel-hit".equals(block.type()) &&
                 !canCancel(hat) || "plant-flower".equals(block.type()) && hat != Hat.ARMOUR_WALK)
                 throw new IllegalArgumentException("That action does not run under “" + hat.label + "”.");
             validateBody(block.children(), hat);
@@ -399,6 +425,11 @@ public final class AttachedScripts {
         for (Map<String, Object> block : standard)
             if ((!"plant-flower".equals(block.get("id")) || profile == Profile.ARMOUR) && (BODY.contains(block.get("id")) || RuleMobActions.ACTIONS.contains(block.get("id")) || RuleSignals.ACTIONS.contains(block.get("id")) || (profile == Profile.MOB && RuleInventory.DROP.equals(block.get("id"))) || RuleWorldActions.ACTIONS.contains(block.get("id")) || RuleMobSpawns.isSpawn(block.get("id"))) && (!"cancel-hit".equals(block.get("id")) || profile == Profile.ARMOUR || profile == Profile.MOB))
                 catalogue.add(block);
+        if (profile == Profile.ARMOUR) catalogue.add(Map.of(
+            "id",RuleWait.ACTION,"label","wait","category","control","contexts",List.of("WALK","TIMER"),
+            "context-warning","Use Wait under a walk or wear event. Damage events must finish immediately.",
+            "fields", List.of(Map.of("id","amount","kind","number-value","initial",1),
+                Map.of("id","unit","kind","choice","initial","seconds","choices",List.of("seconds","ticks")))));
         var options = new LinkedHashMap<String, Object>();
         options.put("root-type", ROOT);
         options.put("root-context", ATTACH);

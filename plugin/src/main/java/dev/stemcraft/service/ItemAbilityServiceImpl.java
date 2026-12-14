@@ -21,7 +21,11 @@ import dev.stemcraft.service.rules.AttachedScripts;
 import org.bukkit.event.entity.EntityDamageEvent;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
+import dev.stemcraft.service.rules.ArmourWaits;
+import dev.stemcraft.service.rules.RuleWait;
 import org.bukkit.Bukkit;
+import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
@@ -86,6 +90,7 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
     private final Map<String, Set<String>> ownedItems = new HashMap<>();
     private final Map<UUID, Map<String, Long>> cooldowns = new HashMap<>();
     private final Map<UUID, Map<PotionEffectType, AppliedEffect>> appliedEffects = new HashMap<>();
+    private final ArmourWaits armourWaits = new ArmourWaits();
     private final Map<UUID, Map<EquipmentSlot, WornArmourTimer>> armourTimers = new HashMap<>();
     private final Map<UUID, Map<String, Location>> walkAnchors = new HashMap<>();
     private final Map<UUID, List<Ability>> projectileSnapshots = new HashMap<>();
@@ -111,7 +116,10 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
             appliedEffects.remove(event.getPlayer().getUniqueId());
             walkAnchors.remove(event.getPlayer().getUniqueId());
             armourTimers.remove(event.getPlayer().getUniqueId());
+            armourWaits.clear(event.getPlayer().getUniqueId());
         });
+        api.events().register(PlayerChangedWorldEvent.class, event -> armourWaits.clear(event.getPlayer().getUniqueId()));
+        api.events().register(PlayerDeathEvent.class, event -> armourWaits.clear(event.getEntity().getUniqueId()));
         api.events().register(PlayerItemHeldEvent.class, event -> scheduleRefresh(event.getPlayer()));
         api.events().register(PlayerSwapHandItemsEvent.class, event -> scheduleRefresh(event.getPlayer()));
         api.events().register(PlayerItemBreakEvent.class, event -> scheduleRefresh(event.getPlayer()));
@@ -139,7 +147,11 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
         api.tasks().repeating("workshop:item-abilities:refresh", 40L, 40L,
             () -> Bukkit.getOnlinePlayers().forEach(this::refresh));
         api.tasks().repeating("workshop:item-abilities:worn", 1L, 1L,
-            () -> Bukkit.getOnlinePlayers().forEach(this::handleWornArmour));
+            () -> {
+                armourWaits.tick(failure -> plugin.getLogger().log(java.util.logging.Level.WARNING,
+                    "[item-abilities] An armour script could not resume.", failure));
+                Bukkit.getOnlinePlayers().forEach(this::handleWornArmour);
+            });
         reloadAll();
     }
 
@@ -154,6 +166,7 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
         appliedEffects.clear();
         walkAnchors.clear();
         armourTimers.clear();
+        armourWaits.clear();
         projectileSnapshots.clear();
         previewAbilities.clear();
         if (scopeScripts != null) scopeScripts.disable();
@@ -445,7 +458,8 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
                 markCooldown(player,ability);
                 for (ActionDefinition action : ability.actions())
                     if (action.attachment() != null && action.attachment().armourDue(elapsed) &&
-                        roll(action.values().get("chance"),1D)) action.attachment().tickArmour(player,elapsed);
+                        roll(action.values().get("chance"),1D)) action.attachment().tickArmour(player,elapsed,
+                            stack -> armourDelay(player,slot,matching,stack));
             }
         }
         if (timers != null && timers.isEmpty()) armourTimers.remove(id);
@@ -473,7 +487,8 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
             case FIRE, FIRE_TICK, LAVA, HOT_FLOOR -> true;
             default -> false;
         };
-        for (Ability ability : abilitiesFor(item)) {
+        var matching = abilitiesFor(item);
+        for (Ability ability : matching) {
             if (!trigger.equals(ability.trigger()) || !slotMatches(ability.slot(), slot) ||
                 ability.actions().stream().noneMatch(action -> relevantAttachment(action, hat, fire)) ||
                 !ready(wearer, ability) || !roll(ability.chance(), 1D) ||
@@ -484,10 +499,23 @@ public final class ItemAbilityServiceImpl extends BaseService implements ItemAbi
                 if (!relevantAttachment(action, hat, fire) || !roll(action.values().get("chance"), 1D) ||
                     event != null && event.isCancelled()) continue;
                 if (fire) action.attachment().run(AttachedScripts.Hat.ARMOUR_FIRE, wearer, other, wearer, event);
-                if (hat == AttachedScripts.Hat.ARMOUR_WALK) action.attachment().walk(wearer,from,to);
+                if (hat == AttachedScripts.Hat.ARMOUR_WALK) {
+                    var delay = armourDelay(wearer,slot,matching,action.attachment());
+                    if (delay != null) action.attachment().walk(wearer,from,to,delay);
+                }
                 else if (event == null || !event.isCancelled()) action.attachment().run(hat, wearer, other, wearer, event);
             }
         }
+    }
+
+    private RuleWait.Delay armourDelay(Player player, EquipmentSlot slot, List<Ability> definition, Object stack) {
+        UUID world = player.getWorld().getUID();
+        return armourWaits.begin(player.getUniqueId(),slot,stack,() -> {
+            if (!player.isOnline() || player.isDead() || !player.isValid() || !world.equals(player.getWorld().getUID()))
+                return false;
+            var equipped = new Equipped(slot,player.getInventory().getItem(slot));
+            return wornArmour(equipped) && abilitiesFor(equipped.item()) == definition;
+        });
     }
 
     private void handleDamage(EntityDamageByEntityEvent event) {
