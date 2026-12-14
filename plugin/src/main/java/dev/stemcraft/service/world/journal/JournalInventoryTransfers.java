@@ -2,12 +2,16 @@ package dev.stemcraft.service.world.journal;
 
 import dev.stemcraft.api.STEMCraftAPI;
 import org.bukkit.World;
+import org.bukkit.Bukkit;
+import org.bukkit.NamespacedKey;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.inventory.InventoryView;
 
 import java.util.HashMap;
@@ -23,6 +27,8 @@ final class JournalInventoryTransfers {
     private final STEMCraftAPI api;
     private final JournalStore store;
     private static final long CURSOR_CLOSE_WINDOW=5_000;
+    private static final long REJOIN_WINDOW=60_000;
+    private static final NamespacedKey HANDOFF_KEY=new NamespacedKey("stemcraft","journal_inventory_handoff");
     private final Map<UUID,JournalPlayerTransfer.Pending> pending=new HashMap<>();
     private final Map<UUID,CursorWitness> cursor=new HashMap<>();
     private final Map<Long,Verified> verified=new HashMap<>();
@@ -36,6 +42,8 @@ final class JournalInventoryTransfers {
     }
 
     record Verified(long operation,long expires,Player session,JournalPlayerTransfer.Transfer material) {}
+    private record Suspended(long operation,long expires,JournalPlayerTransfer.Transfer material) {}
+    private final JournalPlayerHandoffs<Suspended> handoffs=new JournalPlayerHandoffs<>(MAX_CANDIDATES);
 
     JournalInventoryTransfers(STEMCraftAPI api,JournalStore store) {
         this.api=api;
@@ -160,7 +168,83 @@ final class JournalInventoryTransfers {
         return operation;
     }
 
+    void quit(Player player,boolean eligible) {
+        var account=player.getUniqueId();
+        Verified exact=null;
+        try {
+            if (eligible && Bukkit.getOnlineMode() && Bukkit.isPrimaryThread()
+                && !pending.containsKey(account) && !cursor.containsKey(account)) {
+                var active=verified.values().stream().filter(link -> link.session()==player).toList();
+                if (active.size()==1) exact=verify(player.getWorld(),active.getFirst().operation());
+            }
+        } catch (RuntimeException unavailable) {
+            // Preserve ordinary quit semantics, without attempting to reconstruct custody.
+        } finally {
+            playerChanged(account);
+        }
+        if (exact==null) return;
+        long now=System.currentTimeMillis(),expires=Math.min(exact.expires(),now+REJOIN_WINDOW);
+        var permit=new Suspended(exact.operation(),expires,exact.material());
+        UUID nonce=handoffs.offer(account,permit,now,expires);
+        if (nonce==null) return;
+        try {
+            // Write only plugin data to an online player, through Paper's own native player save.
+            // An older file with identical items lacks this fresh marker and is not usable.
+            player.getPersistentDataContainer().set(HANDOFF_KEY,PersistentDataType.STRING,nonce.toString());
+            player.saveData();
+            if (JournalPlayerTransfer.matchesLive(permit.material(),player)) return;
+        } catch (RuntimeException unavailable) {
+            // Missing or interrupted save cannot produce valid rejoin evidence.
+        }
+        handoffs.revoke(account);
+        player.getPersistentDataContainer().remove(HANDOFF_KEY);
+    }
+
+    void preLogin(AsyncPlayerPreLoginEvent event) {
+        UUID account=event.getUniqueId();
+        boolean allowed=false;
+        try {
+            // The mutable event profile is not an authentication fact. Paper retains the
+            // connection's own authenticated profile separately from that presented profile.
+            var connection=event.getConnection();
+            var authenticated=connection==null ? null : connection.getAuthenticatedProfile();
+            allowed=authenticated!=null && account.equals(authenticated.getId()) && connection.isConnected()
+                && !event.isTransferred() && event.getLoginResult()==AsyncPlayerPreLoginEvent.Result.ALLOWED;
+        } catch (RuntimeException unavailable) {
+            // Missing native connection authentication cannot resume custody.
+        }
+        handoffs.preLogin(account,allowed,System.currentTimeMillis());
+    }
+
+    void join(Player player,boolean healthy) {
+        var account=player.getUniqueId();
+        var data=player.getPersistentDataContainer();
+        String nonce=null;
+        try {
+            nonce=data.get(HANDOFF_KEY,PersistentDataType.STRING);
+        } catch (IllegalArgumentException malformed) {
+            handoffs.revoke(account);
+        } finally {
+            data.remove(HANDOFF_KEY);
+        }
+        long now=System.currentTimeMillis();
+        var suspended=handoffs.join(account,nonce,now);
+        if (suspended==null || !healthy || !Bukkit.getOnlineMode() || !Bukkit.isPrimaryThread()) return;
+        try {
+            var material=suspended.material();
+            if (!material.cell().world().equals(player.getWorld().getUID())
+                || !material.equals(store.playerTransfer(player.getWorld().getUID(),suspended.operation()))
+                || !JournalPlayerTransfer.matchesLive(material,player) || newerChestActivity(material,suspended.operation())) return;
+            verified.values().removeIf(entry -> entry.expires()<now);
+            if (verified.size()<MAX_CANDIDATES)
+                verified.put(suspended.operation(),new Verified(suspended.operation(),suspended.expires(),player,material));
+        } catch (RuntimeException unavailable) {
+            // No exact online loaded proof: keep only the original lookup entry.
+        }
+    }
+
     void playerChanged(UUID id) {
+        handoffs.revoke(id);
         pending.remove(id);
         cursor.remove(id);
         verified.values().removeIf(e -> e.material().player().equals(id));
@@ -187,18 +271,20 @@ final class JournalInventoryTransfers {
     }
 
     void blockTouched(Cell cell) {
+        handoffs.revokeIf(e -> e.material().touches(cell));
         pending.values().removeIf(e -> e.touches(cell));
         cursor.values().removeIf(e -> e.start().touches(cell));
         verified.values().removeIf(e -> e.material().touches(cell));
     }
 
     void clear(World world) {
+        handoffs.revokeIf(e -> e.material().cell().world().equals(world.getUID()));
         pending.values().removeIf(e -> e.cell().world().equals(world.getUID()));
         cursor.values().removeIf(e -> e.start().cell().world().equals(world.getUID()));
         verified.values().removeIf(e -> e.material().cell().world().equals(world.getUID()));
     }
 
-    void clear() { pending.clear(); cursor.clear(); verified.clear(); }
+    void clear() { pending.clear(); cursor.clear(); verified.clear(); handoffs.clear(); }
 
     Verified verify(World world,long id) {
         Verified link=verified.get(id);
@@ -207,16 +293,23 @@ final class JournalInventoryTransfers {
             || !link.material().equals(store.playerTransfer(world.getUID(),id))
             || !JournalPlayerTransfer.matchesLive(link.material(),link.session()))
             throw new IllegalArgumentException("That transfer is not current. Keep the same player online, close their chest, and use a recent verified operation.");
-        for (var half:link.material().physicalChests()) {
-            var cell=half.cell();
-            if (!store.find(new JournalStore.Filter(cell.world(),null,null,null,null,cell.x(),cell.y(),cell.z()),id,1).isEmpty())
-                throw new IllegalArgumentException("The chest has newer audit activity. This transfer cannot be safely reversed.");
-        }
+        if (newerChestActivity(link.material(),id))
+            throw new IllegalArgumentException("The chest has newer audit activity. This transfer cannot be safely reversed.");
         return link;
     }
 
+    private boolean newerChestActivity(JournalPlayerTransfer.Transfer material,long operation) {
+        for (var half:material.physicalChests()) {
+            var cell=half.cell();
+            if (!store.find(new JournalStore.Filter(cell.world(),null,null,null,null,cell.x(),cell.y(),cell.z()),operation,1).isEmpty())
+                return true;
+        }
+        return false;
+    }
+
     void apply(World world,Verified checked,String operator,UUID operatorId,String operatorMode) {
-        if (!checked.equals(verify(world,checked.operation()))
+        var current=verify(world,checked.operation());
+        if (checked.session()!=current.session() || !checked.equals(current)
             || api.worlds().changes(world).isRecording())
             throw new IllegalArgumentException("The journal changed or a legacy world recording is active.");
         verified.remove(checked.operation());

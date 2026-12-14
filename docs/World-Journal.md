@@ -139,3 +139,10 @@ physical source before the hopper temporarily presents the moving item in
 its source slot. A conserved pair can be previewed and reversed. If its
 result was saved but the audit write failed, a matching recovery receipt
 finishes the audit without changing either inventory again.
+
+On online-mode servers, a recent proved inventory transfer can survive a
+normal disconnect and an authenticated rejoin within 60 seconds in the
+same server process. Paper must load the one-use marker and the exact
+inventory for the same account; all chest positions must still match.
+Use a fresh preview after rejoining. Offline edits, restarts, transfers
+between servers, and admissions without a verified profile are excluded.

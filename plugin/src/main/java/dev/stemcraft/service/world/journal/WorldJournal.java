@@ -338,7 +338,17 @@ public final class WorldJournal {
         },EventPriority.MONITOR,false);
         events.register(io.papermc.paper.event.player.PlayerInventorySlotChangeEvent.class,
             e -> playerTransfers.slotChanged(e.getPlayer()),EventPriority.MONITOR,true);
-        events.register(org.bukkit.event.player.PlayerQuitEvent.class,e -> playerTransfers.playerChanged(e.getPlayer().getUniqueId()),EventPriority.MONITOR,true);
+        events.register(org.bukkit.event.player.PlayerQuitEvent.class,e -> {
+            flush();
+            playerTransfers.quit(e.getPlayer(),ready && !failed && matches(e.getPlayer().getWorld())
+                && e.getReason()==org.bukkit.event.player.PlayerQuitEvent.QuitReason.DISCONNECTED);
+        },EventPriority.MONITOR,true);
+        events.register(org.bukkit.event.player.AsyncPlayerPreLoginEvent.class,
+            playerTransfers::preLogin,EventPriority.MONITOR,true);
+        events.register(org.bukkit.event.player.PlayerJoinEvent.class,e -> {
+            flush();
+            playerTransfers.join(e.getPlayer(),ready && !failed && matches(e.getPlayer().getWorld()));
+        },EventPriority.MONITOR,true);
         events.register(org.bukkit.event.player.PlayerDropItemEvent.class,e -> playerTransfers.playerChanged(e.getPlayer().getUniqueId()),EventPriority.MONITOR,true);
         events.register(org.bukkit.event.player.PlayerTeleportEvent.class,e -> playerTransfers.playerChanged(e.getPlayer().getUniqueId()),EventPriority.MONITOR,true);
         events.register(org.bukkit.event.player.PlayerGameModeChangeEvent.class,e -> playerTransfers.playerChanged(e.getPlayer().getUniqueId()),EventPriority.MONITOR,true);
