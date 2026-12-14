@@ -10,15 +10,40 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.UUID;
 
-/** Reconciles the audit of a mob restore after its world outcome was confirmed and saved.
+/** Reconciles the audit of a mob restore or removal after its world outcome was confirmed and saved.
  * An intent without a receipt is never replayed, inferred, or unlocked here.
  */
 final class JournalMobSettlement {
-    enum State { SAVED, CANCELLED }
+    enum State { SAVED, CANCELLED, REMOVED }
     record Receipt(UUID intent,UUID world,UUID original,UUID result,State state,long timestamp,
                    int x,int y,int z,String kind,long operation,String actor,UUID player,String mode) {}
 
     private JournalMobSettlement() {}
+
+    static void prepareRemoval(Connection c,JournalStore store,Receipt receipt,String proof) throws SQLException {
+        try (var ddl=c.createStatement()) {
+            ddl.execute("CREATE TABLE IF NOT EXISTS world_journal_recovery_mob("
+                +"intent TEXT PRIMARY KEY,original TEXT NOT NULL,replacement TEXT NOT NULL,snapshot TEXT NOT NULL,"
+                +"location TEXT NOT NULL,orbs TEXT NOT NULL)");
+        }
+        try (var q=c.prepareStatement("INSERT INTO world_journal_recovery_mob VALUES(?,?,?,?,?,?)")) {
+            q.setString(1,receipt.intent().toString()); q.setString(2,receipt.original().toString());
+            // Identical original and result distinguishes a removal intent even without a result receipt.
+            q.setString(3,receipt.original().toString()); q.setString(4,proof);
+            q.setString(5,receipt.x()+","+receipt.y()+","+receipt.z()); q.setString(6,"[]");
+            if (q.executeUpdate()!=1) throw new SQLException("Could not record exact mob removal intent.");
+        }
+        store.appendEntities(c,List.of(audit(receipt,receipt.timestamp(),"entity-remove-intent",
+            proof,receipt.actor(),receipt.player(),receipt.mode())));
+    }
+
+    static boolean verifiedRemoval(World world,Receipt receipt) {
+        if (receipt.state()!=State.REMOVED || !world.getUID().equals(receipt.world())
+            || !receipt.original().equals(receipt.result())) return false;
+        int x=receipt.x() >> 4, z=receipt.z() >> 4;
+        return world.isChunkLoaded(x,z) && world.getChunkAt(x,z).isEntitiesLoaded()
+            && Bukkit.getEntity(receipt.original())==null;
+    }
 
     static void attest(STEMCraftAPI api,Receipt receipt) {
         if (!api.database().transaction(c -> {
@@ -53,6 +78,9 @@ final class JournalMobSettlement {
             if (!(Bukkit.getEntity(receipt.result()) instanceof Mob mob) || !mob.isValid() || mob.isDead()
                 || !world.equals(mob.getWorld()) || !mob.getType().getKey().toString().equals(receipt.kind()))
                 throw new IllegalArgumentException("The saved mob is not live and loaded in this world. Recovery stays locked.");
+        } else if (receipt.state()==State.REMOVED) {
+            if (!verifiedRemoval(world,receipt))
+                throw new IllegalArgumentException("Load the original entity chunk and verify the mob is absent. Recovery stays locked.");
         } else if (Bukkit.getEntity(receipt.result())!=null) {
             throw new IllegalArgumentException("The cancelled mob appears to exist. Recovery stays locked.");
         }
@@ -67,7 +95,8 @@ final class JournalMobSettlement {
         if (!api.database().transaction(c -> {
             if (!receipt.equals(read(c,world.getUID()))) throw new SQLException("Stale mob recovery receipt.");
             recordResult(c,store,receipt);
-            store.appendEntities(c,List.of(audit(receipt,System.currentTimeMillis(),"entity-revive-reconciled",
+            store.appendEntities(c,List.of(audit(receipt,System.currentTimeMillis(),
+                receipt.state()==State.REMOVED ? "entity-remove-reconciled" : "entity-revive-reconciled",
                 "receipt "+receipt.intent()+": "+receipt.state().name(),admin,user,mode)));
             if (JournalStore.hasTable(c,"world_journal_recovery_drops"))
                 try (var drops=c.prepareStatement("DELETE FROM world_journal_recovery_drops WHERE intent=?")) {
@@ -83,8 +112,13 @@ final class JournalMobSettlement {
 
     static void recordResult(Connection c,JournalStore store,Receipt receipt) throws SQLException {
         store.appendEntities(c,List.of(audit(receipt,receipt.timestamp(),
-            receipt.state()==State.SAVED?"entity-revive-complete":"entity-revive-cancelled",
-            "death #"+receipt.operation()+", original mob "+receipt.original(),receipt.actor(),receipt.player(),receipt.mode())));
+            switch(receipt.state()) {
+                case SAVED -> "entity-revive-complete";
+                case CANCELLED -> "entity-revive-cancelled";
+                case REMOVED -> "entity-remove-complete";
+            },
+            (receipt.state()==State.REMOVED ? "spawn #" : "death #")+receipt.operation()+", original mob "+receipt.original(),
+            receipt.actor(),receipt.player(),receipt.mode())));
         for (String table:List.of("world_journal_recovery_mob_receipt","world_journal_recovery_mob")) {
             try (var delete=c.prepareStatement("DELETE FROM "+table+" WHERE intent=?")) {
                 delete.setString(1,receipt.intent().toString());

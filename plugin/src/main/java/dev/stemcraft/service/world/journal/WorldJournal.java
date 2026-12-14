@@ -1321,16 +1321,24 @@ public final class WorldJournal {
             var at=entity.getLocation();
             UUID actor=player==null?null:player.getUniqueId();
             var proof="spawn #"+row.operation()+", exact snapshot SHA-256 "+saved.witness().digest();
-            long now=System.currentTimeMillis();
-            store.appendEntities(List.of(new JournalEntityAudit.Entry(0,row.world(),now,at.getBlockX(),at.getBlockY(),
-                at.getBlockZ(),row.entity(),row.kind(),"entity-remove-intent",proof,ctx.getSenderName(),actor,
-                player==null?null:player.getGameMode().name())));
+            var removal=new JournalMobSettlement.Receipt(UUID.randomUUID(),row.world(),row.entity(),row.entity(),
+                JournalMobSettlement.State.REMOVED,System.currentTimeMillis(),at.getBlockX(),at.getBlockY(),at.getBlockZ(),
+                row.kind(),row.operation(),ctx.getSenderName(),actor,player==null?null:player.getGameMode().name());
+            if (!at.getChunk().isEntitiesLoaded()) throw new IllegalArgumentException("The exact mob chunk is not loaded.");
+            var empty=new JournalRollbackPlanner.Plan(List.of(),List.of(),Map.of());
+            var durable=new JournalRollbackIntents(api,world.getUID(),
+                (c,ignored) -> JournalMobSettlement.recordResult(c,store,removal),List.of(),
+                (c,ignored) -> JournalMobSettlement.prepareRemoval(c,store,removal,proof));
+            durable.prepare(removal.intent(),empty);
             mobRemoval.forget(row.entity());
             entity.remove();
-            if (entity.isValid() && !entity.isDead()) throw new IllegalStateException("Mob removal did not complete. The intent remains in audit history; it will not be retried.");
-            store.appendEntities(List.of(new JournalEntityAudit.Entry(0,row.world(),now,at.getBlockX(),at.getBlockY(),
-                at.getBlockZ(),row.entity(),row.kind(),"entity-remove-complete",proof,ctx.getSenderName(),actor,
-                player==null?null:player.getGameMode().name())));
+            if (entity.isValid() && !entity.isDead() || !JournalMobSettlement.verifiedRemoval(world,removal))
+                throw new IllegalStateException("Mob removal was not verified. Review /world audit recovery.");
+            world.save(true);
+            if (!JournalMobSettlement.verifiedRemoval(world,removal))
+                throw new IllegalStateException("Could not verify the saved mob removal. Review /world audit recovery.");
+            JournalMobSettlement.attest(api,removal);
+            durable.finish(removal.intent(),empty);
             ctx.info("Removed only "+row.kind()+" "+row.entity()+" without drops. Audit saved the removal.");
         }
     }
@@ -1344,6 +1352,7 @@ public final class WorldJournal {
                 case "entity-revive-cancelled" -> "restore cancelled";
                 case "entity-revive-reconciled" -> "restore recovered";
                 case "entity-remove-intent" -> "removal intended"; case "entity-remove-complete" -> "removed";
+                case "entity-remove-reconciled" -> "removal recovered";
                 default -> entry.action();
             })+" @ "+entry.x()+","+entry.y()+","+entry.z()
             +(entry.actor()==null ? "" : " ("+entry.actor()+")");
@@ -1370,9 +1379,11 @@ public final class WorldJournal {
         if (mob) {
             var receipt=JournalMobSettlement.preview(api,world);
             recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,receipt,null,null,null,null));
-            ctx.info(receipt.state()==JournalMobSettlement.State.SAVED
-                ? "Mob restore saved. Confirm to finish its audit record. No world changes."
-                : "Mob spawn cancelled. Confirm to record the cancellation. No world changes.");
+            ctx.info(switch(receipt.state()) {
+                case SAVED -> "Mob restore saved. Confirm to finish its audit record. No world changes.";
+                case CANCELLED -> "Mob spawn cancelled. Confirm to record the cancellation. No world changes.";
+                case REMOVED -> "Mob removal saved. Confirm to finish its audit record. No world changes.";
+            });
             label="[Finish recovery]";
             hover="Finish the audit record and release the lock without changing the world";
         } else if (recovery!=null && recovery.player()!=null) {
@@ -1466,7 +1477,8 @@ public final class WorldJournal {
         ctx.info("Started "+Instant.ofEpochMilli(recovery.time())+". Recorded drops: "+recovery.drops()+".");
         var mob=store.mobRecovery(recovery.id());
         if (mob!=null) {
-            ctx.warn("Mob restore interrupted: "+mob.original()+" → "+mob.replacement()+".");
+            ctx.warn(mob.original().equals(mob.replacement()) ? "Mob removal interrupted: "+mob.original()+"."
+                : "Mob restore interrupted: "+mob.original()+" → "+mob.replacement()+".");
             if (ctx.hasPermission("stemcraft.command.world.audit.rollback")) {
                 try {
                     JournalMobSettlement.preview(api,world);

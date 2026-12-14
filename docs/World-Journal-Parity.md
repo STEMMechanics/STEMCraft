@@ -47,6 +47,7 @@ rollback row count is not evidence that the blocks were restored.
 | FAWE same-shape styled literal sign paste | Not compared for styled FAWE tiles | Native FAWE/SQLite preview and confirm restored nested literal text, named and RGB colours, explicit decorations, both faces, dye, glow and wax. Interactive/filter differences and unknown styles remain blocked |
 | Exact hotbar or offhand chest swaps, including an empty slot | Not compared for this player inventory case | Actual native packet handling and SQLite preview/confirm restored five occupied/empty slot variants, preserving exact named items and unrelated slots |
 | Deliberate mob spawn and observed death | CoreProtect includes entity history and some entity restoration | Native Paper entity audit found one egg-reason cow spawn and its later death under the same UUID, ignoring a natural-spawn decoy. See the separate bounded removal command below |
+| Saved admin mob removal with failed audit transaction | Standalone interruption safeguard | Native Paper saved exact cow removal, then the disposable JVM stopped before the audit could finish. The next process verified its original entity chunk and finished only the audit, without disturbing two other mobs or creating drops. Removing a pig without a committed receipt stayed locked after restart despite the UUID being absent. |
 | One recently killed named red sheep with native loot and XP | Restored its name and colour, but reset health and AI and left original meat, wool and XP untouched | Native Paper restored the original name, colour, pre-hit health and AI, then reclaimed only the original loot and XP. If loot disappeared after preview, the command refused |
 | One adult equipped zombie killed by a player | Not compared for this equipment case | Native Paper restored health, name, AI, speed, and exact sword and helmet, and recovered the original item and XP entities. If the sword disappeared after preview, no mob spawned and remaining loot was untouched |
 | Native double-chest shift-click across physical halves | Not compared in this fixture | Real Paper menu packets restored exact player, left-chest and right-chest slots in both directions, including a split across both halves. A change only to the companion half after preview refused without writes |
@@ -67,6 +68,9 @@ the link in chat. Paper 26.3-273 fixtures remove only the exact original
 cow or pig after a 40-tick review delay, preserve an identical nearby animal,
 produce no drops, and reject a named change without removing the animal.
 The audit stores an intent before removal and records whether it completed.
+A verified, saved removal can finish its audit after restart without removing
+anything again. The original entity chunk must be loaded and the exact UUID
+absent. With no saved receipt, absence alone does not release the lock.
 This does not constitute crash-atomic recovery or a CoreProtect mob parity test.
 
 The command is limited to a witnessed command/egg spawn of an otherwise
