@@ -4,6 +4,8 @@ import dev.stemcraft.STEMCraft;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.service.database.DatabaseService;
 import dev.stemcraft.api.service.message.MessageService;
+import io.papermc.paper.threadedregions.scheduler.EntityScheduler;
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Player;
 import org.bukkit.persistence.PersistentDataType;
@@ -16,7 +18,10 @@ import org.mockbukkit.mockbukkit.entity.PlayerMock;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayDeque;
+import java.util.Queue;
 import java.util.Random;
+import java.util.function.Consumer;
 import java.util.UUID;
 import java.util.logging.Logger;
 
@@ -26,7 +31,9 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -169,21 +176,33 @@ class FirstJoinServiceTest {
     }
 
     @Test
-    void botPresentsWelcomeAndTransitionsOnlyAfterCorrectAnswer() throws Exception {
+    void guideAppearsAfterQuietRetryAndTransitionsOnlyAfterCorrectAnswer() throws Exception {
         FirstJoinService service=createService(new FixedRandom(true,1,1));
-        PlayerMock player=server.addPlayer("NewPlayer");
+        PlayerMock player=spy(server.addPlayer("NewPlayer"));
+        var delayed = captureGuideAttempts(player);
         var bot=mock(dev.stemcraft.api.service.stembot.StemBotService.class);
         var guide=mock(dev.stemcraft.api.service.stembot.StemBotSession.class);
-        when(bot.open(player)).thenReturn(java.util.Optional.of(guide));
+        when(bot.available()).thenReturn(true);
+        var waiting = mock(dev.stemcraft.api.service.stembot.StemBotSession.class);
+        when(bot.open(player)).thenReturn(java.util.Optional.of(waiting)).thenReturn(java.util.Optional.of(guide));
         when(api.stemBot()).thenReturn(bot);
         when(guide.speak(any())).thenReturn(true);
         when(guide.active()).thenReturn(true);
         when(bot.hasAction("first-hub")).thenReturn(true);
         when(guide.startAction("first-hub")).thenReturn(true);
         service.handleJoin(player);
+        verify(bot,org.mockito.Mockito.never()).open(player);
+        verify(messages).info(player,"FIRST_JOIN_REQUIRED","question","2 + 2 = ?");
+        service.resumeWelcome(player);
+        delayed.remove().accept(mock(ScheduledTask.class)); // obsolete attempt before hub routing
+        verify(bot,org.mockito.Mockito.never()).open(player);
+        delayed.remove().accept(mock(ScheduledTask.class)); // no loaded spawn spot yet
         verify(bot).open(player);
+        verify(waiting).close();
+        delayed.remove().accept(mock(ScheduledTask.class)); // now able to attach
+        verify(bot,times(2)).open(player);
         verify(guide).follow(false);
-        verify(guide).speak("Welcome question");
+        assertTrue(delayed.isEmpty());
         org.mockito.ArgumentCaptor<java.util.function.Consumer<String>> replies=org.mockito.ArgumentCaptor.captor();
         verify(guide).listen(replies.capture());
         java.util.function.Consumer<String> reply=replies.getValue();
@@ -275,16 +294,33 @@ class FirstJoinServiceTest {
     @Test
     void missingCompletionActionClosesGuideWithoutBlockingVerification() throws Exception {
         FirstJoinService service=createService(new FixedRandom(true,1,1));
-        PlayerMock player=server.addPlayer("NewPlayer");
+        PlayerMock player=spy(server.addPlayer("NewPlayer"));
+        var delayed = captureGuideAttempts(player);
         var bot=mock(dev.stemcraft.api.service.stembot.StemBotService.class);
         var guide=mock(dev.stemcraft.api.service.stembot.StemBotSession.class);
         when(api.stemBot()).thenReturn(bot);
+        when(bot.available()).thenReturn(true);
+        when(guide.active()).thenReturn(true);
         when(bot.open(player)).thenReturn(java.util.Optional.of(guide));
         service.handleJoin(player);
+        delayed.remove().accept(mock(ScheduledTask.class));
         service.processChatResponse(player,"4");
         assertFalse(service.hasActiveSession(player.getUniqueId()));
         verify(guide).close();
         verify(guide,org.mockito.Mockito.never()).startAction(anyString());
+    }
+
+    private Queue<Consumer<ScheduledTask>> captureGuideAttempts(Player player) {
+        Queue<Consumer<ScheduledTask>> tasks = new ArrayDeque<>();
+        EntityScheduler scheduler = mock(EntityScheduler.class);
+        doReturn(scheduler).when(player).getScheduler();
+        when(scheduler.runDelayed(org.mockito.ArgumentMatchers.eq(plugin), any(),
+                org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.anyLong()))
+            .thenAnswer(call -> {
+                tasks.add(call.getArgument(1));
+                return mock(ScheduledTask.class);
+            });
+        return tasks;
     }
 
     private FirstJoinService createService(Random random) throws Exception {

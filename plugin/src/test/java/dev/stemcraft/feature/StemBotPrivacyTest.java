@@ -31,6 +31,7 @@ class StemBotPrivacyTest {
     @Test void alwaysActionRunsOnEachQueuedArrivalAndUsesOnlyItsFixedSpawn() throws Exception {
         feature=spy(feature);
         doReturn(true).when(feature).available();
+        doReturn(true,false,false).when(feature).verificationActive(owner);
         var yaml=new org.bukkit.configuration.file.YamlConfiguration();
         yaml.set("actions.greeting",List.of("say:Hello"));
         String world=owner.getWorld().getName();
@@ -40,19 +41,22 @@ class StemBotPrivacyTest {
         var field=StemBotFeature.class.getDeclaredField("script");
         field.setAccessible(true);
         field.set(feature,script);
-        doNothing().when(feature).start(eq(owner),eq("greeting"),eq(false),any());
+        doNothing().when(feature).start(eq(owner),eq("greeting"),eq(false),any(),anyBoolean());
         var queue=StemBotFeature.class.getDeclaredMethod("queueArrival",org.bukkit.entity.Player.class,int.class);
         queue.setAccessible(true);
         var tick=StemBotFeature.class.getDeclaredMethod("tick");
         tick.setAccessible(true);
+        queue.invoke(feature,owner,5);
+        tick.invoke(feature);
+        verify(feature,never()).start(eq(owner),eq("greeting"),eq(false),any(),anyBoolean());
         for(int visit=0;visit<2;visit++) {
             queue.invoke(feature,owner,5);
             tick.invoke(feature);
         }
         var fixed=new org.bukkit.Location(owner.getWorld(),4.5,65,8.5,90,0);
-        verify(feature,times(2)).start(owner,"greeting",false,fixed);
+        verify(feature,times(2)).start(owner,"greeting",false,fixed,false);
         tick.invoke(feature);
-        verify(feature,times(2)).start(owner,"greeting",false,fixed);
+        verify(feature,times(2)).start(owner,"greeting",false,fixed,false);
         // Explicit action starts, including commands, never inherit the automatic spawn.
         feature.start(owner,"greeting",false);
         verify(feature).start(owner,"greeting",false,null);
@@ -84,7 +88,7 @@ class StemBotPrivacyTest {
         BotSession session=mock(BotSession.class);
         when(session.controlled()).thenReturn(true);
         doAnswer(call->{sessions.put(owner.getUniqueId(),session);return null;})
-            .when(feature).start(owner,null,false);
+            .when(feature).start(owner,null,false,null,false);
         try(var handle=feature.open(owner).orElseThrow()) {
         AsyncChatEvent event=mock(AsyncChatEvent.class);
         when(event.getPlayer()).thenReturn(owner);
@@ -120,7 +124,7 @@ class StemBotPrivacyTest {
         BotSession first=mock(BotSession.class);
         when(first.controlled()).thenReturn(true);
         doAnswer(call->{sessions.put(owner.getUniqueId(),first);return null;})
-            .when(feature).start(owner,null,false);
+            .when(feature).start(owner,null,false,null,false);
         var handle=feature.open(owner).orElseThrow();
         assertTrue(handle.active());
         assertTrue(feature.open(owner).isEmpty(),"A second caller cannot steal control");
@@ -146,7 +150,7 @@ class StemBotPrivacyTest {
         BotSession replacement=mock(BotSession.class);
         when(replacement.controlled()).thenReturn(true);
         doAnswer(call->{sessions.put(owner.getUniqueId(),replacement);return null;})
-            .when(feature).start(owner,null,false);
+            .when(feature).start(owner,null,false,null,false);
         var next=feature.open(owner).orElseThrow();
         handle.close();
         handle.follow(true);
@@ -168,7 +172,7 @@ class StemBotPrivacyTest {
         BotSession session=mock(BotSession.class);
         when(session.controlled()).thenReturn(true);
         doAnswer(call->{sessions.put(owner.getUniqueId(),session);return null;})
-            .when(feature).start(owner,null,false);
+            .when(feature).start(owner,null,false,null,false);
         var handle=feature.open(owner).orElseThrow();
         assertTrue(feature.hasAction("give-directions"));
         assertFalse(feature.hasAction("first-hub"));
