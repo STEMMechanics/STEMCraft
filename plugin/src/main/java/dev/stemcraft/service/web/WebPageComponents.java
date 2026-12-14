@@ -61,10 +61,6 @@ public final class WebPageComponents {
                                                @NotNull String bedrockAddress,
                                                @NotNull String aboutUrl,
                                                @NotNull String discordUrl) {
-        Node navigation = node("nav").attr("class", "landing-nav").attr("aria-label", "STEMCraft navigation");
-        if (!aboutUrl.isBlank()) navigation.child(link(aboutUrl, "About STEMCraft"));
-        if (!discordUrl.isBlank()) navigation.child(link(discordUrl, "Discord"));
-
         Node connectionGrid = node("div").attr("class", "connection-grid");
         if (!javaAddress.isBlank()) connectionGrid.child(connectionCard(
             "Java Edition", javaAddress, "Use this address in Minecraft Java Edition.",
@@ -77,43 +73,32 @@ public final class WebPageComponents {
                 .text("Connection details are not configured for this web service."));
         }
 
-        Node landingActions = node("div").attr("class", "landing-actions")
-            .child(node("a").attr("class", "landing-button primary").attr("href", "#connect").text("Join the server"));
-        if (!aboutUrl.isBlank()) landingActions.child(link(aboutUrl, "Read the join guide", "landing-button"));
-        Node hero = node("section").attr("class", "landing-hero").attr("aria-labelledby", "welcome-title")
-            .child(node("p").attr("class", "eyebrow").text("STEMMechanics · Minecraft"))
-            .child(node("h1").attr("id", "welcome-title").text("Build. Experiment. Create."))
-            .child(node("p").attr("class", "landing-intro").text(
-                "Keep building between workshops in STEMCraft — a shared Minecraft world for curious makers, creative projects and new adventures."))
-            .child(landingActions);
-        Node connect = node("section").attr("class", "landing-connect").attr("id", "connect").attr("aria-labelledby", "connect-title")
-            .child(node("div").attr("class", "section-heading")
-                .child(node("div")
-                    .child(node("p").attr("class", "eyebrow").text("Connection details"))
-                    .child(node("h2").attr("id", "connect-title").text("Join STEMCraft"))))
+        Node landingActions = node("div").attr("class", "companion-actions")
+            .child(link("#connect", "Join the server", "button primary"));
+        if (!aboutUrl.isBlank()) landingActions.child(link(aboutUrl, "Read the join guide", "button"));
+        Node hero = node("section").attr("class", "card landing-hero").attr("aria-labelledby", "welcome-title")
+            .child(node("div").attr("class", "landing-hero-copy")
+                .child(node("h2").attr("id", "welcome-title").text("Build. Experiment. Create."))
+                .child(node("p").attr("class", "subtitle").text(
+                    "Keep building between workshops in a shared Minecraft world for curious makers, creative projects and new adventures."))
+                .child(landingActions))
+            .child(node("img").attr("class", "landing-art").attr("src", "/assets/background.webp").attr("alt", ""));
+        Node connect = node("section").attr("class", "card landing-connect").attr("id", "connect")
+            .attr("aria-labelledby", "connect-title")
+            .child(node("h2").attr("id", "connect-title").text("Join STEMCraft"))
             .child(connectionGrid);
-        Node landingLinks = node("nav").attr("class", "landing-links").attr("aria-label", "STEMCraft links")
-            .child(node("a").attr("href", "/status").text("Server status"));
-        if (!aboutUrl.isBlank()) landingLinks.child(link(aboutUrl, "Server information"));
-        if (!discordUrl.isBlank()) landingLinks.child(link(discordUrl, "Discord"));
-        Node footer = node("footer").attr("class", "landing-footer")
-            .child(node("p").text("Build something brilliant."))
-            .child(landingLinks);
-        Node main = node("main").attr("class", "landing-shell")
-            .child(node("header").attr("class", "landing-header")
-                .child(node("a").attr("class", "landing-brand").attr("href", "/")
-                    .attr("aria-label", "STEMCraft home")
-                    .child(node("img").attr("src", "/assets/logo.png").attr("alt", "STEMCraft")))
-                .child(navigation))
+        Node landingLinks = node("nav").attr("class", "companion-actions").attr("aria-label", "STEMCraft links")
+            .child(link("/status", "Server status", "button small"));
+        if (!aboutUrl.isBlank()) landingLinks.child(link(aboutUrl, "About STEMCraft", "button small"));
+        if (!discordUrl.isBlank()) landingLinks.child(link(discordUrl, "Discord", "button small"));
+        Node main = node("main").attr("class", "companion-page landing-shell")
+            .child(companionHeader("STEMCraft", "A Minecraft server by STEMMechanics.",
+                link("/editor", "Open editor", "button")))
             .child(node("div").attr("class", "landing-grid").child(hero).child(connect))
-            .child(footer);
+            .child(node("footer").attr("class", "landing-footer").child(landingLinks));
         Node document = node("html").attr("lang", "en")
-            .child(head("STEMCraft", true))
-            .child(node("body").attr("class", "landing-page")
-                .child(node("picture").attr("class", "landing-background").attr("aria-hidden", "true")
-                    .child(node("source").attr("srcset", "/assets/background.webp").attr("type", "image/webp"))
-                    .child(node("img").attr("src", "/assets/background.png").attr("alt", "")))
-                .child(main));
+            .child(editorHead("STEMCraft", true))
+            .child(node("body").attr("class", "landing-page").child(main));
         return "<!doctype html>\n" + document.render();
     }
 
@@ -197,9 +182,7 @@ public final class WebPageComponents {
             .child(main)
             .child(mobileMenu);
         Node document = node("html").attr("lang", "en")
-            .child(head("STEMCraft Editor", false, false)
-                .child(node("link").attr("rel", "stylesheet").attr("href", editorAsset("editor.css")))
-                .child(node("link").attr("rel", "stylesheet").attr("href", editorAsset("site.css")))
+            .child(editorHead("STEMCraft Editor", false)
                 .child(node("link").attr("rel", "stylesheet").attr("href", editorAsset("rules-editor.css"))))
             .child(node("body").attr("class", "editor-page").attr("data-editor-version", EDITOR_VERSION)
                 .attr("data-editor-preview", preview ? "true" : null)
@@ -221,16 +204,17 @@ public final class WebPageComponents {
 
     public static @NotNull String blockReferencePage(@NotNull String profilesJson) {
         return "<!doctype html>\n" + node("html").attr("lang", "en")
-            .child(head("ScriptBlocks Reference", false, false)
-                .child(node("link").attr("rel", "stylesheet").attr("href", editorAsset("site.css")))
+            .child(editorHead("ScriptBlocks Reference", false)
                 .child(node("link").attr("rel", "stylesheet").attr("href", editorAsset("block-reference.css"))))
             .child(node("body").attr("class", "block-reference")
-                .child(node("main").attr("id", "block-reference").attr("data-profiles", profilesJson)
-                    .child(node("p").attr("class", "reference-eyebrow").text("STEMCraft · ScriptBlocks"))
-                    .child(node("h1").text("Block reference"))
-                    .child(node("p").text("Find what a block does, what fits in its slots, what it gives back and which editors can use it."))
-                    .child(node("p").attr("class", "reference-tip").text("Looking for Wait? Use Control in regular item use scripts or armour scripts. In armour, it works under walk and wear events, not damage events."))
-                    .child(node("div").attr("id", "reference-filters"))
+                .child(node("main").attr("id", "block-reference").attr("class", "companion-page companion-wide")
+                    .attr("data-profiles", profilesJson)
+                    .child(companionHeader("ScriptBlocks reference",
+                        "Find what a block does, what fits in its slots, what it gives back and which editors can use it.",
+                        link("/editor", "Back to editor", "button")))
+                    .child(node("section").attr("class", "card reference-panel").attr("aria-label", "Find a block")
+                        .child(node("div").attr("id", "reference-filters"))
+                        .child(node("p").attr("class", "reference-tip").text("Looking for Wait? Use Control in regular item use scripts or armour scripts. In armour, it works under walk and wear events, not damage events.")))
                     .child(node("p").attr("id", "reference-status").attr("role", "status").text("Loading blocks…"))
                     .child(node("div").attr("id", "reference-results")))
                 .child(node("script").attr("src", editorAsset("vendor/blockly/blockly_compressed.js")).attr("defer", "defer"))
@@ -245,19 +229,27 @@ public final class WebPageComponents {
             .text(pluginVersion);
     }
 
-    private static @NotNull Node head(@NotNull String title, boolean description) {
-        return head(title, description, true);
-    }
-
-    private static @NotNull Node head(@NotNull String title, boolean description, boolean includeSiteStyles) {
+    private static @NotNull Node editorHead(@NotNull String title, boolean description) {
         Node head = node("head")
             .child(node("meta").attr("charset", "utf-8"))
             .child(node("meta").attr("name", "viewport").attr("content", "width=device-width, initial-scale=1"));
         if (description) head.child(node("meta").attr("name", "description")
             .attr("content", "STEMCraft Minecraft server by STEMMechanics"));
-        head.child(node("title").text(title));
-        if (includeSiteStyles) head.child(node("link").attr("rel", "stylesheet").attr("href", "/assets/site.css"));
-        return head;
+        return head.child(node("title").text(title))
+            .child(node("link").attr("rel", "stylesheet").attr("href", editorAsset("editor.css")))
+            .child(node("link").attr("rel", "stylesheet").attr("href", editorAsset("site.css")));
+    }
+
+    private static @NotNull Node companionHeader(String title, String subtitle, Node action) {
+        return node("header").attr("class", "topbar companion-topbar")
+            .child(node("a").attr("class", "companion-brand").attr("href", "/")
+                .attr("aria-label", "STEMCraft home")
+                .child(node("img").attr("src", editorAsset("logo-square.png"))
+                    .attr("width", "44").attr("height", "44").attr("alt", "")))
+            .child(node("div").attr("class", "topbar-content")
+                .child(node("h1").text(title))
+                .child(node("p").attr("class", "subtitle").text(subtitle)))
+            .child(node("div").attr("class", "topbar-actions").child(action));
     }
 
     private static @NotNull Node connectionCard(@NotNull String edition, @NotNull String address,
