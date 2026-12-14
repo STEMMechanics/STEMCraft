@@ -231,7 +231,7 @@ public final class StemBotFeature extends BaseFeature implements StemBotService 
         UUID id=player.getUniqueId();
         if(!available()||controls.containsKey(id)) return Optional.empty();
         close(id,false);
-        start(player,null,false);
+        start(player,null,false,null,false);
         ControlledGuide guide=new ControlledGuide(player,sessions.get(id));
         controls.put(id,guide);
         return Optional.of(guide);
@@ -402,22 +402,32 @@ public final class StemBotFeature extends BaseFeature implements StemBotService 
     @Override
     public boolean startAction(Player player,String action) {
         return !controls.containsKey(player.getUniqueId())&&available()&&hasAction(action)
-            &&runAction(player,action,false);
+            &&runAction(player,action,false,false);
     }
 
     private void startArrivalAction(Player player) {
         String world=player.getWorld().getName();
         String action=script.arrivalAction(world,hasSeenWorld(player,world));
-        if(action==null||controls.containsKey(player.getUniqueId())||!available()) return;
+        if(action==null||controls.containsKey(player.getUniqueId())||!available()
+            ||verificationActive(player)) return;
         boolean firstTime=!hasSeenWorld(player,world)&&script.firstTimeAction(world)!=null;
-        if(firstTime) runAction(player,action,true);
+        if(firstTime) runAction(player,action,true,false);
         else {
             BotScript.SpawnPoint spawn=script.alwaysActionSpawn(world);
-            start(player,action,false,spawn==null?null:spawn.location(player.getWorld()));
+            start(player,action,false,spawn==null?null:spawn.location(player.getWorld()),false);
         }
     }
 
+    boolean verificationActive(Player player) {
+        var firstJoin=STEMCraft.getPlugin().firstJoin();
+        return firstJoin!=null&&firstJoin.hasActiveSession(player.getUniqueId());
+    }
+
     private boolean runAction(Player player,String action,boolean firstTime) {
+        return runAction(player,action,firstTime,true);
+    }
+
+    private boolean runAction(Player player,String action,boolean firstTime,boolean notifyPlayer) {
         if(!player.isOnline()) return false;
         UUID id=player.getUniqueId();
         BotSession session=sessions.get(id);
@@ -428,7 +438,8 @@ public final class StemBotFeature extends BaseFeature implements StemBotService 
             // Preserve a caller's reservation if spawning fails.
             BotSession previous=sessions.remove(id);
             if(previous!=null) previous.close(false);
-            start(player,action,firstTime);
+            if(notifyPlayer) start(player,action,firstTime);
+            else start(player,action,firstTime,null,false);
             if(!sessions.containsKey(id)) return false;
         }
         pendingArrivals.remove(id);
@@ -755,11 +766,15 @@ public final class StemBotFeature extends BaseFeature implements StemBotService 
     }
 
     void start(Player player,String action,boolean firstTime,Location fixedSpawn) {
+        start(player,action,firstTime,fixedSpawn,true);
+    }
+
+    void start(Player player,String action,boolean firstTime,Location fixedSpawn,boolean notifyPlayer) {
         if(!available()||!player.isOnline()) return;
 
         UUID id=player.getUniqueId();
         World world=player.getWorld();
-        BotActor actor=createActor(player,fixedSpawn);
+        BotActor actor=notifyPlayer ? createActor(player,fixedSpawn) : createActor(player,fixedSpawn,false);
         if(actor==null) return;
 
         BotSession session=null;
@@ -771,7 +786,7 @@ public final class StemBotFeature extends BaseFeature implements StemBotService 
         } catch(RuntimeException failure) {
             if(session!=null) sessions.remove(id,session);
             actor.close();
-            reportSpawnFailure(player,failure);
+            reportSpawnFailure(player,failure,notifyPlayer);
         }
     }
 
@@ -841,6 +856,10 @@ public final class StemBotFeature extends BaseFeature implements StemBotService 
     }
 
     BotActor createActor(Player player,Location fixedSpawn) {
+        return createActor(player,fixedSpawn,true);
+    }
+
+    private BotActor createActor(Player player,Location fixedSpawn,boolean notifyPlayer) {
         UUID id=player.getUniqueId();
         World world=player.getWorld();
         Location playerLocation=player.getLocation();
@@ -849,7 +868,7 @@ public final class StemBotFeature extends BaseFeature implements StemBotService 
             ?findSpawn(playerLocation,script.spawnDistance(),script.spawnSearchRadius())
             :(safe(fixedSpawn)?fixedSpawn.clone():null);
         if(actorSpawn==null) {
-            player.sendMessage(
+            if(notifyPlayer) player.sendMessage(
                 Component.text(
                     fixedSpawn==null?"Give me a little clear ground nearby, then summon STEMBot again."
                         :"STEMBot’s usual spot is not available right now.",
@@ -873,13 +892,13 @@ public final class StemBotFeature extends BaseFeature implements StemBotService 
             );
 
         } catch(RuntimeException failure) {
-            reportSpawnFailure(player,failure);
+            reportSpawnFailure(player,failure,notifyPlayer);
             return null;
         }
     }
 
-    private void reportSpawnFailure(Player player,RuntimeException failure) {
-        player.sendMessage(Component.text("STEMBot could not join you just now.",NamedTextColor.YELLOW));
+    private void reportSpawnFailure(Player player,RuntimeException failure,boolean notifyPlayer) {
+        if(notifyPlayer) player.sendMessage(Component.text("STEMBot could not join you just now.",NamedTextColor.YELLOW));
         STEMCraft.getPlugin().getLogger().log(java.util.logging.Level.WARNING,"Could not summon STEMBot",failure);
     }
 

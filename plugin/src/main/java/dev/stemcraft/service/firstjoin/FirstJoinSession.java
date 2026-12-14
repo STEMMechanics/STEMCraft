@@ -18,6 +18,7 @@ public final class FirstJoinSession {
     private boolean reminded;
     private String prompt;
     private Runnable announcements;
+    private long guideRevision;
 
     FirstJoinSession(UUID playerId, FirstJoinQuestion question, int attempts, long now, long duration) {
         this.playerId = playerId;
@@ -46,6 +47,14 @@ public final class FirstJoinSession {
         if (reminded || remainingMillis > Math.min(30_000L, duration / 2)) return false;
         reminded = true;
         return true;
+    }
+
+    long moveGuide() {
+        return ++guideRevision;
+    }
+
+    boolean matchesGuide(long revision) {
+        return guideRevision == revision;
     }
 
     void deferAnnouncements(Runnable action) {

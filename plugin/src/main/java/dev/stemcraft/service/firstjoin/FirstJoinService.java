@@ -145,13 +145,31 @@ public class FirstJoinService extends BaseService {
         if(!hasActiveSession(player.getUniqueId())||session==null) return;
         StemBotSession previous=guides.remove(player.getUniqueId());
         if(previous!=null) previous.close();
-        var bot=api.stemBot();
-        if(bot!=null) bot.open(player).ifPresent(guide->{
-            guides.put(player.getUniqueId(),guide);
-            guide.follow(false);
-            guide.listen(input -> processChatResponse(player,input));
-        });
         updatePrompt(player, session, System.currentTimeMillis());
+        long revision = session.moveGuide();
+        if (api.stemBot() == null) return;
+        // Join routing and chunk loads can still be underway on the join/world-change tick.
+        scheduleGuide(player, session, revision, 5L, 4);
+    }
+
+    private void scheduleGuide(Player player, FirstJoinSession session, long revision, long delay, int attempts) {
+        player.getScheduler().runDelayed(plugin, task -> {
+            UUID id = player.getUniqueId();
+            if (sessions.get(id) != session || !session.matchesGuide(revision) || !player.isOnline()
+                    || session.isExpired(System.currentTimeMillis())) return;
+            var bot = api.stemBot();
+            if (bot == null || !bot.available()) return;
+            var opened = bot.open(player);
+            StemBotSession guide = opened.orElse(null);
+            if (guide == null || !guide.active()) {
+                if (guide != null) guide.close();
+                if (attempts > 1) scheduleGuide(player, session, revision, 20L, attempts - 1);
+                return;
+            }
+            guides.put(id, guide);
+            guide.follow(false);
+            guide.listen(input -> processChatResponse(player, input));
+        }, null, delay);
     }
 
     public boolean deferAnnouncements(Player player, Runnable action) {
