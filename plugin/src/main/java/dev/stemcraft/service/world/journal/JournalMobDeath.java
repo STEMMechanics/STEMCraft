@@ -1,0 +1,263 @@
+package dev.stemcraft.service.world.journal;
+
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.NamespacedKey;
+import org.bukkit.World;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.EntitySnapshot;
+import org.bukkit.entity.ExperienceOrb;
+import org.bukkit.entity.Item;
+import org.bukkit.entity.Mob;
+import org.bukkit.entity.Player;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.EntityDeathEvent;
+import org.bukkit.event.entity.ItemSpawnEvent;
+import org.bukkit.persistence.PersistentDataType;
+
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/** Short-lived proof of a killed mob and its original, still uncollected drops. */
+final class JournalMobDeath {
+    private static final NamespacedKey LOOT=new NamespacedKey("stemcraft","journal_mob_loot");
+    private static final int LIMIT=128, TTL=2400, MAX_LOOT=16;
+    private record Alive(EntitySnapshot snapshot,Location at,int tick,UUID killer,String damageType) {}
+    record Loot(UUID entity,String item) {}
+    record Orb(UUID entity,int value,int count) {}
+    record Ready(UUID mob,EntitySnapshot snapshot,Location at,List<Loot> loot,List<Orb> orbs) {}
+    private record Mark(UUID mob,String bytes) {}
+    private static final class Death {
+        final Alive alive;
+        final int tick, itemCount, xp;
+        final UUID killer;
+        boolean accepted;
+        final List<Loot> loot=new ArrayList<>();
+        final List<Orb> orbs=new ArrayList<>();
+        Death(Alive alive,int tick,int itemCount,int xp,UUID killer) {
+            this.alive=alive; this.tick=tick; this.itemCount=itemCount; this.xp=xp; this.killer=killer;
+        }
+    }
+    private final Map<UUID,Alive> snapshots=new HashMap<>();
+    private final Map<UUID,Death> deaths=new HashMap<>();
+    private final Map<String,Mark> markers=new HashMap<>();
+
+    void damage(EntityDamageEvent event,int tick) {
+        UUID id=event.getEntity().getUniqueId();
+        snapshots.remove(id);
+        if (!(event.getEntity() instanceof Mob mob)
+            || !plainMob(mob) || event.getFinalDamage()<mob.getHealth() || mob.getHealth()<=0
+            || !(event.getDamageSource().getCausingEntity() instanceof Player killer)) return;
+        snapshots.values().removeIf(a -> a.tick()!=tick);
+        if (snapshots.size()>=LIMIT) return;
+        EntitySnapshot snapshot=mob.createSnapshot();
+        if (snapshot!=null && snapshot.getAsString().length()<=8192)
+            snapshots.put(id,new Alive(snapshot,mob.getLocation(),tick,killer.getUniqueId(),
+                event.getDamageSource().getDamageType().getKey().toString()));
+    }
+
+    // Only ordinary passive mobs with no relationships or plugin-owned state. Other death events are still searchable.
+    private static boolean plainMob(Mob mob) {
+        return switch(mob.getType()) {
+            case COW, PIG, SHEEP, CHICKEN, RABBIT, MOOSHROOM -> eligibleNatural(mob);
+            default -> false;
+        };
+    }
+
+    private static boolean eligibleNatural(Mob mob) {
+        if (mob.isInsideVehicle() || !mob.getPassengers().isEmpty() || mob.isLeashed()
+            || !mob.getPersistentDataContainer().isEmpty() || !mob.getActivePotionEffects().isEmpty()
+            || !mob.getScoreboardTags().isEmpty()) return false;
+        if (mob instanceof org.bukkit.entity.Steerable ride && ride.hasSaddle()) return false;
+        var equipment=mob.getEquipment();
+        if (equipment==null) return true;
+        for(var slot:org.bukkit.inventory.EquipmentSlot.values())
+            if (slot!=org.bukkit.inventory.EquipmentSlot.BODY && slot!=org.bukkit.inventory.EquipmentSlot.SADDLE) {
+                var item=equipment.getItem(slot);
+                if (item!=null && !item.getType().isAir()) return false;
+            }
+        return true;
+    }
+
+    void markDeathLoot(EntityDeathEvent event,int tick) {
+        UUID id=event.getEntity().getUniqueId();
+        var alive=snapshots.remove(id);
+        if (alive==null || alive.tick()!=tick || !(event.getDamageSource().getCausingEntity() instanceof Player player)
+            || !player.getUniqueId().equals(alive.killer())
+            || !event.getDamageSource().getDamageType().getKey().toString().equals(alive.damageType())
+            || !event.getEntity().getWorld().equals(alive.at().getWorld())
+            || event.getEntity().getLocation().distanceSquared(alive.at())>1.0) return;
+        deaths.entrySet().removeIf(e -> expired(e.getValue().tick,tick));
+        markers.values().removeIf(mark -> !deaths.containsKey(mark.mob()));
+        int count=event.getDrops().size();
+        int xp=event.getDroppedExp();
+        if (deaths.size()>=LIMIT || count>MAX_LOOT || xp<0 || xp>32) return;
+        var marked=new ArrayList<org.bukkit.inventory.ItemStack>();
+        var pending=new HashMap<String,Mark>();
+        for (var drop:event.getDrops()) {
+            if (drop.getType().isAir() || drop.getAmount()<1 || drop.hasItemMeta()) return;
+            String token=UUID.randomUUID().toString();
+            var stack=drop.clone();
+            if (!stack.editPersistentDataContainer(p -> p.set(LOOT,PersistentDataType.STRING,token))) return;
+            pending.put(token,new Mark(id,bytes(drop)));
+            marked.add(stack);
+        }
+        deaths.put(id,new Death(alive,tick,count,xp,player.getUniqueId()));
+        markers.putAll(pending);
+        for (int i=0;i<count;i++) event.getDrops().set(i,marked.get(i));
+    }
+
+    void finishDeath(EntityDeathEvent event) {
+        var d=deaths.get(event.getEntity().getUniqueId());
+        if (d==null) return;
+        if (event.isCancelled() || d.xp!=event.getDroppedExp() || d.itemCount!=event.getDrops().size())
+            deaths.remove(event.getEntity().getUniqueId());
+        else d.accepted=true;
+    }
+
+    void itemSpawn(ItemSpawnEvent event,int tick) {
+        var entity=event.getEntity();
+        var stack=entity.getItemStack();
+        String token=stack.getPersistentDataContainer().get(LOOT,PersistentDataType.STRING);
+        if (token==null) return;
+        var clean=stack.clone();
+        if (!clean.editPersistentDataContainer(p -> p.remove(LOOT))) return;
+        entity.setItemStack(clean);
+        var mark=markers.remove(token);
+        if (mark==null) return;
+        var death=deaths.get(mark.mob());
+        if (death==null || event.isCancelled() || death.tick!=tick || !death.alive.at().getWorld().equals(entity.getWorld())
+            || !mark.bytes().equals(bytes(clean))) { deaths.remove(mark.mob()); return; }
+        death.loot.add(new Loot(entity.getUniqueId(),mark.bytes()));
+    }
+
+    void added(Entity entity,int tick) {
+        if (!(entity instanceof ExperienceOrb orb) || orb.getSpawnReason()!=ExperienceOrb.SpawnReason.ENTITY_DEATH)
+            return;
+        var d=deaths.get(orb.getSourceEntityId());
+        if (d==null || expired(d.tick,tick)) return;
+        if (!d.killer.equals(orb.getTriggerEntityId()) || !orb.getWorld().equals(d.alive.at().getWorld())
+            || d.alive.at().distanceSquared(orb.getLocation())>4 || d.orbs.size()>=32 || orb.getCount()!=1) {
+            deaths.remove(orb.getSourceEntityId()); return;
+        }
+        d.orbs.add(new Orb(orb.getUniqueId(),orb.getExperience(),orb.getCount()));
+    }
+
+    void invalidate(UUID id) {
+        deaths.values().removeIf(d -> d.loot.stream().anyMatch(item -> item.entity().equals(id))
+            || d.orbs.stream().anyMatch(orb -> orb.entity().equals(id)));
+    }
+    void consume(UUID id) { deaths.remove(id); }
+    void forgetWorld(UUID world) {
+        snapshots.values().removeIf(p -> world.equals(p.at().getWorld().getUID()));
+        deaths.values().removeIf(p -> world.equals(p.alive.at().getWorld().getUID()));
+        markers.values().removeIf(p -> !deaths.containsKey(p.mob()));
+    }
+    void clear() { snapshots.clear(); deaths.clear(); markers.clear(); }
+
+    void restore(dev.stemcraft.api.STEMCraftAPI api,JournalStore store,World world,Ready proof,
+                 long operation,String kind,String admin,UUID player,String mode) {
+        var location=proof.at();
+        var candidate=proof.snapshot().createEntity(world);
+        if (!(candidate instanceof Mob mob) || candidate.isValid() || candidate.isDead()
+            || candidate.getUniqueId().equals(proof.mob()) || candidate.collidesAt(location)
+            || !candidate.getType().getKey().toString().equals(kind) || mob.getHealth()<=0)
+            throw new IllegalArgumentException("The original spot is obstructed or the mob snapshot cannot be restored.");
+        if (verifiedEntities(world,proof)==null) throw new IllegalArgumentException("The original loot or spawn spot changed.");
+        UUID replacement=candidate.getUniqueId();
+        var id=UUID.randomUUID();
+        var empty=new JournalRollbackPlanner.Plan(List.of(),List.of(),Map.of());
+        var evidence=proof.loot().stream().map(item -> new JournalRollbackIntents.Drop(item.entity(),
+            location.getBlockX(),location.getBlockY(),location.getBlockZ(),Base64.getDecoder().decode(item.item()))).toList();
+        var durable=new JournalRollbackIntents(api,world.getUID(),(c,ignored) -> {
+            store.appendEntities(c,List.of(new JournalEntityAudit.Entry(0,world.getUID(),System.currentTimeMillis(),
+                location.getBlockX(),location.getBlockY(),location.getBlockZ(),replacement,kind,"entity-revive-complete",
+                "death #"+operation+", original mob "+proof.mob(),admin,player,mode)));
+            try (var q=c.prepareStatement("DELETE FROM world_journal_recovery_mob WHERE intent=?")) {
+                q.setString(1,id.toString());
+                if (q.executeUpdate()!=1) throw new java.sql.SQLException("Missing mob recovery record.");
+            }
+        },evidence,(c,ignored) -> {
+            try (var statement=c.createStatement()) {
+                statement.execute("CREATE TABLE IF NOT EXISTS world_journal_recovery_mob("
+                    +"intent TEXT PRIMARY KEY,original TEXT NOT NULL,replacement TEXT NOT NULL,snapshot TEXT NOT NULL,"
+                    +"location TEXT NOT NULL,orbs TEXT NOT NULL)");
+            }
+            try (var q=c.prepareStatement("INSERT INTO world_journal_recovery_mob VALUES(?,?,?,?,?,?)")) {
+                q.setString(1,id.toString()); q.setString(2,proof.mob().toString()); q.setString(3,replacement.toString());
+                q.setString(4,proof.snapshot().getAsString());
+                q.setString(5,location.getX()+","+location.getY()+","+location.getZ()+","+location.getYaw()+","+location.getPitch());
+                q.setString(6,proof.orbs().toString()); q.executeUpdate();
+            }
+        });
+        durable.prepare(id,empty);
+        consume(proof.mob()); // Never retry a partially completed spawn or loot removal.
+        if (!candidate.spawnAt(location,org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.CUSTOM)
+            || !candidate.isValid() || candidate.isDead() || !world.equals(candidate.getWorld()))
+            throw new IllegalStateException("The mob could not be spawned. The recovery record remains; no loot was changed.");
+        var originals=verifiedEntities(world,proof);
+        if (originals==null) {
+            candidate.remove();
+            throw new IllegalStateException("The loot changed during spawn. The recovery record remains; no loot was changed.");
+        }
+        for (var original:originals) {
+            original.remove();
+            if (original.isValid() && !original.isDead())
+                throw new IllegalStateException("Could not reclaim original mob loot. Review the recovery record.");
+        }
+        world.save(true);
+        durable.finish(id,empty);
+    }
+
+    Ready match(World world,JournalEntityAudit.Entry row,int tick) {
+        if (!row.action().equals("entity-death") || !row.world().equals(world.getUID())) return null;
+        var d=deaths.get(row.entity());
+        if (d==null || !d.accepted || expired(d.tick,tick) || !d.killer.equals(row.player())
+            || !world.equals(d.alive.at().getWorld()) || d.loot.size()!=d.itemCount
+            || d.orbs.stream().mapToInt(o -> o.count()*o.value()).sum()!=d.xp || Bukkit.getEntity(row.entity())!=null)
+            return null;
+        var result=new Ready(row.entity(),d.alive.snapshot(),d.alive.at().clone(),List.copyOf(d.loot),List.copyOf(d.orbs));
+        return verifiedEntities(world,result)==null ? null : result;
+    }
+
+    static List<Entity> verifiedEntities(World world,Ready proof) {
+        var at=proof.at();
+        int x=at.getBlockX(), y=at.getBlockY(), z=at.getBlockZ();
+        if (!world.equals(at.getWorld()) || y<=world.getMinHeight() || y+1>=world.getMaxHeight()
+            || !surroundingChunksLoaded(world,x,z) || !world.getWorldBorder().isInside(at)
+            || !world.getBlockAt(x,y,z).getType().isAir() || !world.getBlockAt(x,y+1,z).getType().isAir()
+            || !world.getBlockAt(x,y-1,z).getType().isSolid()) return null;
+        var entities=new ArrayList<Entity>();
+        for (var proofItem:proof.loot()) {
+            if (!(Bukkit.getEntity(proofItem.entity()) instanceof Item item) || !live(world,item)
+                || !bytes(item.getItemStack()).equals(proofItem.item())) return null;
+            entities.add(item);
+        }
+        for (var proofOrb:proof.orbs()) {
+            if (!(Bukkit.getEntity(proofOrb.entity()) instanceof ExperienceOrb orb) || !live(world,orb)
+                || !proof.mob().equals(orb.getSourceEntityId()) || orb.getExperience()!=proofOrb.value()
+                || orb.getCount()!=proofOrb.count()) return null;
+            entities.add(orb);
+        }
+        return entities;
+    }
+
+    private static boolean surroundingChunksLoaded(World world,int x,int z) {
+        for (int dx:new int[]{-1,1}) for (int dz:new int[]{-1,1})
+            if (!world.isChunkLoaded((x+dx)>>4,(z+dz)>>4)) return false;
+        return true;
+    }
+    private static boolean live(World world,Entity entity) {
+        var at=entity.getLocation();
+        return entity.isValid() && !entity.isDead() && world.equals(entity.getWorld())
+            && world.isChunkLoaded(at.getBlockX()>>4,at.getBlockZ()>>4);
+    }
+    private static String bytes(org.bukkit.inventory.ItemStack stack) {
+        return Base64.getEncoder().encodeToString(stack.serializeAsBytes());
+    }
+    private static boolean expired(int first,int now) { return Integer.toUnsignedLong(now-first)>TTL; }
+}

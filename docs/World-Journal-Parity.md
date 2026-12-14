@@ -35,6 +35,7 @@ rollback row count is not evidence that the blocks were restored.
 | FAWE same-shape styled literal sign paste | Not compared for styled FAWE tiles | Native FAWE/SQLite preview and confirm restored nested literal text, named and RGB colours, explicit decorations, both faces, dye, glow and wax. Interactive/filter differences and unknown styles remain blocked |
 | Exact hotbar or offhand chest swaps, including an empty slot | Not compared for this player inventory case | Actual native packet handling and SQLite preview/confirm restored five occupied/empty slot variants, preserving exact named items and unrelated slots |
 | Deliberate mob spawn and observed death | CoreProtect includes entity history and some entity restoration | Native Paper entity audit found one egg-reason cow spawn and its later death under the same UUID, ignoring a natural-spawn decoy. See the separate bounded removal command below |
+| One recently killed named red sheep with native loot and XP | Restored its name and colour, but reset health and AI and left original meat, wool and XP untouched | Native Paper restored the original name, colour, pre-hit health and AI, then reclaimed only the original loot and XP. If loot disappeared after preview, the command refused |
 | Whole stack picked up from one chest and returned to an empty slot on normal close | Not compared for this specific cursor lifecycle | Actual Paper menu packets and SQLite confirmation restored the exact named stack. Merges, intervening clicks, and plugin-triggered close all remained audit-only |
 
 ## Removing a witnessed mob spawn
@@ -51,6 +52,19 @@ The command is limited to a witnessed command/egg spawn of an otherwise
 unchanged, live adult cow or pig in its original block within 30 seconds.
 Changing worlds, unloading, changing the animal, or losing proof causes
 refusal. No dead animal is respawned.
+
+## Restoring a witnessed mob death
+
+`/world audit entity-revive operation:<id> [world:<name>]` previews a
+recent player-caused death with exact pre-hit and uncollected loot evidence.
+The Mob audit page links to the preview when one is available. Confirmation
+restores a new entity with the saved state and does not return items to the
+player. The UUID changes. It reclaims the original item and XP entities only;
+picked-up, merged, missing or changed rewards fail closed. Scope is a small
+set of passive mobs without equipment, passengers, effects or plugin data.
+The live test uses an ordinary sheep with a name, colour and AI setting.
+An unresolved restore keeps the world rollback lock and reports its mob IDs;
+it is not safe to replay the transaction automatically.
 
 ## Not yet ready
 

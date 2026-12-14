@@ -106,6 +106,7 @@ public class WorldCommand {
                 .tabCompletion("audit", "lookup")
                 .tabCompletion("audit", "entities", "{trim-world}")
                 .tabCompletion("audit", "entity-remove")
+                .tabCompletion("audit", "entity-revive", "{trim-world}")
                 .tabCompletion("audit", "status", "{trim-world}")
                 .tabCompletion("audit", "enable", "{trim-world}")
                 .tabCompletion("audit", "disable", "{trim-world}")

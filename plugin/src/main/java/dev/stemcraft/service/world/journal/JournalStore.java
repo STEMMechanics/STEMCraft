@@ -4,6 +4,7 @@ import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.database.DatabaseTransaction;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.LinkedHashMap;
@@ -176,19 +177,21 @@ final class JournalStore {
 
     void appendEntities(List<JournalEntityAudit.Entry> entities) {
         if (entities.isEmpty()) return;
-        transaction(c -> {
-            try (var row=c.prepareStatement(
+        transaction(c -> appendEntities(c,entities));
+    }
+
+    void appendEntities(Connection c,List<JournalEntityAudit.Entry> entities) throws SQLException {
+        try (var row=c.prepareStatement(
                 "INSERT INTO world_journal_entities(op,entity,kind,cause,x,y,z) VALUES(?,?,?,?,?,?,?)")) {
-                for (var entry:entities) {
-                    long id=append(c,entry.world(),entry.time(),entry.actor(),entry.player(),entry.mode(),
-                        entry.action(),List.of());
-                    row.setLong(1,id);
-                    row.setString(2,entry.entity().toString()); row.setString(3,entry.kind()); row.setString(4,entry.cause());
-                    row.setInt(5,entry.x()); row.setInt(6,entry.y()); row.setInt(7,entry.z());
-                    if (row.executeUpdate()!=1) throw new SQLException("Could not record the observed mob event.");
-                }
+            for (var entry:entities) {
+                long id=append(c,entry.world(),entry.time(),entry.actor(),entry.player(),entry.mode(),
+                    entry.action(),List.of());
+                row.setLong(1,id);
+                row.setString(2,entry.entity().toString()); row.setString(3,entry.kind()); row.setString(4,entry.cause());
+                row.setInt(5,entry.x()); row.setInt(6,entry.y()); row.setInt(7,entry.z());
+                if (row.executeUpdate()!=1) throw new SQLException("Could not record the observed mob event.");
             }
-        });
+        }
     }
 
     List<JournalEntityAudit.Entry> entities(UUID world,String player,String kind,Long since,Long operation,int limit) {
@@ -394,6 +397,21 @@ final class JournalStore {
                 try (var rows=q.executeQuery()) { if (rows.next()) plain=rows.getLong(1); }
             }
             result[0]=new Recovery(id,stamp,List.copyOf(cells),drops,player,plain);
+        });
+        return result[0];
+    }
+
+    record MobRecovery(UUID original,UUID replacement) {}
+    MobRecovery mobRecovery(UUID id) {
+        var result=new MobRecovery[1];
+        transaction(c -> {
+            if (!hasTable(c,"world_journal_recovery_mob")) return;
+            try (var q=c.prepareStatement("SELECT original,replacement FROM world_journal_recovery_mob WHERE intent=?")) {
+                q.setString(1,id.toString());
+                try (var rows=q.executeQuery()) {
+                    if (rows.next()) result[0]=new MobRecovery(UUID.fromString(rows.getString(1)),UUID.fromString(rows.getString(2)));
+                }
+            }
         });
         return result[0];
     }

@@ -17,6 +17,7 @@ final class JournalRollbackIntents implements JournalRollbackExecutor.Journal {
     private final Finish audit;
     private final List<Drop> drops;
     private final boolean recoverablePlain;
+    private final Finish extraEvidence;
 
     record Drop(UUID entity,int sourceX,int sourceY,int sourceZ,byte[] item) {}
 
@@ -26,23 +27,28 @@ final class JournalRollbackIntents implements JournalRollbackExecutor.Journal {
     }
 
     JournalRollbackIntents(STEMCraftAPI api, UUID world, Finish audit) {
-        this(api,world,audit,List.of(),false);
+        this(api,world,audit,List.of(),false,null);
     }
 
     JournalRollbackIntents(STEMCraftAPI api,UUID world,Finish audit,List<Drop> drops) {
-        this(api,world,audit,drops,false);
+        this(api,world,audit,drops,false,null);
     }
 
     JournalRollbackIntents(STEMCraftAPI api,UUID world,Finish audit,boolean recoverablePlain) {
-        this(api,world,audit,List.of(),recoverablePlain);
+        this(api,world,audit,List.of(),recoverablePlain,null);
     }
 
-    private JournalRollbackIntents(STEMCraftAPI api,UUID world,Finish audit,List<Drop> drops,boolean recoverablePlain) {
+    JournalRollbackIntents(STEMCraftAPI api,UUID world,Finish audit,List<Drop> drops,Finish extraEvidence) {
+        this(api,world,audit,drops,false,extraEvidence);
+    }
+
+    private JournalRollbackIntents(STEMCraftAPI api,UUID world,Finish audit,List<Drop> drops,boolean recoverablePlain,Finish extraEvidence) {
         this.api = api;
         this.world = world;
         this.audit = audit;
         this.drops=List.copyOf(drops);
         this.recoverablePlain=recoverablePlain;
+        this.extraEvidence=extraEvidence;
     }
 
     @Override public void prepare(UUID intent, Plan plan) {
@@ -106,6 +112,7 @@ final class JournalRollbackIntents implements JournalRollbackExecutor.Journal {
                 }
                 row.executeBatch();
             }
+            if (extraEvidence!=null) extraEvidence.record(connection,plan);
         }, "Could not save a rollback recovery record. Check for an unfinished rollback in this world.");
     }
 

@@ -85,3 +85,14 @@ Use an operation number from audit lookup. Preview first, then run `/world audit
 - **Falling blocks:** `/world audit falling operation:<number>` reverses one connected vanilla gravel, sand, or red sand fall where the same entity is observed leaving and landing. The landed copy is removed first; rollback requires stable solid support under the original and landing positions, a clear original position, and unchanged verified endpoints. It will not recreate a block that became an item or was otherwise lost. Restore missing support separately before retrying.
 
 Vine and fire incidents are capped at 256 positions and must be handled together via their incident command, not cherry-picked with general rollback filters. Audit records survive a restart, but the live proof for applying these rollbacks does not. Checkpoint rewind still refuses to apply when it cannot undo the complete selection. Unresolved external edits or piston coverage still block applying changes; audit lookup remains available.
+
+
+### Recent mob deaths
+
+Use `/world audit entities` to find a logged death. If **Restore** appears,
+it opens a preview; the console equivalent is
+`/world audit entity-revive operation:<id> world:<name>`. The command
+requires audit management and rollback permissions. It can restore some
+recent passive mobs while their original drops and experience are still
+present and unchanged. If anyone collected the loot, it will not restore
+the mob or remove items from any player's inventory.
