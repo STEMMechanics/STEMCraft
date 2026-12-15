@@ -28,10 +28,17 @@ final class DamageScene {
     UUID pickedUp;
     private net.minecraft.server.level.ServerPlayer player;
     private Runnable cleanup;
-    DamageScene(World world) {
+    DamageScene(World world) { this(world,false); }
+    DamageScene(World world,boolean reload) {
         this.world=world;
         world.getChunkAt(0,0);
         world.setChunkForceLoaded(0,0,true);
+        if (reload) {
+            for (int i=0;i<16;i++) blocks.add(world.getBlockAt(6+i%4,Y,6+i/4));
+            before=palette.stream().map(data->Bukkit.createBlockData("minecraft:"+data).getAsString()).toList();
+            damaged=Collections.nCopies(16,"minecraft:air");
+            return;
+        }
         for (int x=0;x<16;x++) for(int z=0;z<16;z++) {
             world.getBlockAt(x,Y-1,z).setType(Material.OBSIDIAN,false);
             for(int y=Y;y<=Y+4;y++) world.getBlockAt(x,y,z).setType(Material.AIR,false);
@@ -83,7 +90,7 @@ final class DamageScene {
         return world.getNearbyEntities(new BoundingBox(-16,Y-12,-16,32,Y+12,32)).stream()
             .filter(Item.class::isInstance).map(Item.class::cast).toList();
     }
-    private Map<UUID,String> items() {
+    Map<UUID,String> items() {
         var result=new HashMap<UUID,String>();
         for(var item:loose()) result.put(item.getUniqueId(),Base64.getEncoder().encodeToString(item.getItemStack().serializeAsBytes()));
         return result;

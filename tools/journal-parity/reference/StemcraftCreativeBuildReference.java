@@ -26,11 +26,17 @@ public final class StemcraftCreativeBuildReference extends JavaPlugin {
     private final List<String> messages=new ArrayList<>();
     @Override public void onEnable() { Bukkit.getScheduler().runTaskLater(this,() -> step(this::seed),40); }
 
+    @Override public void onDisable() {
+        if (journal!=null) journal.stop();
+        try { if (data!=null) data.close(); }
+        catch (SQLException e) { throw new IllegalStateException(e); }
+    }
+
     @SuppressWarnings({"unchecked","rawtypes"})
     private void seed() throws Exception {
         world=Bukkit.getWorlds().getFirst();
         world.getChunkAt(0,0); world.setChunkForceLoaded(0,0,true); world.addPluginChunkTicket(0,0,this);
-        data=new org.sqlite.JDBC().connect("jdbc:sqlite::memory:",new Properties());
+        data=new org.sqlite.JDBC().connect(RESTART.isEmpty() ? "jdbc:sqlite::memory:" : "jdbc:sqlite:creative.sqlite",new Properties());
         var config=proxy(ConfigFile.class,(m,a) -> switch(m.getName()) {
             case "get" -> List.of(world.getName());
             case "getBoolean" -> a[1]; case "getInt" -> a[1]; default -> null;
@@ -48,7 +54,7 @@ public final class StemcraftCreativeBuildReference extends JavaPlugin {
             case "events" -> proxy(EventService.class,(method,values) -> {
                 Listener listener=new Listener(){};
                 Bukkit.getPluginManager().registerEvent((Class)values[0],listener,(EventPriority)values[2],
-                    (l,e) -> ((EventHandler)values[1]).handle(e),this,(boolean)values[3]);
+                    (l,e) -> { if (((Class)values[0]).isInstance(e)) ((EventHandler)values[1]).handle(e); },this,(boolean)values[3]);
                 return listener;
             });
             case "messages" -> proxy(MessageService.class,(method,values) -> {
@@ -59,6 +65,39 @@ public final class StemcraftCreativeBuildReference extends JavaPlugin {
         journal=new WorldJournal(api); journal.start(); store=new JournalStore(api);
         var scene=new CreativeBuildScene(world);
         var start=java.time.Instant.now();
+        if (RESTART.equals("seed")) execute("record","checkpoint","before","world:"+world.getName());
+        if (RESTART.equals("undo")) {
+            scene.verify(!PLACE);
+            undo(scene);
+            return;
+        }
+        if (RESTART.equals("gap")) {
+            scene.verify(PLACE);
+            execute("audit","disable","world:"+world.getName());
+            execute("audit","enable","world:"+world.getName());
+            scene.finish();
+            return;
+        }
+        if (RESTART.equals("blocked")) {
+            scene.verify(PLACE);
+            execute("audit","rollback","player:"+NAME,"since:1d","world:"+world.getName());
+            check(messages.stream().anyMatch(m->m.contains("break in recording")),messages.toString());
+            execute("audit","confirm","world:"+world.getName());
+            scene.verify(PLACE);
+            getLogger().info("STEM_RESTART_CAPTURE_GAP_REFUSED");
+            scene.finish();
+            return;
+        }
+        if (RESTART.equals("rollback")) {
+            scene.verify(PLACE);
+            execute("record","rewind","before","world:"+world.getName());
+            check(messages.stream().anyMatch(m->m.contains("96 block positions"))
+                && messages.stream().anyMatch(m->m.contains("audit confirm")),messages.toString());
+            scene.verify(PLACE);
+            getLogger().info("STEM_RESTART_CHECKPOINT_PREVIEW_96");
+            verify(scene,start.minusSeconds(86400));
+            return;
+        }
         if (EDITOR) CreativeBuildEdit.clear(this,world,scene,()->{
             journal.flush();
             Bukkit.getScheduler().runTaskLater(this,()->step(()->verify(scene,start)),60);
@@ -74,6 +113,12 @@ public final class StemcraftCreativeBuildReference extends JavaPlugin {
             EDITOR ? null : "CREATIVE",null,null,null,EDITOR ? (FAWE ? "fawe" : "worldedit") : PLACE ? "place" : "break",null);
         var rows=store.find(filter,0,150);
         check(rows.size()==96,"Expected 96 attributed block edits, found "+rows.size());
+        if (RESTART.equals("seed")) {
+            scene.verify(PLACE);
+            getLogger().info("STEM_RESTART_SAVED_96");
+            scene.finish();
+            return;
+        }
         String[] args={"audit","rollback","player:"+CreativeBuildScene.NAME,"since:"+start,"world:"+world.getName()};
         execute(args);
         scene.verify(PLACE);
@@ -89,6 +134,10 @@ public final class StemcraftCreativeBuildReference extends JavaPlugin {
         execute("audit","confirm","world:"+world.getName());
         scene.verify(!PLACE);
         getLogger().info("STEM_CREATIVE_ROLLBACK_96_EXACT_STALE_REFUSED");
+        if (RESTART.equals("rollback")) scene.finish();
+        else undo(scene);
+    }
+    private void undo(CreativeBuildScene scene) {
         var inverse=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,null,null,null,
             JournalPlacementRollback.APPLIED_ACTION,null),0,150);
         check(inverse.size()==96,"Incomplete audit");

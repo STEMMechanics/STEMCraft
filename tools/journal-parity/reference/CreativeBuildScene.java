@@ -20,6 +20,7 @@ final class CreativeBuildScene {
     private final List<String> palette=new ArrayList<>();
     private Runnable close;
 
+    static final String RESTART=System.getProperty("stem.parity.restart","");
     CreativeBuildScene(World world) {
         if (EDITOR && PLACE) throw new IllegalArgumentException("Select one fixture mode.");
         this.world=world;
@@ -31,6 +32,7 @@ final class CreativeBuildScene {
             for (var axis:List.of("x","y","z")) palette.add("minecraft:"+wood+"_log[axis="+axis+"]");
         for (var block:List.of("gold_block","diamond_block","quartz_block","polished_andesite",
                 "iron_block","emerald_block","prismarine_bricks","sea_lantern")) palette.add("minecraft:"+block);
+        if (!RESTART.isEmpty() && !RESTART.equals("seed")) return; // Never rebuild saved terrain.
         for(int x=1;x<=14;x++) for(int z=2;z<=11;z++) {
             world.getBlockAt(x,Y-1,z).setType(Material.STONE,false);
             world.getBlockAt(x,Y,z).setType(Material.AIR,false);

@@ -12,6 +12,9 @@ rollback row count is not evidence that the blocks were restored.
 | Case | CoreProtect 25.0 reference | Standalone evidence |
 | --- | --- | --- |
 | Creative player breaks a 96-block build | Rollback restored all 96 states and restore cleared the build | Before this fix all 96 recorded breaks were skipped. Preview, confirm and undo now match both worlds, including 24 oriented logs. Changing one cell after preview blocked the entire confirmation. |
+| Creative breaks, shutdown, then rollback after restart | CE 25.0 restored all 96 states and cleared them on restore after reloading the world | Paper 26.3-273 loaded the damaged build without reseeding. A checkpoint preview covered 96 positions. A stale confirmation preserved a new diamond block. A fresh rollback restored all 96 states. Undo after a second restart cleared the build. The brick neighbour and drop count stayed unchanged. |
+| Recording disabled then re-enabled between restarts | Standalone gap protection | The earlier 96 changes stayed in history. Preview and confirmation refused to write across the gap. |
+| Survival breaks followed by a clean restart | Standalone restart of the 16-block loose-drop case below | Automatic reclaim offered no confirmation. Explicit `drops:keep` restored all 16 states. Undo cleared them again. All 16 original item UUIDs and serialised stacks matched across the restart and both edits. |
 | Creative player places the same build | Rollback cleared the build and restore returned all 96 states | Native item placement, rollback and undo matched. The adjacent bricks remained in place and no item entities appeared. |
 | WorldEdit 7.4.6 and FAWE 2.16.3 clear the same build | Each editor run restored all 96 states on rollback and cleared them again on restore | Separate standard and asynchronous sessions attributed the edits to the player. Both matched the full palette and air states, kept the neighbour intact, created no drops and rejected a stale preview. This covers one chunk. |
 | 16 Survival breaks followed by a merged pickup | Restored all blocks then cleared them on restore. The eight cobblestone in the player slot and all 15 remaining drops stayed unchanged. | Explicit `drops:keep` matched both states, including the log axes, deepslate, inventory slots and loose stack UUIDs and contents. A stale confirmation wrote nothing. |
@@ -197,14 +200,14 @@ The draft is not a CoreProtect replacement until the parity suite covers
 larger and multi-axis piston mechanisms and moving block entities, more washed-away block types,
 reconstruction of general mixed floods outside small enclosed pools and the tested stepped channels, wider chest and player inventory
 transactions and Survival drop provenance, other editor tile data, and
-rollback/restore lifecycle across restart or interruption. Compare exact
+recovery of other interrupted operations. Compare exact
 production Paper/FAWE versions before rollout. Reject unproved states instead
 of reproducing loss or duplication observed in the reference fixtures.
 For a normal washout, exact item proof is retained for up to four minutes,
 within the current recording session. Its recovery intent saves the original
 drop UUID and item bytes before any mutations. This does not make Minecraft's
 separate block and entity saves an atomic transaction across a process crash.
-The recovery command lists observed block states without replaying or clearing the pending intent. The undo command can reverse an exact completed plain-block rollback in the same recording session, with the usual preview and stale-state checks.
+The recovery command lists observed block states without replaying or clearing the pending intent. The undo command can reverse an exact completed plain-block rollback across clean restarts with the usual preview and stale-state checks.
 
 Before removing CoreProtect, check which features moderators actually use against
 [CoreProtect's official command reference](https://docs.coreprotect.net/commands/).

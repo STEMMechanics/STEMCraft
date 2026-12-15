@@ -256,18 +256,27 @@ final class JournalStore {
     private static byte[] decodeStorage(String contents) { return java.util.Base64.getDecoder().decode(contents); }
     private static String encodeStorage(byte[] bytes) { return java.util.Base64.getEncoder().encodeToString(bytes); }
 
+    private static final String COLUMNS="SELECT b.id,o.id,o.world,o.stamp,o.actor,o.mode,o.action,b.x,b.y,b.z,"
+        +"b.before_data,b.after_data,b.before_items,b.after_items,b.reversible,w.cause FROM ";
+    private static final String ENTRIES="world_journal_changes b JOIN world_journal_operations o ON b.op=o.id "
+        +"LEFT JOIN world_journal_water_causes w ON w.op=o.id WHERE o.world=?";
+
+    /** Expand complete selected operations (even outside a radius), then check every later
+     * edit on their cells, regardless of the actor, timestamp or action filter. */
+    List<Entry> findRollbackHistory(UUID world,List<Entry> selected,int limit) {
+        if (selected.isEmpty()) return List.of();
+        List<Object> args=new ArrayList<>(selected.stream().map(Entry::operation).distinct().toList());
+        String ids=String.join(",",java.util.Collections.nCopies(args.size(),"?"));
+        String cells="WITH affected AS (SELECT x,y,z,MIN(op) first_op FROM world_journal_changes "
+            +"WHERE op IN ("+ids+") GROUP BY x,y,z) ";
+        args.add(world.toString());
+        // Drive SQLite from the small cell set into the position index, even without ANALYZE.
+        return entries(cells+COLUMNS+"affected a CROSS JOIN "+ENTRIES
+            +" AND b.x=a.x AND b.y=a.y AND b.z=a.z AND b.op>=a.first_op",args,limit);
+    }
+
     List<Entry> find(Filter f, long after, int limit) {
-        return find(f,after,limit,false);
-    }
-
-    /** A rollback also needs out-of-range members of operations touching the scope. */
-    List<Entry> findRollbackHistory(UUID world,long after,Radius radius,int limit) {
-        return find(new Filter(world,null,null,null,null,null,null,null).withRadius(radius),after,limit,true);
-    }
-
-    private List<Entry> find(Filter f, long after, int limit, boolean expandOperations) {
-        List<Entry> entries = new ArrayList<>();
-        var sql = new StringBuilder("SELECT b.id,o.id,o.world,o.stamp,o.actor,o.mode,o.action,b.x,b.y,b.z,b.before_data,b.after_data,b.before_items,b.after_items,b.reversible,w.cause FROM world_journal_changes b JOIN world_journal_operations o ON b.op=o.id LEFT JOIN world_journal_water_causes w ON w.op=o.id WHERE o.world=? AND o.id>?");
+        var sql = new StringBuilder(COLUMNS+ENTRIES+" AND o.id>?");
         List<Object> args = new ArrayList<>(List.of(f.world().toString(), after));
         add(sql, args, "o.stamp>=?", f.from());
         add(sql, args, "o.stamp<=?", f.until());
@@ -278,13 +287,12 @@ final class JournalStore {
         add(sql, args, "o.id=?", f.operation());
         add(sql, args, "w.cause=?", f.incidentId()==null ? null : f.incidentId().toString());
         add(sql, args, "b.x=?", f.x()); add(sql, args, "b.y=?", f.y()); add(sql, args, "b.z=?", f.z());
-        if (f.radius()!=null) {
-            if (expandOperations) {
-                sql.append(" AND EXISTS (SELECT 1 FROM world_journal_changes spatial WHERE spatial.op=o.id");
-                addRadius(sql,args,"spatial",f.radius());
-                sql.append(")");
-            } else addRadius(sql,args,"b",f.radius());
-        }
+        if (f.radius()!=null) addRadius(sql,args,"b",f.radius());
+        return entries(sql.toString(),args,limit);
+    }
+
+    private List<Entry> entries(String sql,List<Object> args,int limit) {
+        List<Entry> entries=new ArrayList<>();
         args.add(limit);
         transaction(c -> {
             try (var s = c.prepareStatement(sql + " ORDER BY b.id DESC LIMIT ?")) {
@@ -300,6 +308,53 @@ final class JournalStore {
             }
         });
         return List.copyOf(entries);
+    }
+
+    // Clean shutdown markers are consumed once. A crash or failed flush cannot
+    // accidentally inherit continuity from an older successful shutdown.
+    record Boundary(long operation,long time) {}
+    Map<UUID,Boundary> beginHistory() {
+        var floors=new LinkedHashMap<UUID,Boundary>();
+        transaction(c -> {
+            try (var s=c.createStatement()) {
+                s.execute("CREATE TABLE IF NOT EXISTS world_journal_history(world TEXT PRIMARY KEY, after_op INTEGER NOT NULL, started INTEGER NOT NULL)");
+                try (var rows=s.executeQuery("SELECT world,after_op,started FROM world_journal_history")) {
+                    while (rows.next()) floors.put(UUID.fromString(rows.getString(1)),new Boundary(rows.getLong(2),rows.getLong(3)));
+                }
+                s.executeUpdate("DELETE FROM world_journal_history");
+            }
+        });
+        return floors;
+    }
+
+    void endHistory(Map<UUID,Boundary> floors) {
+        transaction(c -> {
+            try (var s=c.prepareStatement("INSERT INTO world_journal_history(world,after_op,started) VALUES(?,?,?)")) {
+                for (var entry:floors.entrySet()) {
+                    bind(s,List.of(entry.getKey().toString(),entry.getValue().operation(),entry.getValue().time()));
+                    s.addBatch();
+                }
+                s.executeBatch();
+            }
+        });
+    }
+
+    void interruptHistory() {
+        transaction(c -> {
+            try (var s=c.createStatement()) {
+                if (hasTable(c,"world_journal_history")) s.executeUpdate("DELETE FROM world_journal_history");
+            }
+        });
+    }
+
+    long lastOperation() {
+        long[] last={0};
+        transaction(c -> {
+            try (var s=c.createStatement(); var row=s.executeQuery("SELECT seq FROM sqlite_sequence WHERE name='world_journal_operations'")) {
+                if (row.next()) last[0]=row.getLong(1);
+            }
+        });
+        return last[0];
     }
 
     /** Runtime overrides are deliberately separate from event retention and preserve exact world names. */
@@ -522,7 +577,7 @@ final class JournalStore {
 
     void checkpoint(UUID world, String name, long time) {
         transaction(c -> {
-            try (var s = c.prepareStatement("INSERT INTO world_journal_checkpoints(world,name,op,stamp) SELECT ?,?,COALESCE(MAX(id),0),? FROM world_journal_operations")) {
+            try (var s = c.prepareStatement("INSERT INTO world_journal_checkpoints(world,name,op,stamp) SELECT ?,?,COALESCE((SELECT seq FROM sqlite_sequence WHERE name='world_journal_operations'),0),?")) {
                 bind(s,List.of(world.toString(),name,time));
                 s.executeUpdate();
             }

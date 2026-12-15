@@ -21,6 +21,7 @@ import java.util.*;
 public final class StemcraftDamageReference extends JavaPlugin {
     private static final String INTERRUPT=System.getProperty("stem.parity.interrupt","");
     private static final boolean RESTART=Boolean.getBoolean("stem.parity.restart");
+    private static final String HISTORY=System.getProperty("stem.parity.history","");
     private boolean armed,interrupted;
     private World world;
     private WorldJournal journal;
@@ -28,6 +29,12 @@ public final class StemcraftDamageReference extends JavaPlugin {
     private Connection data;
     private final List<String> messages=new ArrayList<>();
     @Override public void onEnable() { Bukkit.getScheduler().runTaskLater(this,() -> step(this::seed),40); }
+
+    @Override public void onDisable() {
+        if (journal!=null) journal.stop();
+        try { if (data!=null) data.close(); }
+        catch (SQLException e) { throw new IllegalStateException(e); }
+    }
 
     @SuppressWarnings({"unchecked","rawtypes"})
     private void seed() throws Exception {
@@ -66,7 +73,7 @@ public final class StemcraftDamageReference extends JavaPlugin {
             case "events" -> proxy(EventService.class,(method,values) -> {
                 Listener listener=new Listener(){};
                 Bukkit.getPluginManager().registerEvent((Class)values[0],listener,(EventPriority)values[2],
-                    (l,e) -> ((EventHandler)values[1]).handle(e),this,(boolean)values[3]);
+                    (l,e) -> { if (((Class)values[0]).isInstance(e)) ((EventHandler)values[1]).handle(e); },this,(boolean)values[3]);
                 return listener;
             });
             case "messages" -> proxy(MessageService.class,(method,values) -> {
@@ -76,6 +83,12 @@ public final class StemcraftDamageReference extends JavaPlugin {
         });
         journal=new WorldJournal(api); journal.start(); store=new JournalStore(api);
         if (RESTART) { verifyRestart(); return; }
+        if (HISTORY.equals("rollback")) {
+            var saved=new DamageScene(world,true);
+            saved.snapshot();
+            verify(saved);
+            return;
+        }
         var scene=new DamageScene(world);
         scene.damage();
         Bukkit.getScheduler().runTaskLater(this,()->step(()->{
@@ -94,6 +107,17 @@ public final class StemcraftDamageReference extends JavaPlugin {
 
     private void verify(DamageScene scene) throws Exception {
         journal.flush();
+        if (!HISTORY.isEmpty()) {
+            var path=java.nio.file.Path.of("saved-items.txt");
+            var stacks=scene.items().entrySet().stream().map(Object::toString).sorted().toList();
+            if (HISTORY.equals("seed")) {
+                java.nio.file.Files.write(path,stacks);
+                getLogger().info("STEM_SAVED_DROPS_16");
+                scene.finish();
+                return;
+            }
+            check(java.nio.file.Files.readAllLines(path).equals(stacks),"Saved UUIDs or stacks changed");
+        }
         if (DEPOSIT) {
             var linked=store.entities(world.getUID(),NAME,"minecraft:item",null,null,30).stream()
                 .anyMatch(row->row.entity().equals(scene.pickedUp) && row.action().equals(JournalPickupTrail.ACTION));
@@ -103,7 +127,7 @@ public final class StemcraftDamageReference extends JavaPlugin {
         var selection=BLAST ? "action:explosion" : "player:"+NAME;
         String[] args={"audit","rollback",selection,"since:5m","drops:keep","world:"+world.getName()};
         execute("audit","rollback",selection,"since:5m","world:"+world.getName());
-        if (!BLAST && !PICKUP) {
+        if (!BLAST && !PICKUP && HISTORY.isEmpty()) {
             check(messages.stream().anyMatch(m->m.contains("16 original loose drops"))
                 && messages.stream().anyMatch(m->m.contains("audit confirm")),messages.toString());
             scene.verify(false,false);

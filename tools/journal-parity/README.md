@@ -155,6 +155,28 @@ brick block and nearby dropped items. Editor runs must log
 The latter run includes an intervening block change after preview and a
 fresh confirmation after the test change is removed.
 
+### Ordinary rollbacks across clean restarts
+
+Use the native Creative break mode above. Keep the world and database together
+between boots and use separate directories for CE 25.0 and STEMCraft.
+
+1. Start each server with `-Dstem.parity.restart=seed`. Wait for shutdown and
+   copy the stopped STEMCraft directory for the recording gap test.
+2. Restart each with `-Dstem.parity.restart=rollback`. Neither fixture reseeds
+   the world. Check the usual reference rollback and restore markers. On
+   STEMCraft check `STEM_RESTART_CHECKPOINT_PREVIEW_96` and
+   `STEM_CREATIVE_ROLLBACK_96_EXACT_STALE_REFUSED`.
+3. Start STEMCraft a third time with `-Dstem.parity.restart=undo`. Require
+   `STEM_CREATIVE_UNDO_96_EXACT`.
+4. Start the copied STEMCraft directory with `-Dstem.parity.restart=gap`,
+   check that auditing switches off and on, then restart with
+   `-Dstem.parity.restart=blocked`. Require `STEM_RESTART_CAPTURE_GAP_REFUSED`.
+
+For Survival, run the standalone damage fixture below in a fresh directory
+with `-Dstem.parity.history=seed` and then `-Dstem.parity.history=rollback`.
+Check `STEM_SAVED_DROPS_16`, `STEM_DAMAGE_ROLLBACK_16_EXACT_STALE_REFUSED`
+and `STEM_DAMAGE_UNDO_16_EXACT`. Keep the saved item list beside the database.
+
 ### Survival damage, explosions and saved results
 
 Compile `DamageScene.java` with `CoreProtectDamageReference.java` or

@@ -22,7 +22,8 @@ import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.PluginManager;
 import org.bukkit.util.BoundingBox;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import java.sql.DriverManager;
 import java.time.Instant;
 import java.util.*;
@@ -31,7 +32,9 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class WorldJournalMenuTest {
-    @Test void radiusKeepsOriginalCenterAndConfirmLinksCannotApplyReplacementPreview() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans={false,true})
+    void radiusKeepsOriginalCenterAndConfirmLinksCannotApplyReplacementPreview(boolean restart) throws Exception {
         try (var db=DriverManager.getConnection("jdbc:sqlite::memory:"); var bukkit=mockStatic(Bukkit.class)) {
             var world=mock(World.class);
             UUID id=UUID.randomUUID();
@@ -45,6 +48,7 @@ class WorldJournalMenuTest {
             for (int x:List.of(1,2,3,20)) terrain.put(List.of(x,64,0),Material.STONE);
             when(world.getBlockAt(anyInt(),anyInt(),anyInt())).thenAnswer(call -> block(terrain,
                 List.of(call.getArgument(0),call.getArgument(1),call.getArgument(2))));
+            bukkit.when(Bukkit::getWorlds).thenReturn(List.of(world));
             bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
             bukkit.when(Bukkit::getPluginManager).thenReturn(mock(PluginManager.class));
             bukkit.when(() -> Bukkit.getWorld("survival")).thenReturn(world);
@@ -69,8 +73,14 @@ class WorldJournalMenuTest {
             var journal=new WorldJournal(api);
             journal.start();
             var store=new JournalStore(api);
-            long stamp=System.currentTimeMillis();
+            long stamp=Instant.now().minusSeconds(restart ? 86400 : 0).toEpochMilli();
             store.appendBatch(List.of(op(id,stamp,1),op(id,stamp,2,3),op(id,stamp,20)));
+
+            if (restart) {
+                journal.stop();
+                journal=new WorldJournal(api);
+                journal.start();
+            }
 
             Player player=mock(Player.class);
             when(player.getWorld()).thenReturn(world);

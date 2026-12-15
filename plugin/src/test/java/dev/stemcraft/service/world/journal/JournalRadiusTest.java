@@ -38,11 +38,17 @@ class JournalRadiusTest {
             var chosen=store.find(filter,0,20);
             assertEquals(Set.of(10L,12L),times(chosen));
             assertEquals(2,chosen.size());
-            var history=store.findRollbackHistory(world,0,scope,20);
-            assertEquals(Set.of(10L,12L,14L),times(history));
+            // A busy world must not hide the later edit on the same block, even
+            // when that edit leaves the same block data and predates the time filter.
+            store.appendBatch(List.of(record(world,8L,change(-20,65,-20)),
+                record(UUID.randomUUID(),16L,change(-20,65,-20))));
+            store.appendBatch(java.util.stream.IntStream.range(0,600)
+                .mapToObj(i -> record(world,20L+i,change(0,64,i))).toList());
+            var history=store.findRollbackHistory(world,chosen,20);
+            assertEquals(Set.of(8L,10L,12L),times(history));
             assertEquals(4,history.size());
             assertTrue(history.stream().anyMatch(row -> row.change().x()==-14));
-            assertEquals(Set.of(12L,14L),times(store.findRollbackHistory(world,chosen.getLast().operation(),scope,20)));
+            assertEquals(Set.of(8L,12L),times(store.findRollbackHistory(world,List.of(chosen.getFirst()),20)));
             assertNull(filter.withRadius(null).radius());
             assertEquals(scope,filter.radius());
         }

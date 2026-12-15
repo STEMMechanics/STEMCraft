@@ -15,12 +15,20 @@ public final class CoreProtectCreativeBuildReference extends JavaPlugin {
             var world=Bukkit.getWorlds().getFirst();
             centre=new Location(world,8,CreativeBuildScene.Y,7);
             scene=new CreativeBuildScene(world);
+            if (RESTART.equals("rollback")) {
+                scene.verify(PLACE);
+                apply(true);
+                return;
+            }
             if (EDITOR) {
                 CreativeBuildEdit.clear(this,world,scene,()->Bukkit.getScheduler().runTaskLater(this,()->apply(true),160));
                 return;
             }
             scene.change();
-            Bukkit.getScheduler().runTaskLater(this,()->apply(true),160);
+            Bukkit.getScheduler().runTaskLater(this,()->{
+                if (RESTART.equals("seed")) scene.finish();
+                else apply(true);
+            },160);
         }),40);
     }
     private void apply(boolean rollback) {
