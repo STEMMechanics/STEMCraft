@@ -41,6 +41,20 @@ class JournalPlacementRollbackTest {
         assertFalse(JournalPlacementRollback.reversible(row("burn","minecraft:chest","minecraft:air",true)));
     }
 
+    @Test void mixedDamageRequiresCanonicalStatesAndKeepsDropRulesSeparate() {
+        for (String state:List.of("minecraft:oxidized_copper","minecraft:waxed_cut_copper","minecraft:tuff_bricks",
+            "minecraft:blue_glazed_terracotta[facing=north]","minecraft:basalt[axis=x]",
+            "minecraft:bamboo_slab[type=top,waterlogged=false]","minecraft:oak_slab[type=double,waterlogged=false]")) {
+            assertTrue(JournalPlacementRollback.blocksOnly(row("explosion",state,"minecraft:air",true)),state);
+            assertTrue(JournalPlacementRollback.blocksOnly(row("break",state,"minecraft:air",true)),state);
+        }
+        for (String state:List.of("minecraft:blue_glazed_terracotta[facing=up]","minecraft:chest",
+            "minecraft:oak_slab[type=top,waterlogged=true]","minecraft:stone_slab[type=bottom]",
+            "minecraft:oak_stairs","minecraft:gravel","minecraft:sponge","minecraft:wet_sponge","minecraft:redstone_ore[lit=true]"))
+            assertFalse(JournalPlacementRollback.blocksOnly(row("explosion",state,"minecraft:air",true)),state);
+        assertFalse(JournalSurvivalBreak.expectedDrop("minecraft:oak_slab[type=double,waterlogged=false]","minecraft:oak_slab"));
+    }
+
     @Test void buildingStatesAreExactAndDoNotEnableUnwitnessedOrInventoryEdits() {
         String log="minecraft:stripped_cherry_log[axis=z]", wool="minecraft:light_blue_wool";
         assertTrue(JournalPlacementRollback.plainPlacement(row("place","minecraft:air",log,true)));

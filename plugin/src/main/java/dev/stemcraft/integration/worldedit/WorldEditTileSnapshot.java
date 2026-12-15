@@ -112,7 +112,10 @@ public final class WorldEditTileSnapshot {
     private static boolean soundHead(String block) {
         String material=block.split("\\[",2)[0];
         return switch (material) {
-            case "minecraft:player_head","minecraft:player_wall_head","minecraft:zombie_head","minecraft:zombie_wall_head" -> true;
+            case "minecraft:player_head","minecraft:player_wall_head","minecraft:zombie_head","minecraft:zombie_wall_head",
+                "minecraft:skeleton_skull","minecraft:skeleton_wall_skull","minecraft:wither_skeleton_skull",
+                "minecraft:wither_skeleton_wall_skull","minecraft:creeper_head","minecraft:creeper_wall_head",
+                "minecraft:piglin_head","minecraft:piglin_wall_head","minecraft:dragon_head","minecraft:dragon_wall_head" -> true;
             default -> false;
         };
     }

@@ -9,12 +9,16 @@ import org.bukkit.util.BoundingBox;
 
 /** Shared native Survival and blast fixtures. Compare blocks, player slots and unique loose stacks. */
 final class DamageScene {
+    static final boolean MIXED=Boolean.getBoolean("stem.parity.materials");
     static final boolean BLAST=Boolean.getBoolean("stem.parity.blast");
     static final boolean DEPOSIT=Boolean.getBoolean("stem.parity.deposit");
     static final boolean PICKUP=DEPOSIT || Boolean.getBoolean("stem.parity.collect");
     static final int Y=200;
     static final String NAME="DamageFixture";
-    private final List<String> palette=List.of("stone","birch_log[axis=x]","blue_concrete","magenta_wool",
+    private final List<String> palette=MIXED ? List.of("bamboo_mosaic","waxed_cut_copper","tuff_bricks","red_glazed_terracotta[facing=west]",
+        "polished_tuff","chiseled_tuff","chiseled_stone_bricks","chiseled_quartz_block","smooth_basalt",
+        "oak_slab[type=top,waterlogged=false]","stone_slab[type=bottom,waterlogged=false]",
+        "basalt[axis=x]","netherrack","raw_iron_block","chiseled_sandstone","calcite") : List.of("stone","birch_log[axis=x]","blue_concrete","magenta_wool",
         "stripped_spruce_log[axis=z]","gold_block","diamond_block","iron_block","bricks",
         "prismarine_bricks","quartz_block","oak_planks","emerald_block",
         "yellow_terracotta","polished_granite","deepslate[axis=y]");
@@ -45,7 +49,7 @@ final class DamageScene {
         }
         for(int i=0;i<16;i++) {
             var block=world.getBlockAt(6+i%4,Y,6+i/4);
-            block.setBlockData(Bukkit.createBlockData("minecraft:"+(BLAST ? "orange_wool" : palette.get(i))),false);
+            block.setBlockData(Bukkit.createBlockData("minecraft:"+(BLAST && !MIXED ? "orange_wool" : palette.get(i))),false);
             blocks.add(block);
         }
         world.getBlockAt(3,Y,7).setType(Material.OBSIDIAN,false);
@@ -83,7 +87,11 @@ final class DamageScene {
             player.setPos(1,Y,1);
         }
         damaged=states();
-        check(damaged.stream().allMatch("minecraft:air"::equals),"Incomplete damage "+damaged);
+        check(BLAST && MIXED ? destroyed()>0 : destroyed()==blocks.size(),"Incomplete damage "+damaged);
+    }
+    int destroyed() { return Collections.frequency(damaged,"minecraft:air"); }
+    org.bukkit.block.Block damagedBlock() {
+        return blocks.get(damaged.indexOf("minecraft:air"));
     }
     private List<String> states() { return blocks.stream().map(b->b.getBlockData().getAsString()).toList(); }
     List<Item> loose() {
@@ -108,7 +116,7 @@ final class DamageScene {
         }
         inventory=slots();
         drops=items();
-        check(BLAST ? !drops.isEmpty() : drops.size()==(PICKUP?15:16),"Unexpected drops "+drops.size());
+        check(BLAST ? MIXED || !drops.isEmpty() : drops.size()==(PICKUP?15:16),"Unexpected drops "+drops.size());
         verify(false,false);
     }
     void deposit() {

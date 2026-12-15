@@ -24,6 +24,12 @@ public final class StemcraftWidePistonReference extends JavaPlugin {
     private JournalStore store;
     private Connection data;
     private static final int Y=200;
+    private static final boolean MIXED=Boolean.getBoolean("journal.piston.mixed");
+    private static String payload(int y) {
+        if (MIXED && y==Y-5) return "minecraft:oak_log[axis=z]";
+        if (MIXED && y==Y+6) return "minecraft:blue_wool";
+        return "minecraft:slime_block";
+    }
     private List<String> original;
     private final List<String> messages=new ArrayList<>();
     @Override public void onEnable() { Bukkit.getScheduler().runTaskLater(this,() -> step(this::seed),40); }
@@ -62,12 +68,12 @@ public final class StemcraftWidePistonReference extends JavaPlugin {
         for (int x=2;x<9;x++) for (int y=Y-7;y<=Y+8;y++) for (int z=2;z<7;z++)
             world.getBlockAt(x,y,z).setType(Material.AIR,false);
         block(4).setBlockData(Bukkit.createBlockData("minecraft:piston[extended=false,facing=east]"),true);
-        for (int y=Y-5;y<=Y+6;y++) world.getBlockAt(5,y,4).setType(Material.SLIME_BLOCK,false);
+        for (int y=Y-5;y<=Y+6;y++) world.getBlockAt(5,y,4).setBlockData(Bukkit.createBlockData(payload(y)),false);
         original=shape();
         Bukkit.getScheduler().runTaskLater(this,() -> world.getBlockAt(3,Y,4).setType(Material.REDSTONE_BLOCK,true),5);
         Bukkit.getScheduler().runTaskLater(this,() -> step(() -> {
             for (int y=Y-5;y<=Y+6;y++)
-                check(world.getBlockAt(6,y,4).getType()==Material.SLIME_BLOCK,"Paper did not move 12 blocks.");
+                check(world.getBlockAt(6,y,4).getBlockData().getAsString().equals(payload(y)),"Paper did not move 12 blocks.");
             check(!shape().equals(original),"Native movement did not alter the original snapshot.");
             journal.flush();
             var history=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,null,null,null,"piston-extend",null),0,40);

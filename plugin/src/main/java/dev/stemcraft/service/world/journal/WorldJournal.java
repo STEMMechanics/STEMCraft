@@ -1548,7 +1548,7 @@ public final class WorldJournal {
         } else if (recovery!=null && recovery.player()!=null) {
             var proof=JournalPlayerSettlement.preview(api,store,world);
             recoveryApprovals.put(key,new ApprovedRecovery(id,now+300_000,null,null,null,proof,null,null,null));
-            ctx.info("Player and chest inventories match the saved result. Finish the audit without moving items.");
+            ctx.info("Player and container inventories match the saved result. Finish the audit without moving items.");
             label="[Finish recovery]";
             hover="Release the saved inventory recovery without changing items";
         } else if (recovery!=null && JournalEnvironmentSettlement.hasReceipt(api,world)) {
@@ -1703,7 +1703,7 @@ public final class WorldJournal {
                 JournalPlayerSettlement.preview(api,store,world);
                 String command="/world audit recovery-preview world:"+world.getName();
                 if (player!=null && linkable(world)) player.sendMessage(auditLink("[Preview recovery]",
-                    ChatMenuStyle.ACTION_WARNING,command,"Review the saved player and chest inventories"));
+                    ChatMenuStyle.ACTION_WARNING,command,"Review the saved player and container inventories"));
                 else ctx.info("Preview: "+command);
                 return;
             } catch (IllegalArgumentException unproved) { ctx.info(unproved.getMessage()); }
@@ -2308,16 +2308,17 @@ public final class WorldJournal {
         inventoryApprovals.put(key,new ApprovedInventory(id,checked.expires(),checked));
         var move=checked.material();
         var cell=move.cell();
+        String storage=move.chestData().startsWith("minecraft:barrel[") ? "barrel" : "chest";
         String kind=switch(move.source()) {
-            case HOTBAR_SWAP -> "hotbar swap (key "+(move.sourceSlot()%9+1)+", chest slot "+(move.sourceSlot()/9+1)+")";
-            case OFFHAND_SWAP -> "offhand swap (chest slot "+(move.sourceSlot()+1)+")";
-            case CURSOR_CLOSE -> "whole chest pickup returned on close";
-            case COLLECT_CLOSE -> "multi-slot chest collection returned on close";
-            case DRAG_DEPOSIT -> "chest deposit from the cursor";
+            case HOTBAR_SWAP -> "hotbar swap (key "+(move.sourceSlot()%9+1)+", "+storage+" slot "+(move.sourceSlot()/9+1)+")";
+            case OFFHAND_SWAP -> "offhand swap ("+storage+" slot "+(move.sourceSlot()+1)+")";
+            case CURSOR_CLOSE -> "whole stack returned on close";
+            case COLLECT_CLOSE -> "multi-slot collection returned on close";
+            case DRAG_DEPOSIT -> "deposit from the cursor";
             case DOUBLE_CHEST, DOUBLE_PLAYER -> "transfer involving both halves of a double chest";
             default -> "transfer";
         };
-        ctx.info("Inventory preview: reverse one verified "+kind+" between "+checked.session().getName()+" and chest at "
+        ctx.info("Inventory preview: reverse one verified "+kind+" between "+checked.session().getName()+" and "+storage+" at "
             +cell.x()+","+cell.y()+","+cell.z()+". Both inventories must stay unchanged.");
         showConfirm(ctx,world,player,id);
     }
@@ -2329,7 +2330,7 @@ public final class WorldJournal {
             throw new IllegalArgumentException("No current inventory rollback preview.");
         playerTransfers.apply(world,approval.checked(),ctx.getSenderName(),
             player==null ? null : player.getUniqueId(),player==null ? null : player.getGameMode().name());
-        ctx.info("Restored one verified player/chest inventory operation and recorded it in the journal.");
+        ctx.info("Restored one verified player/container inventory operation and recorded it in the journal.");
     }
 
     private void confirm(CommandContext ctx,World world,Player player) {

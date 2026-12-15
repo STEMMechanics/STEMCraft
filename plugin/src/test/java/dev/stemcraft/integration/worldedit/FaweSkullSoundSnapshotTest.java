@@ -20,7 +20,12 @@ class FaweSkullSoundSnapshotTest {
         assertTrue(WorldEditTileSnapshot.isTypedTile(sound));
         assertTrue(WorldEditTileSnapshot.sameSupportedTile("minecraft:player_head[rotation=0]",unset,sound));
         assertTrue(WorldEditTileSnapshot.sameSupportedTile("minecraft:zombie_head[rotation=0]",unset,sound));
-        assertFalse(WorldEditTileSnapshot.sameSupportedTile("minecraft:skeleton_skull[rotation=0]",unset,sound));
+        for (String head:java.util.List.of("skeleton_skull","wither_skeleton_skull","creeper_head","dragon_head","piglin_head")) {
+            assertTrue(WorldEditTileSnapshot.sameSupportedTile("minecraft:"+head+"[rotation=0]",unset,sound));
+            assertTrue(WorldEditTileSnapshot.sameSupportedTile("minecraft:"+head.replaceFirst("_(head|skull)$","_wall_$1")
+                +"[facing=north]",unset,sound));
+        }
+        assertFalse(WorldEditTileSnapshot.sameSupportedTile("minecraft:custom_skull[rotation=0]",unset,sound));
     }
 
     @Test void profilesAndNonVanillaSoundsFailClosed() {

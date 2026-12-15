@@ -64,7 +64,7 @@ final class JournalSurvivalBreak {
     }
 
     static boolean expectedDrop(String original,String actual) {
-        if (!JournalBuildingBlocks.supported(original)) return false;
+        if (!JournalBuildingBlocks.supported(original) || original.contains("_slab[type=double,")) return false;
         int properties=original.indexOf('[');
         String block=properties<0 ? original : original.substring(0,properties);
         return block.equals(actual)

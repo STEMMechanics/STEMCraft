@@ -148,7 +148,9 @@ final class JournalPistonRollback implements JournalRollbackExecutor.WorldAccess
 
     // Plain stable blocks only; no fallable stacks, redstone, block entities or arbitrary block data.
     private static boolean payload(String value) {
-        return EXTRA.contains(value) || JournalPlacementRollback.isPlain(value) && !"minecraft:obsidian".equals(value);
+        return EXTRA.contains(value) || JournalBuildingBlocks.supported(value)
+            && !"minecraft:obsidian".equals(value) && !"minecraft:crying_obsidian".equals(value)
+            && !"minecraft:netherite_block".equals(value) && !value.contains("_glazed_terracotta[");
     }
 
     private static Cell step(Cell c,BlockFace face,int distance) {

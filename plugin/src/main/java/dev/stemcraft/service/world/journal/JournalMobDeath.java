@@ -113,7 +113,7 @@ final class JournalMobDeath {
             default -> false;
         };
         if (!hostile && switch(mob.getType()) {
-            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM,GOAT,FROG,PANDA,HORSE,WOLF,CAT,CREEPER -> false;
+            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM,GOAT,FROG,PANDA,HORSE,DONKEY,MULE,WOLF,CAT,CREEPER -> false;
             default -> true;
         }) return null;
         if (mob.isInsideVehicle() || !mob.getPassengers().isEmpty() || mob.isLeashed()
@@ -155,7 +155,7 @@ final class JournalMobDeath {
 
     private static boolean ordinaryPassive(Mob mob) {
         return switch(mob.getType()) {
-            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM,GOAT,FROG,PANDA,HORSE -> true;
+            case COW,PIG,SHEEP,CHICKEN,RABBIT,MOOSHROOM,GOAT,FROG,PANDA,HORSE,DONKEY,MULE -> true;
             default -> false;
         };
     }
@@ -183,14 +183,16 @@ final class JournalMobDeath {
             genes=new PandaTraits(panda.getMainGene(),panda.getHiddenGene());
         }
         HorseTraits mount=null;
-        if (mob instanceof Horse horse) {
-            if (!horse.isAdult() || !horse.isTamed() || horse.getOwnerUniqueId()==null || horse.getTarget()!=null
+        if (mob instanceof org.bukkit.entity.AbstractHorse horse) {
+            if (horse instanceof org.bukkit.entity.ChestedHorse pack && pack.isCarryingChest()) return null;
+            if (!horse.isAdult() || !horse.isTamed() || horse.getOwnerUniqueId()==null || mob.getTarget()!=null
                 || horse.getLoveModeTicks()!=0 || horse.isEating() || horse.isEatingGrass() || horse.isRearing()
                 || !horse.getInventory().isEmpty() || !horse.getInventory().getViewers().isEmpty()) return null;
             var speed=horse.getAttribute(Attribute.MOVEMENT_SPEED);
             var health=horse.getAttribute(Attribute.MAX_HEALTH);
             if (speed==null || health==null) return null;
-            mount=new HorseTraits(horse.getOwnerUniqueId(),horse.getColor(),horse.getStyle(),horse.getDomestication(),
+            mount=new HorseTraits(horse.getOwnerUniqueId(),horse instanceof Horse h ? h.getColor() : null,
+                horse instanceof Horse h ? h.getStyle() : null,horse.getDomestication(),
                 horse.getMaxDomestication(),horse.getJumpStrength(),speed.getValue(),health.getValue());
         }
         var fleece=mob instanceof org.bukkit.entity.Sheep sheep ? new SheepTraits(sheep.getColor(),sheep.isSheared()) : null;

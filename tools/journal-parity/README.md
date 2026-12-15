@@ -210,3 +210,19 @@ For an adult tamed horse use `-Djournal.mob.horse=true` with
 `CoreProtectMobRevivalReference` and `StemcraftFrogRevivalReference`.
 The latter checks two coats, owner, riding attributes, health, missing XP,
 saddle exclusion and an owner change during spawning.
+
+### Additional native coverage
+
+Run each variant in a fresh disposable directory on Paper 26.3-273.
+For the reference variants install CoreProtect CE 25.0 only on the reference side.
+
+| Entry point | JVM options | Check |
+| --- | --- | --- |
+| `CoreProtectDamageReference` and `StemcraftDamageReference` with the updated `DamageScene` | `-Dstem.parity.materials=true`, then also `-Dstem.parity.blast=true` | Compare all 16 positions before damage, after repair and after undo. The blast footprint is measured from the damage, since some blocks survive. |
+| `CoreProtectMixedBasinReference` and `StemcraftRoofedBasinReference` | `-Dstem.parity.cascade=true -Dstem.parity.depth=4`, then also `-Dstem.parity.lower=true` | Record both reference water profiles. Verify that both standalone selections match the independent Paper control after 300 ticks and reject a changed roof. |
+| `StemcraftWidePistonReference` | `-Djournal.piston.mixed=true` | Compare the log axis and wool colour in the complete moved area. |
+| `StemcraftLogFireReference` | `-Djournal.fire.wool=true` | Verify both wool colours and refusal with adjacent untracked fire. |
+| `BuildingBlockCatalogue` | No flags | Check every listed state in an empty Paper cell and require `STEM_BUILDING_CATALOGUE_PASS`. The reported count combines legacy deepslate and its vertical form. |
+| `ClickDepositLoopback` | `-Djournal.barrel=true` | Run the six native deposit, merge, residual and stale cases. Check both inventories. |
+| `CoreProtectMobRevivalReference` and `StemcraftFrogRevivalReference` | `-Djournal.mob.donkey=true` or `-Djournal.mob.mule=true` | Compare species, owner, attributes, original drops and XP. Refuse a saddle, pack chest, missing orb or changed owner. |
+| `FaweSkullSoundJournalIntegration` | `-Djournal.fawe.head=SKELETON_SKULL` | With FAWE 2.16.3, restore the original unset sound and compare the neighbouring skull. |

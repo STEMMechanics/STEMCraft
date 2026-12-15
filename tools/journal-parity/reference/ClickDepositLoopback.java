@@ -74,17 +74,16 @@ public final class ClickDepositLoopback extends JavaPlugin {
         server.getPlayerList().getPlayersByUUID().put(profile.id(),nms);
         var player=nms.getBukkitEntity();
         nms.joining=false;
-        nms.valid=true; // Fixture substitutes for registration by the ordinary login/world lifecycle.
+        level.addNewPlayer(nms);
+        nms.setNoGravity(true);
+        nms.setPos(3.5,Y+1,3.5);
         nms.setHealth(20f);
         player.setGameMode(GameMode.SURVIVAL);
         nms.connection.handleAcceptPlayerLoad(new net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket());
         try {
             check(player.isOnline() && Bukkit.getPlayer(player.getUniqueId())==player,"Synthetic player not online.");
-            var block=world.getBlockAt(3,Y,3); block.setType(Material.CHEST,false);
-            var chest=(org.bukkit.block.Chest)block.getState();
-            var view=player.openInventory(chest.getBlockInventory());
-            check(view!=null && chest.getBlockInventory().getViewers().contains(player),"No native chest viewer.");
-            player.closeInventory();
+            var block=world.getBlockAt(3,Y,3); block.setType(Boolean.getBoolean("journal.barrel") ? Material.BARREL : Material.CHEST,false);
+            var chest=(org.bukkit.block.Container)block.getState();
             var ore=stack(Material.IRON_INGOT,15,"Named click ore");
             var sentinel=stack(Material.GOLD_INGOT,8,"Unrelated");
             play(nms,player,chest,ore,sentinel,0,()->play(nms,player,chest,ore,sentinel,1,
@@ -92,7 +91,7 @@ public final class ClickDepositLoopback extends JavaPlugin {
                     ()->play(nms,player,chest,ore,sentinel,4,()->play(nms,player,chest,ore,sentinel,5,()->{
                     server.getPlayerList().getPlayersByUUID().remove(profile.id());
                     connection.channel.close();
-                    getLogger().info("STEM_NATIVE_CLICK_ALL_PASS");
+                    getLogger().info("STEM_NATIVE_CLICK_ALL_PASS "+block.getType());
                     Bukkit.shutdown();
                 }))))));
         } catch(Throwable error) {
@@ -103,17 +102,17 @@ public final class ClickDepositLoopback extends JavaPlugin {
     }
 
     private void play(net.minecraft.server.level.ServerPlayer nms,org.bukkit.entity.Player player,
-                      org.bukkit.block.Chest chest,org.bukkit.inventory.ItemStack ore,org.bukkit.inventory.ItemStack sentinel,
+                      org.bukkit.block.Container chest,org.bukkit.inventory.ItemStack ore,org.bukkit.inventory.ItemStack sentinel,
                       int scenario,Runnable done) {
         player.getInventory().setStorageContents(new org.bukkit.inventory.ItemStack[36]);
         player.getInventory().setItem(9,ore);
         player.getInventory().setItem(35,sentinel);
-        chest.getBlockInventory().clear();
+        chest.getInventory().clear();
         int atStart=switch(scenario) { case 0 -> 0; case 2 -> 61; default -> 3; };
-        if (atStart>0) chest.getBlockInventory().setItem(2,ore.asQuantity(atStart));
-        chest.getBlockInventory().setItem(26,sentinel);
+        if (atStart>0) chest.getInventory().setItem(2,ore.asQuantity(atStart));
+        chest.getInventory().setItem(26,sentinel);
         var beforePlayer=cloneStacks(player.getInventory().getStorageContents());
-        var beforeChest=cloneStacks(chest.getBlockInventory().getContents());
+        var beforeChest=cloneStacks(chest.getInventory().getContents());
         var provider=nms.level().getBlockEntity(new net.minecraft.core.BlockPos(chest.getX(),chest.getY(),chest.getZ()));
         check(provider instanceof net.minecraft.world.MenuProvider,"Expected native chest tile.");
         check(nms.openMenu((net.minecraft.world.MenuProvider)provider).isPresent(),"Expected stock chest menu.");
@@ -122,13 +121,15 @@ public final class ClickDepositLoopback extends JavaPlugin {
         int button=scenario==3 ? 1 : 0;
         int moved=scenario==2 ? 3 : scenario==3 ? 1 : 15;
         sendClick(nms,2,button,net.minecraft.world.inventory.ContainerInput.PICKUP);
-        check(ore.asQuantity(atStart+moved).equals(chest.getBlockInventory().getItem(2)),"Chest did not receive exact source family.");
+        check(ore.asQuantity(atStart+moved).equals(chest.getInventory().getItem(2)),"Chest did not receive exact source family.");
         check((moved==15 && player.getItemOnCursor().getType().isAir()) ||
             (moved<15 && ore.asQuantity(15-moved).equals(player.getItemOnCursor())),"Cursor residual did not conserve the stock count.");
         if (scenario==4) sendClick(nms,0,2,net.minecraft.world.inventory.ContainerInput.CLONE);
         nms.connection.handleContainerClose(new net.minecraft.network.protocol.game.ServerboundContainerClosePacket(nms.containerMenu.containerId));
         Bukkit.getScheduler().runTaskLater(this,()->step(()->{
             journal.flush();
+            check(chest.getInventory().getViewers().isEmpty(),"Menu still open");
+            String currentBlock=chest.getBlock().getBlockData().getAsString();
             var rows=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,null,null,null,"player-container-transfer",null),0,40);
             check(rows.size()==(scenario<=3?scenario+1:scenario==4?4:5),"Unexpected typed operation count in scenario "+scenario+": "+rows);
             if (scenario!=4) {
@@ -137,23 +138,24 @@ public final class ClickDepositLoopback extends JavaPlugin {
                 check(move!=null && move.source()==JournalPlayerTransfer.Side.DRAG_DEPOSIT && move.sourceSlot()==9,"Missing exact source witness.");
                 execute("audit","inventory","operation:"+id,"world:"+world.getName());
                 check(messages.stream().anyMatch(m->m.contains("Inventory preview:")),messages.toString());
-                if (scenario==5) chest.getBlockInventory().setItem(19,stack(Material.DIAMOND,1,"Intervening"));
-                var currentChest=cloneStacks(chest.getBlockInventory().getContents());
+                if (scenario==5) chest.getInventory().setItem(19,stack(Material.DIAMOND,1,"Intervening"));
+                var currentChest=cloneStacks(chest.getInventory().getContents());
                 var currentPlayer=cloneStacks(player.getInventory().getStorageContents());
                 execute("audit","confirm","world:"+world.getName());
                 if (scenario==5) {
                     check(messages.stream().noneMatch(m->m.startsWith("Restored one verified")) &&
                           Arrays.equals(currentPlayer,player.getInventory().getStorageContents()) &&
-                          Arrays.equals(currentChest,chest.getBlockInventory().getContents()),"Stale confirmation wrote items: "+messages);
+                          Arrays.equals(currentChest,chest.getInventory().getContents()),"Stale confirmation wrote items: "+messages);
                 } else {
                     check(messages.stream().anyMatch(m->m.startsWith("Restored one verified")),messages.toString());
                     check(Arrays.equals(beforePlayer,player.getInventory().getStorageContents())
-                        && Arrays.equals(beforeChest,chest.getBlockInventory().getContents()),"Both endpoints did not restore exactly.");
+                        && Arrays.equals(beforeChest,chest.getInventory().getContents()),"Both endpoints did not restore exactly.");
                 }
             }
+            check(chest.getBlock().getBlockData().getAsString().equals(currentBlock),"Container block changed");
             getLogger().info("STEM_NATIVE_CLICK_CASE_"+scenario+"_PASS");
             done.run();
-        }),4);
+        }),chest instanceof org.bukkit.block.Barrel ? 10 : 4);
     }
 
     private static org.bukkit.inventory.ItemStack[] cloneStacks(org.bukkit.inventory.ItemStack[] source) {

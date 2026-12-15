@@ -19,7 +19,7 @@ import java.util.function.Function;
 
 import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.*;
 
-/** Rebuilds the measured steady-state field of a small enclosed pool or a channel with up to two consecutive falls. */
+/** Rebuilds the measured steady-state field of a small enclosed pool or a channel with up to four consecutive falls. */
 final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
     private static final int MAX_LEVEL=7, MAX_CELLS=32, MAX_ROOTS=4, MAX_HOPS=128;
     private static final long MAX_AGE=120_000;
@@ -201,7 +201,7 @@ final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
         if (roots.size()!=2) throw unsupported();
         var bottom=roots.stream().filter(c -> !c.equals(source)).findFirst().orElseThrow(JournalWaterBasin::unsupported);
         int depth=source.y()-bottom.y();
-        if (depth<1 || depth>2) throw unsupported();
+        if (depth<1 || depth>4) throw unsupported();
         var layers=new HashMap<Integer,Set<Cell>>();
         for (var c:inside) {
             if (c.y()>source.y() || c.y()<bottom.y()) throw unsupported();
@@ -212,7 +212,7 @@ final class JournalWaterBasin implements JournalRollbackExecutor.WorldAccess {
         for (int y=source.y();y>bottom.y();y--) {
             var run=layers.get(y);
             var below=layers.get(y-1);
-            if (below==null || !run.contains(inlet)) throw unsupported();
+            if (run==null || below==null || !run.contains(inlet)) throw unsupported();
             var outlets=run.stream().map(c->offset(c,0,-1,0)).filter(below::contains).toList();
             if (outlets.size()!=1) throw unsupported();
             var drop=outlets.getFirst();

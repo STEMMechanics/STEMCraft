@@ -127,7 +127,7 @@ public final class StemcraftDamageReference extends JavaPlugin {
         var selection=BLAST ? "action:explosion" : "player:"+NAME;
         String[] args={"audit","rollback",selection,"since:5m","drops:keep","world:"+world.getName()};
         execute("audit","rollback",selection,"since:5m","world:"+world.getName());
-        if (!BLAST && !PICKUP && HISTORY.isEmpty()) {
+        if (!BLAST && !PICKUP && !MIXED && HISTORY.isEmpty()) {
             check(messages.stream().anyMatch(m->m.contains("16 original loose drops"))
                 && messages.stream().anyMatch(m->m.contains("audit confirm")),messages.toString());
             scene.verify(false,false);
@@ -164,13 +164,16 @@ public final class StemcraftDamageReference extends JavaPlugin {
             scene.finish();
             return;
         }
-        check(messages.stream().noneMatch(m->m.contains("audit confirm")),messages.toString());
+        if (MIXED && !BLAST && HISTORY.isEmpty()) {
+            check(messages.stream().anyMatch(m->m.contains("16 original loose drops")),messages.toString());
+            scene.verify(false,false);
+        } else check(messages.stream().noneMatch(m->m.contains("audit confirm")),messages.toString());
         execute(args);
         scene.verify(false,false);
-        check(messages.stream().anyMatch(m->m.contains("16 block positions") && m.contains(DEPOSIT ? "2 skipped" : "0 skipped"))
+        check(messages.stream().anyMatch(m->m.contains(scene.destroyed()+" block positions") && m.contains(DEPOSIT ? "2 skipped" : "0 skipped"))
             && messages.stream().anyMatch(m->m.contains("Blocks only"))
             && messages.stream().anyMatch(m->m.contains("audit confirm")),messages.toString());
-        var changed=world.getBlockAt(6,Y,6);
+        var changed=scene.damagedBlock();
         changed.setType(Material.DIAMOND_BLOCK,false);
         execute("audit","confirm","world:"+world.getName());
         check(changed.getType()==Material.DIAMOND_BLOCK && store.recovery(world.getUID())==null,"Stale confirm wrote");
@@ -179,10 +182,10 @@ public final class StemcraftDamageReference extends JavaPlugin {
         execute(args);
         execute("audit","confirm","world:"+world.getName());
         scene.verify(true,false);
-        getLogger().info("STEM_DAMAGE_ROLLBACK_16_EXACT_STALE_REFUSED");
+        getLogger().info("STEM_DAMAGE_ROLLBACK_16_EXACT_STALE_REFUSED destroyed="+scene.destroyed());
         var inverse=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,null,null,null,
             JournalPlacementRollback.BLOCK_ONLY_ACTION,null),0,20);
-        check(inverse.size()==16,"Incomplete audit");
+        check(inverse.size()==scene.destroyed(),"Incomplete audit");
         execute("audit","undo","operation:"+inverse.getFirst().operation(),"world:"+world.getName());
         scene.verify(true,false);
         execute("audit","confirm","world:"+world.getName());

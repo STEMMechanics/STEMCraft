@@ -24,6 +24,7 @@ public final class StemcraftLogFireReference extends JavaPlugin {
     private JournalStore store;
     private Connection data;
     private static final int Y=200;
+    private static final boolean WOOL=Boolean.getBoolean("journal.fire.wool");
     private List<String> original;
     private final List<String> messages=new ArrayList<>();
     @Override public void onEnable() { Bukkit.getScheduler().runTaskLater(this,() -> step(this::seed),40); }
@@ -73,8 +74,8 @@ public final class StemcraftLogFireReference extends JavaPlugin {
         }
         world.getBlockAt(5,Y,7).setType(Material.STONE,false);
         world.getBlockAt(9,Y,7).setType(Material.STONE,false);
-        world.getBlockAt(6,Y,7).setBlockData(Bukkit.createBlockData("minecraft:oak_log[axis=x]"),false);
-        world.getBlockAt(8,Y,7).setBlockData(Bukkit.createBlockData("minecraft:birch_log[axis=z]"),false);
+        world.getBlockAt(6,Y,7).setBlockData(Bukkit.createBlockData(WOOL ? "minecraft:cyan_wool" : "minecraft:oak_log[axis=x]"),false);
+        world.getBlockAt(8,Y,7).setBlockData(Bukkit.createBlockData(WOOL ? "minecraft:orange_wool" : "minecraft:birch_log[axis=z]"),false);
         original=shape();
 
         // Only the human actor/root is a fixture. Paper itself performs spreading,
@@ -95,7 +96,7 @@ public final class StemcraftLogFireReference extends JavaPlugin {
         Bukkit.getScheduler().runTaskLater(this,() -> step(() -> {
             journal.flush();
             var burns=store.find(new JournalStore.Filter(world.getUID(),null,null,null,null,null,null,null,"fire-burn",null),0,100);
-            if (burns.stream().filter(e -> e.change().before().contains("_log[axis=") && e.incidentId()!=null).count()<2) {
+            if (burns.stream().filter(e -> e.change().before().contains(WOOL ? "_wool" : "_log[axis=") && e.incidentId()!=null).count()<2) {
                 check(remaining>0,"Paper did not produce two attributed native log burns: "+burns);
                 awaitBurns(remaining-1);
                 return;

@@ -11,6 +11,13 @@ rollback row count is not evidence that the blocks were restored.
 
 | Case | CoreProtect 25.0 reference | Standalone evidence |
 | --- | --- | --- |
+| Building block catalogue | Standalone Paper state check | Paper read back 620 distinct block states across 346 materials with no block entities. Bare deepslate maps to its vertical axis. This verifies state representation only. The following two cases test rollback and undo. |
+| Mixed Survival build with dry slabs, tuff, basalt, cut copper and glazed terracotta | Restored the original 16 blocks and cleared them on restore | Preview recognised the 16 original drops. Explicit block-only rollback and undo matched every block, the neighbouring obsidian, inventory slots and loose stacks. A changed position blocked confirmation. |
+| TNT in the mixed build | Four of the 16 blocks broke. Rollback and restore matched the pre-blast and post-blast states. | Four blocks also broke in the standalone run. All 16 positions matched both snapshots, including the 12 surviving blocks. The original loose item entities were unchanged. |
+| Four consecutive one-block falls between two recorded bucket sources | The top selection left flowing water after 60 ticks. The lower selection cleared the bottom three cells. | Both selections matched a separate native bucket pickup across all 273 sampled cells once settled. A waterlogged roof inserted after preview blocked confirmation. |
+| Twelve-block slime push carrying an oriented oak log and blue wool | Additional standalone piston test | All 25 recorded positions formed one operation. The powered piston blocked rollback. After de-powering, 24 writes restored the exact area. |
+| Fire burning cyan and orange wool | Standalone native fire test | The linked incident restored the original wool colours. Nearby unattributed fire blocked confirmation and left the area unchanged. |
+| Same-shape skeleton skull in FAWE 2.16.3 | Standalone editor test | Restored the original unset note-block sound and preserved a neighbouring skull with a different sound. Additional head and wall variants have codec tests only. |
 | Creative player breaks a 96-block build | Rollback restored all 96 states and restore cleared the build | Before this fix all 96 recorded breaks were skipped. Preview, confirm and undo now match both worlds, including 24 oriented logs. Changing one cell after preview blocked the entire confirmation. |
 | Creative breaks, shutdown, then rollback after restart | CE 25.0 restored all 96 states and cleared them on restore after reloading the world | Paper 26.3-273 loaded the damaged build without reseeding. A checkpoint preview covered 96 positions. A stale confirmation preserved a new diamond block. A fresh rollback restored all 96 states. Undo after a second restart cleared the build. The brick neighbour and drop count stayed unchanged. |
 | Recording disabled then re-enabled between restarts | Standalone gap protection | The earlier 96 changes stayed in history. Preview and confirmation refused to write across the gap. |
@@ -22,6 +29,7 @@ rollback row count is not evidence that the blocks were restored.
 | 16 Survival breaks, all original drops loose | Existing reference retains loose drops | Default rollback reclaimed 16 verified original items and restored all 16 blocks. A byte-identical substitution with a different UUID after preview prevented every write. |
 | Normal-yield TNT blast destroying 16 wool blocks | Restored all blocks and cleared them on restore while retaining loose drops | Explicit block-only repair and undo matched all block states. The original stack identities, contents and the obsidian neighbour were unchanged. |
 | Two bucket sources and two successive falls across three levels | Removing the top bucket left level 8 at the bottom fall. Removing the bottom bucket cleared the bottom three cells. | Both selections matched all 135 positions of a separate Paper channel after native withdrawal. The bottom fall became level 2 after removal of the upper bucket. The upper flow continued when the lower bucket was removed. A waterlogged roof invalidated confirmation. |
+| Adult tamed donkey and mule, no attached chest | Both returned with jump strength 0.72, AI enabled and a different owner. The original item and XP orb remained for each animal. | Two variants of each retained the original owner, jump strength, speed and health attributes. A saddle, attached chest, missing orb or changed owner prevented completion. |
 | Adult tamed horse | Restored chestnut coat, markings and 0.72 jump strength. Owner did not match the test player. Health was 25, AI was enabled and original loot and XP remained. | Chestnut and grey horses retained owner UUID, markings, speed, jump, health, AI, age lock and name. Both original rewards were reclaimed when present. Missing XP, a saddle or a changed owner prevented restoration. |
 | Abrupt exit after the 16-block reclaim | Standalone recovery tests | The same saved blocks and absent item UUIDs were observed in both restarted worlds. With a committed receipt, confirmation finished one audit without edits. Without it the lock remained and no completion was written. |
 | Straight normal piston push, then de-power | Two #piston changes; gold moved back to source, destination cleared | Same final world on real Paper through `/world audit piston operation:<id>` then `confirm`; exact-state recheck retained |
@@ -73,6 +81,7 @@ rollback row count is not evidence that the blocks were restored.
 | FAWE ownerless standing player-head note-block sound | Not compared for head sound | Native FAWE wrote one reversible SQLite row; audit restored the original unset sound and left an adjacent head with a different sound untouched. Profiles and unrecognized/custom data are audit-only |
 | Saved chest and player inventory rollback, then audit commit failure | Standalone interruption safeguard, not a CoreProtect behavior comparison | Disposable Paper restart reloaded the saved player data and exact chest slots. Recovery refused changed player contents at confirmation, then finalized the audit without moving items once both endpoints matched |
 | Native full or partial drag from a proved main player slot into one ordinary chest | Not compared for this cursor lifecycle | Actual QUICK_CRAFT packets into multiple slots and normal close restored exact inventories, including a residual of 12 returned to the player. Mixed destinations and an intervening click remained audit-only |
+| Cursor deposit to an ordinary barrel | Standalone storage extension | The same six Paper packet cases passed on a barrel and a single chest. Four successful rollbacks matched all storage slots and preserved the block data. An intervening click prevented capture and a changed slot blocked confirmation. |
 | Direct cursor deposit to a single ordinary chest slot, then normal close | Not compared for this cursor lifecycle | Native left-click placement into empty and matching slots, capacity-limited merge, and one-item right-click placement restored exact slots and residuals. Another gesture stayed audit-only; mutation after preview refused without changing either inventory. |
 | Tamed wolf and cat killed by a player other than the owner | Not compared for this ownership case | Native Paper restored the original owner UUID, name, collar, variant, sitting, health and permitted sound/AI state. Missing XP, wolf armour or owner reassignment during spawn refused without reclaiming rewards |
 | Idle charged and uncharged creepers killed by a player | Not compared for creepers | Native rollback preserved charge, idle fuse, vanilla blast configuration, name, health and AI and reclaimed the exact original gunpowder and XP. It refused an ignited original and removed a replacement primed by a plugin before touching loot. |
@@ -166,7 +175,7 @@ player. The UUID changes. It reclaims the original item and XP entities only;
 picked-up, merged, missing or changed rewards fail closed. Scope is a small set of passive and hostile mobs without passengers,
 conversions, effects or plugin data. Ordinary hostile gear is allowed only
 when every equipped item was observed as a separately accounted original
-drop. Native fixtures include sheep, equipped adult zombies, adult frogs, idle adult pandas and adult tamed horses with empty inventories.
+drop. Native fixtures include sheep, equipped adult zombies, adult frogs, idle adult pandas and adult tamed horses, donkeys and mules with empty inventories and no attached chest.
 Once rewards enter inventory or the XP balance, matching amounts cannot
 identify them. The journal refuses revival even if the total still matches.
 An unresolved restore keeps the world rollback lock and reports its mob IDs.
@@ -181,12 +190,14 @@ before a receipt stays locked.
 
 Use the actual outcome on CoreProtect CE 25.0 to judge parity. Separate behaviour that the reference supports from deliberate safety differences. For example, the sheep test above shows why a safe refusal after collection is documented separately from missing mob capture. Tracking every future use of a collected item is outside this comparison.
 
+STEMCraft already records chat, commands, joins, departures and kicks through its separate audit service when enabled. These logs are outside the world rollback comparison.
+
 ## Cutover workstreams
 
 | Workstream | Remaining limits and differences |
 | --- | --- |
 | Items and inventories | Offline and partially collected death inventories remain read-only. A recorded pickup trail helps investigation but cannot authorise taking identical items from later holders. |
-| World damage | Open overlapping spills, more than two consecutive falls, additional waterlogging and collateral damage, and untested editor block entities remain outside the verified cases. |
+| World damage | Open overlapping spills, more than four consecutive falls, additional waterlogging and collateral damage, and untested editor block entities remain outside the verified cases. |
 | Mob deaths | Pet states, equipment and mob variants have limited coverage. Revival after reward collection is deliberately refused. |
 | Interrupted rollback | Verified saved outcomes can complete their audit. An interruption without evidence remains locked for review. There is no automatic replay. |
 
@@ -211,8 +222,9 @@ The recovery command lists observed block states without replaying or clearing t
 
 Before removing CoreProtect, check which features moderators actually use against
 [CoreProtect's official command reference](https://docs.coreprotect.net/commands/).
-This draft does not make broad entity, inventory, item, communication or session
-history claims and does not import the existing CoreProtect database. Keep the
+Communication and session logging remain in STEMCraft's existing audit service.
+No duplicate logging is required for the world journal. This draft has limited
+entity and inventory coverage and does not import the CoreProtect database. Keep the
 old database and configuration restorable, and verify logging and rollback on
 a disposable copy of the actual production setup before switching.
 

@@ -22,8 +22,8 @@ public final class StemcraftRoofedBasinReference extends JavaPlugin {
     private static final boolean LOWER=Boolean.getBoolean("stem.parity.lower");
     private static final boolean CASCADE=Boolean.getBoolean("stem.parity.cascade");
     private static final boolean STEP=CASCADE || LOWER || Boolean.getBoolean("stem.parity.step");
-    private static final int END=CASCADE ? 10 : 8;
-    private static final int DEPTH=CASCADE ? 2 : STEP ? 1 : 0;
+    private static final int DEPTH=CASCADE ? Integer.getInteger("stem.parity.depth",2) : STEP ? 1 : 0;
+    private static final int END=STEP ? 6+2*DEPTH : 8;
     private World world;
     private WorldJournal journal;
     private JournalStore store;
@@ -92,8 +92,7 @@ public final class StemcraftRoofedBasinReference extends JavaPlugin {
         // Set up two identical channels; the second gets only native bucket pickup after settling.
         for (int z : new int[]{5,10}) {
             for (int x=3;x<=END+1;x++) for (int y=Y-DEPTH-1;y<=Y+1;y++) for (int dz=-1;dz<=1;dz++)
-                world.getBlockAt(x,y,z+dz).setType(dz==0 && (STEP ? (y==Y && x>=4 && x<=6)
-                    || (y==Y-1 && x>=6 && x<=8) || (CASCADE && y==Y-2 && x>=8 && x<=10) : y==Y && x>=4 && x<=8) ? Material.AIR : Material.STONE,false);
+                world.getBlockAt(x,y,z+dz).setType(dz==0 && (STEP ? (y<=Y && y>=Y-DEPTH && x>=4+2*(Y-y) && x<=6+2*(Y-y)) : y==Y && x>=4 && x<=8) ? Material.AIR : Material.STONE,false);
             fill(nms,4,z);
             fill(nms,END,z);
         }
@@ -148,11 +147,15 @@ public final class StemcraftRoofedBasinReference extends JavaPlugin {
                 "Native control has not settled.");
             check(world.getBlockAt(LOWER?4:END,LOWER?Y:Y-DEPTH,5).getBlockData().getAsString().equals("minecraft:water[level=0]"),
                 "The other source changed.");
-            check(shape(5).equals(shape(10)),"Rollback disagreed with independently bucket-drained native control.");
-            if (CASCADE) getLogger().info("STEM_CASCADE_MATCHED_NATIVE_135_CELLS lower="+LOWER);
+            var repaired=shape(5);
+            var nativeControl=shape(10);
+            for (int i=0;i<repaired.size();i++)
+                check(repaired.get(i).equals(nativeControl.get(i)),"Cell "+i+" differs from the native control: "
+                    +repaired.get(i)+" vs "+nativeControl.get(i));
+            if (CASCADE) getLogger().info("STEM_CASCADE_MATCHED_NATIVE_"+shape(5).size()+"_CELLS lower="+LOWER);
             else getLogger().info(LOWER?"STEM_LOWER_REMOVED_UPPER_PRESERVED_ALL_84_CELLS":STEP?"STEM_STEP_BASIN_MATCHED_NATIVE_REMAINING_SOURCE_ALL_84_CELLS":"STEM_ROOFED_BASIN_MATCHED_NATIVE_REMAINING_SOURCE_ALL_63_CELLS");
             done.run();
-        }),100);
+        }),DEPTH>2 ? 300 : 100);
     }
 
     private List<String> shape(int centerZ) {

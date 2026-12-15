@@ -103,10 +103,13 @@ class JournalWaterBasinTest {
         assertThrows(IllegalArgumentException.class,plan::get);
     }
 
-    @Test void threeLevelsMustHaveBothRecordedFallsAndOneOutletPerRun() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints={2,3,4})
+    void eachLevelMustHaveARecordedFallAndOneOutletPerRun(int depth) {
         var pool=new java.util.LinkedHashSet<Cell>();
         var rows=new java.util.HashMap<Cell,JournalStore.Entry>();
-        int[] levels={0,1,2,8,1,2,8,1,0};
+        int[] levels=new int[3*(depth+1)];
+        for (int i=0;i<levels.length-1;i++) levels[i]=i>0 && i%3==0 ? 8 : i%3;
         for (int i=0;i<levels.length;i++) {
             int x=4+2*(i/3)+i%3, y=60-i/3;
             var point=new Cell(WORLD,x,y,1);
@@ -114,7 +117,7 @@ class JournalWaterBasinTest {
             rows.put(point,new JournalStore.Entry(i+1,i+1,WORLD,i+1,"Test","SURVIVAL",
                 levels[i]==0 ? "bucket-empty" : "flow",
                 new JournalStore.Change(x,y,1,AIR,water(levels[i]),null,null,true),
-                i==0 ? A : i==8 ? B : null));
+                i==0 ? A : i==levels.length-1 ? B : null));
         }
         var cells=List.copyOf(pool);
         var roots=List.of(rows.get(cells.getFirst()),rows.get(cells.getLast()));
@@ -122,9 +125,9 @@ class JournalWaterBasinTest {
             c->rows.containsKey(c) ? List.of(rows.get(c)) : List.of(),
             c->rows.containsKey(c) ? rows.get(c).change().after() : AIR);
         var upper=remove.apply(0);
-        assertEquals(7,upper.changes().size());
+        assertEquals(levels.length-2,upper.changes().size());
         assertTrue(upper.changes().contains(new Change(cells.get(3),water(8),AIR)));
-        assertTrue(upper.changes().contains(new Change(cells.get(6),water(8),water(2))));
+        assertTrue(upper.changes().contains(new Change(cells.get(3*depth),water(8),water(2))));
         assertEquals(List.of(new Change(cells.getLast(),water(0),water(2))),remove.apply(1).changes());
         var outlet=new Cell(WORLD,7,58,1);
         pool.add(outlet);

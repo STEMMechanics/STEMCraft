@@ -93,7 +93,8 @@ public final class FaweSkullSoundJournalIntegration extends JavaPlugin {
     private void head(int x,String sound) {
         world.getBlockAt(x,y-1,35).setType(Material.STONE,false);
         var block=world.getBlockAt(x,y,35);
-        block.setType(Boolean.getBoolean("journal.fawe.zombie")?Material.ZOMBIE_HEAD:Material.PLAYER_HEAD,false);
+        block.setType(Material.valueOf(System.getProperty("journal.fawe.head",
+            Boolean.getBoolean("journal.fawe.zombie") ? "ZOMBIE_HEAD" : "PLAYER_HEAD")),false);
         var head=(Skull)block.getState();
         head.setNoteBlockSound(sound==null ? null : NamespacedKey.minecraft(sound));
         if (!head.update(true,false)) throw new AssertionError("seed ownerless head");

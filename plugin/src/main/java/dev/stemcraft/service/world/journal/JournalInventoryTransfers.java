@@ -323,9 +323,9 @@ final class JournalInventoryTransfers {
             || !link.material().cell().world().equals(world.getUID())
             || !link.material().equals(store.playerTransfer(world.getUID(),id))
             || !JournalPlayerTransfer.matchesLive(link.material(),link.session()))
-            throw new IllegalArgumentException("That transfer is not current. Keep the same player online, close their chest, and use a recent verified operation.");
+            throw new IllegalArgumentException("That transfer is not current. Keep the same player online, close the container, and use a recent verified operation.");
         if (newerChestActivity(link.material(),id))
-            throw new IllegalArgumentException("The chest has newer audit activity. This transfer cannot be safely reversed.");
+            throw new IllegalArgumentException("The container has newer audit activity. This transfer cannot be safely reversed.");
         return link;
     }
 

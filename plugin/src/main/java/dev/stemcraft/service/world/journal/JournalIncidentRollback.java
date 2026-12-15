@@ -16,8 +16,6 @@ import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.*;
 /** Undo whole, verified fire or vine incidents. Never regenerate items or run block physics. */
 final class JournalIncidentRollback implements JournalRollbackExecutor.WorldAccess {
     private static final Pattern FIRE_AGE=Pattern.compile("\\bage=[0-9]+,?");
-    private static final Pattern BURNABLE_LOG=Pattern.compile(
-        "minecraft:(?:stripped_)?(?:oak|spruce|birch|jungle|acacia|dark_oak|mangrove|cherry|pale_oak)_log\\[axis=[xyz]\\]");
     private final World world;
     private final JournalIncidentOrigins.Kind kind;
 
@@ -32,9 +30,16 @@ final class JournalIncidentRollback implements JournalRollbackExecutor.WorldAcce
         return action.startsWith("fire-") || action.startsWith("vine-");
     }
 
-    // Restore orientation exactly, and only for listed vanilla logs with no other properties.
+    // Match the complete captured state, including colour, slab half and log axis.
     private static boolean fireRestorable(String data) {
-        return JournalPlacementRollback.isPlain(data) || BURNABLE_LOG.matcher(data).matches();
+        if (JournalPlacementRollback.isPlain(data)) return true;
+        if (!JournalBuildingBlocks.supported(data) || data.startsWith("minecraft:crimson_")
+            || data.startsWith("minecraft:warped_")) return false;
+        return data.endsWith("_wool") || data.endsWith("_planks") || data.contains("_log[")
+            || data.contains("_wood[") || data.startsWith("minecraft:bamboo_")
+            || data.startsWith("minecraft:stripped_bamboo_") || data.startsWith("minecraft:hay_block[")
+            || data.equals("minecraft:bookshelf")
+            || data.contains("_slab[") && JournalBuildingBlocks.supported(data.substring(0,data.indexOf("_slab["))+"_planks");
     }
 
     private static boolean validTransition(JournalIncidentOrigins.Kind kind,String action,String before,String after) {

@@ -13,7 +13,9 @@ public final class CoreProtectMobRevivalReference extends JavaPlugin implements 
     private static final boolean COLLECT=Boolean.getBoolean("journal.mob.collected");
     private World world;
     private Animals victim;
-    private static final boolean HORSE=Boolean.getBoolean("journal.mob.horse");
+    private static final boolean DONKEY=Boolean.getBoolean("journal.mob.donkey");
+    private static final boolean MULE=Boolean.getBoolean("journal.mob.mule");
+    private static final boolean HORSE=DONKEY || MULE || Boolean.getBoolean("journal.mob.horse");
     private EntitySnapshot alive;
     private final List<UUID> observedDrops=new ArrayList<>();
     private int loot, xp;
@@ -41,10 +43,13 @@ public final class CoreProtectMobRevivalReference extends JavaPlugin implements 
         if (COLLECT) { level.addNewPlayer(nms); nms.setNoGravity(true); }
         var at=new Location(world,6.5,200,6.5);
         if (HORSE) {
-            victim=world.spawn(at,Horse.class,c->{
+            Class<? extends AbstractHorse> type=DONKEY ? Donkey.class : MULE ? Mule.class : Horse.class;
+            victim=world.spawn(at,type,c->{
                 c.setAdult(); c.setAgeLock(true); c.setOwner(attacker);
                 c.customName(net.kyori.adventure.text.Component.text("Clover"));
-                c.setAI(false); c.setHealth(4); c.setColor(Horse.Color.CHESTNUT); c.setStyle(Horse.Style.WHITE_DOTS);
+                c.setAI(false); c.setHealth(4); if (c instanceof Horse horse) {
+                    horse.setColor(Horse.Color.CHESTNUT); horse.setStyle(Horse.Style.WHITE_DOTS);
+                }
                 c.setJumpStrength(0.72);
             });
         } else victim=world.spawn(at,Sheep.class,c->{c.customName(net.kyori.adventure.text.Component.text("Clover")); c.setAI(false); c.setHealth(4); c.setColor(DyeColor.RED);});
@@ -72,17 +77,17 @@ public final class CoreProtectMobRevivalReference extends JavaPlugin implements 
                     .map(e->(Animals)e).toList();
                 require(restored.size()==1,"CoreProtect did not restore exactly one animal");
                 var result=restored.getFirst();
-                if(result instanceof Horse horse)
+                if(result instanceof AbstractHorse horse)
                     getLogger().info("CP_HORSE_OWNER_MATCH="+attacker.getUniqueId().equals(horse.getOwnerUniqueId())
-                        +" style="+horse.getStyle()+" jump="+horse.getJumpStrength()+" ageLock="+horse.getAgeLock());
+                        +" species="+horse.getType()+" style="+(horse instanceof Horse h ? h.getStyle() : null)+" jump="+horse.getJumpStrength()+" ageLock="+horse.getAgeLock());
                 getLogger().info("CP_MOB_REVIVAL_NATIVE_REFERENCE name="+result.customName()+" hp="+result.getHealth()
-                    +" colour="+(result instanceof Horse horse ? horse.getColor() : ((Sheep)result).getColor())+" AI="+result.hasAI()
+                    +" colour="+(result instanceof Horse horse ? horse.getColor() : result instanceof Sheep sheep ? sheep.getColor() : null)+" AI="+result.hasAI()
                     +" startingDrops="+items.size()+" startingOrbs="+orbs.size()+" originalDropsRemaining="+items.stream().filter(i->Bukkit.getEntity(i)!=null).count()
                     +" originalOrbsRemaining="+orbs.stream().filter(Entity::isValid).count());
                 if (COLLECT) getLogger().info("CP_COLLECT_AFTER "+attacker.getInventory().getItem(2)+" XP="+attacker.getTotalExperience());
                 server.getPlayerList().getPlayersByUUID().remove(player); con.channel.close();
                 Bukkit.shutdown();
-            }),100);
+            }),DONKEY || MULE ? 300 : 100);
         }),155);
     }
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)

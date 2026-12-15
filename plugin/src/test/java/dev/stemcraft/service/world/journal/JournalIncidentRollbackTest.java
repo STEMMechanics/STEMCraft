@@ -36,6 +36,16 @@ class JournalIncidentRollbackTest {
         }
     }
 
+    @Test void burnedColoursAndDryWoodSlabsRetainTheirState() {
+        for (String fuel:List.of("minecraft:orange_wool","minecraft:bookshelf",
+            "minecraft:oak_slab[type=top,waterlogged=false]")) {
+            var rows=List.of(row(1,ROOT,"fire-root",AIR,FIRE0,CAUSE),row(2,CHILD,"fire-burn",fuel,AIR,CAUSE));
+            var live=Map.of(ROOT,FIRE9,CHILD,AIR);
+            var plan=JournalIncidentRollback.plan(FIRE,CAUSE,live.keySet(),rows,rows,live::get);
+            assertEquals(new Change(CHILD,AIR,fuel),plan.changes().getLast());
+        }
+    }
+
     @Test void exactVineFacesAndNaturalGrowthUseOneTree() {
         var extra="minecraft:vine[east=true,north=true]";
         var rows=List.of(row(1,ROOT,"vine-root",AIR,VINE,CAUSE),row(2,CHILD,"vine-spread",AIR,VINE,CAUSE),

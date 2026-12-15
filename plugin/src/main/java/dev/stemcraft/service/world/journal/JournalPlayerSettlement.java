@@ -13,7 +13,7 @@ import java.util.UUID;
 import static dev.stemcraft.service.world.journal.JournalPlayerTransfer.Transfer;
 import static dev.stemcraft.service.world.journal.JournalRollbackPlanner.Cell;
 
-/** Settles a confirmed chest transfer's audit without writing either inventory again. */
+/** Settles a confirmed container transfer's audit without writing either inventory again. */
 final class JournalPlayerSettlement implements JournalPlayerTransfer.DurableIntent {
     private static final String TABLE="world_journal_recovery_player_receipt";
     record Receipt(UUID intent,UUID world,long time,UUID subject,String storage,String actor,UUID admin,String mode) {}
@@ -70,7 +70,7 @@ final class JournalPlayerSettlement implements JournalPlayerTransfer.DurableInte
     static Candidate preview(STEMCraftAPI api,JournalStore store,World world) {
         var recovery=store.recovery(world.getUID());
         if (recovery==null || recovery.player()==null || recovery.drops()!=0 || (recovery.cells().isEmpty() || recovery.cells().size()>2))
-            throw new IllegalArgumentException("No supported player and chest recovery.");
+            throw new IllegalArgumentException("No supported player and container recovery.");
         var proof=new Receipt[1];
         if (!api.database().transaction(c->proof[0]=read(c,world.getUID())))
             throw new IllegalStateException("Could not read the inventory receipt. Recovery stays locked.");
@@ -89,22 +89,26 @@ final class JournalPlayerSettlement implements JournalPlayerTransfer.DurableInte
         var access=new JournalPlacementRollback(world);
         for (var row:rows) {
             if (!world.isChunkLoaded(row.x()>>4,row.z()>>4) || row.y()<world.getMinHeight() || row.y()>=world.getMaxHeight())
-                throw new IllegalArgumentException("The original chest is not loaded.");
-            if (!row.replacement().equals(access.read(cell(world,row))))
-                throw new IllegalArgumentException("The chest inventory differs from its saved result.");
+                throw new IllegalArgumentException("The original container is not loaded.");
+            var live=access.read(cell(world,row));
+            if (rows.size()==1 && live!=null
+                && world.getBlockAt(row.x(),row.y(),row.z()).getState() instanceof org.bukkit.block.Barrel barrel)
+                live=JournalInventoryState.encode(JournalPlayerTransfer.closedData(barrel),JournalInventoryState.decode(live).items());
+            if (!row.replacement().equals(live))
+                throw new IllegalArgumentException("The container inventory differs from its saved result.");
         }
         var first=rows.getFirst();
         if (rows.size()==1) {
-            if (!(world.getBlockAt(first.x(),first.y(),first.z()).getState() instanceof org.bukkit.block.Chest chest)
-                || !JournalEmptyChest.ordinary(chest) || !chest.getBlockInventory().getViewers().isEmpty())
-                throw new IllegalArgumentException("The single chest changed or somebody has it open.");
+            if (!(world.getBlockAt(first.x(),first.y(),first.z()).getState() instanceof org.bukkit.block.Container chest)
+                || !JournalPlayerTransfer.ordinaryStorage(chest) || !chest.getInventory().getViewers().isEmpty())
+                throw new IllegalArgumentException("The storage block changed or somebody has it open.");
         } else if (rows.size()==2) {
             var second=rows.getLast();
             var pair=pair(world,first,second);
             if (pair==null) pair=pair(world,second,first); // Recovery rows are stored in coordinate order.
             if (pair==null || !pair.viewersAre(java.util.Set.of()))
                 throw new IllegalArgumentException("The double chest changed or somebody has it open.");
-        } else throw new IllegalArgumentException("Unsupported number of physical chest positions.");
+        } else throw new IllegalArgumentException("Unsupported number of physical storage positions.");
     }
 
     private static Cell cell(World world,JournalStore.RecoveryCell row) {

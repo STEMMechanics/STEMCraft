@@ -34,6 +34,17 @@ class JournalPistonRollbackTest {
         assertThrows(IllegalArgumentException.class,() -> JournalPistonRollback.plan(WORLD,rows,later,retracted::get));
     }
 
+    @Test void trackedPayloadRequiresAnExactSafeDestination() {
+        for (String source:List.of("minecraft:oak_log[axis=z]","minecraft:blue_wool","minecraft:crying_obsidian",
+            "minecraft:barrel[facing=north,open=false]","minecraft:oak_slab[type=top,waterlogged=true]")) {
+            var rows=List.of(row(1,1,"piston-extend",4,REST,ON,true),row(2,1,"piston-extend",5,source,HEAD,true),
+                row(3,1,"piston-extend",6,AIR,source,true));
+            boolean accepted=source.equals("minecraft:oak_log[axis=z]") || source.equals("minecraft:blue_wool");
+            assertEquals(accepted,JournalPistonRollback.canCapture(WORLD,
+                rows.stream().map(JournalStore.Entry::change).toList(),1,true),source);
+        }
+    }
+
     @Test void refusesMissingGeometryAndRejectsPayloadWithInventoriesOrUnsupportedPhysics() {
         var rows=List.of(row(1,1,"piston-extend",4,REST,ON,true),row(2,1,"piston-extend",5,"minecraft:gravel",HEAD,true),
             row(3,1,"piston-extend",6,AIR,"minecraft:gravel",true));

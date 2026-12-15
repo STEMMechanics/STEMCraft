@@ -16,6 +16,7 @@ public final class CoreProtectDamageReference extends JavaPlugin {
             scene=new DamageScene(world);
             centre=scene.centre();
             scene.damage();
+            getLogger().info("CP_DAMAGE_DESTROYED "+scene.destroyed());
             Bukkit.getScheduler().runTaskLater(this,()->step(()->{scene.snapshot();apply(true);}),160);
         }),40);
     }
