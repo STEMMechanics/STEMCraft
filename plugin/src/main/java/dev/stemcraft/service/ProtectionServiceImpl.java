@@ -7,6 +7,8 @@ import dev.stemcraft.api.service.protection.ProtectionRule;
 import dev.stemcraft.api.service.protection.ProtectionService;
 import dev.stemcraft.api.service.protection.ProtectionType;
 import org.bukkit.GameMode;
+import org.bukkit.NamespacedKey;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.entity.EntityDamageEvent;
@@ -17,12 +19,16 @@ import java.time.Duration;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiPredicate;
+import java.util.logging.Level;
 
 public class ProtectionServiceImpl extends BaseService implements ProtectionService {
     private final Map<UUID, EnumMap<ProtectionType, Long>> protectionUntil = new ConcurrentHashMap<>();
     private final Map<String, ProtectionRule> rules = new LinkedHashMap<>();
+    private final Map<NamespacedKey, BiPredicate<Player, Entity>> creativeEntityExemptions = new LinkedHashMap<>();
 
     public ProtectionServiceImpl(STEMCraft plugin, STEMCraftAPI api) {
         super(plugin, api);
@@ -39,6 +45,11 @@ public class ProtectionServiceImpl extends BaseService implements ProtectionServ
                 event.setCancelled(true);
             }
         }, EventPriority.HIGHEST, false);
+    }
+
+    @Override
+    public void onDisable() {
+        creativeEntityExemptions.clear();
     }
 
     @Override
@@ -102,6 +113,31 @@ public class ProtectionServiceImpl extends BaseService implements ProtectionServ
     @Override
     public void unregisterRule(@NotNull String id) {
         rules.remove(id);
+    }
+
+    @Override
+    public void registerCreativeEntityInteractionExemption(@NotNull NamespacedKey id,
+            @NotNull BiPredicate<Player, Entity> exemption) {
+        creativeEntityExemptions.put(Objects.requireNonNull(id), Objects.requireNonNull(exemption));
+    }
+
+    @Override
+    public void unregisterCreativeEntityInteractionExemption(@NotNull NamespacedKey id) {
+        creativeEntityExemptions.remove(id);
+    }
+
+    @Override
+    public boolean isCreativeEntityInteractionExempt(@NotNull Player player, @NotNull Entity target) {
+        for (var entry : creativeEntityExemptions.entrySet()) {
+            try {
+                if (entry.getValue().test(player, target)) return true;
+            } catch (RuntimeException failure) {
+                // A faulty provider cannot authorize an interaction.
+                plugin.getLogger().log(Level.WARNING, "Creative interaction exemption failed: " + entry.getKey(), failure);
+                return false;
+            }
+        }
+        return false;
     }
 
     private void clearAll(@NotNull Player player) {

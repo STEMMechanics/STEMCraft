@@ -51,6 +51,7 @@ State flags accept <code>allow</code>, <code>deny</code>, or <code>unset</code> 
 | <code>block-break</code> | Blocks block breaking |
 | <code>block-place</code> | Blocks block placement |
 | <code>use</code> | Blocks block and entity interaction |
+| <code>entity-use</code> | Blocks right-clicking entities inside the target |
 | <code>chest-access</code> | Blocks access to shared containers, not the player’s personal inventory or Creative menu |
 | <code>item-drop</code> | Blocks players dropping items |
 | <code>item-pickup</code> | Blocks players picking up dropped items |
@@ -80,5 +81,11 @@ To stop natural spawns in a workshop region but still let players with existing 
 ```
 
 The more specific spawn reason takes precedence over <code>mob-spawning</code> within the same target. In overlaps, normal source and region priority still apply first. Other spawns (for example eggs, spawners and plugin API calls marked <code>CUSTOM</code>) continue using <code>mob-spawning</code>. These flags do not grant command permissions or bypass an existing world or plugin restriction.
+
+To allow Creative participants to right-click villagers or NPCs without giving them a permission, use <code>/region flag workshop entity-use allow</code>. The player and entity must both be at locations where this flag resolves to <code>allow</code>. This lifts only STEMCraft's Creative entity-use restriction: region <code>use</code> rules, build restrictions, mode boundaries, and other plugins can still deny the click. It does not grant chest access, item drops, or any LuckPerms permission. Set it to <code>unset</code> to remove the local exception.
+
+### Creative interaction API
+
+Regions registers its exception through <code>api.protections()</code>, the same API available to minigames and other plugins. Register a namespaced predicate with <code>registerCreativeEntityInteractionExemption(key, (player, target) -&gt; ...)</code>. Evaluate your own game or location rules for each click and unregister the key when your feature disables. Returning <code>true</code> skips only the Creative entity-interaction restriction; it never uncancels an event or changes a player's permissions.
 
 For a creative workshop, set <code>game-mode creative</code>, <code>item-drop deny</code>, <code>item-pickup deny</code>, and <code>chest-access deny</code>. Set <code>build allow</code> as needed for building activities. The separate game-mode inventory profile prevents creative inventory changes from becoming survival inventory changes.

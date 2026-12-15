@@ -18,6 +18,7 @@ import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
+import org.bukkit.NamespacedKey;
 import org.bukkit.WeatherType;
 import org.bukkit.World;
 import org.bukkit.command.CommandSender;
@@ -69,6 +70,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -80,16 +82,19 @@ import java.util.regex.Pattern;
 public final class RegionsFeature extends BaseFeature {
     private static final String ADMIN_PERMISSION = "stemcraft.region.admin";
     private static final String CREATE_PERMISSION = "stemcraft.region.create";
+    private static final String ENTITY_USE = "entity-use";
+    private static final NamespacedKey CREATIVE_ENTITY_EXEMPTION = Objects.requireNonNull(
+        NamespacedKey.fromString("stemcraft:region-entity-use"));
     private static final Pattern ID_PATTERN = Pattern.compile("^[a-z0-9][a-z0-9_.-]{0,39}$");
     private static final Pattern AREA_TYPE_PATTERN = Pattern.compile("^[a-z0-9][a-z0-9-]{0,63}$");
     private static final List<String> FLAGS = List.of(
-        "build", "block-break", "block-place", "use", "chest-access", "pvp",
+        "build", "block-break", "block-place", "use", ENTITY_USE, "chest-access", "pvp",
         "mob-spawning", "natural-spawning", "command-spawning", "damage-animals", "entry", "fall-damage", "fire-spread",
         "tnt", "creeper-explosion", "other-explosion", "item-drop", "item-pickup",
         "game-mode", "weather-lock", "time-lock"
     );
     private static final Set<String> STATE_FLAGS = Set.of(
-        "build", "block-break", "block-place", "use", "chest-access", "pvp",
+        "build", "block-break", "block-place", "use", ENTITY_USE, "chest-access", "pvp",
         "mob-spawning", "natural-spawning", "command-spawning", "damage-animals", "entry", "fall-damage", "fire-spread",
         "tnt", "creeper-explosion", "other-explosion", "item-drop", "item-pickup"
     );
@@ -161,6 +166,7 @@ public final class RegionsFeature extends BaseFeature {
         registerTabCompletion(this::namedAreas);
         registerCommand();
         registerProtectionEvents();
+        registerCreativeEntityExemption();
         if (Bukkit.getPluginManager().getPlugin("WorldEdit") != null
                 || Bukkit.getPluginManager().getPlugin("FastAsyncWorldEdit") != null) {
             worldEditModeProtection = new WorldEditModeProtection(this);
@@ -189,6 +195,7 @@ public final class RegionsFeature extends BaseFeature {
 
     @Override
     public void onDisable() {
+        api.protections().unregisterCreativeEntityInteractionExemption(CREATIVE_ENTITY_EXEMPTION);
         if (worldEditModeProtection != null) {
             worldEditModeProtection.close();
             worldEditModeProtection = null;
@@ -944,6 +951,16 @@ public final class RegionsFeature extends BaseFeature {
         return flag == null ? "" : flag.toLowerCase(Locale.ROOT).replace('_', '-');
     }
 
+    void registerCreativeEntityExemption() {
+        api.protections().registerCreativeEntityInteractionExemption(CREATIVE_ENTITY_EXEMPTION, (player, entity) -> {
+            Location origin = player.getLocation();
+            Location target = entity.getLocation();
+            return origin.getWorld() != null && origin.getWorld().equals(target.getWorld())
+                && "allow".equals(effectiveValue(origin, ENTITY_USE))
+                && "allow".equals(effectiveValue(target, ENTITY_USE));
+        });
+    }
+
     void registerProtectionEvents() {
         listen(BlockBreakEvent.class, event -> {
             Location target = event.getBlock().getLocation();
@@ -978,7 +995,9 @@ public final class RegionsFeature extends BaseFeature {
         }, EventPriority.HIGH, true);
         listen(PlayerInteractEntityEvent.class, event -> {
             Location location = event.getRightClicked().getLocation();
-            if (crossesEditBoundary(event.getPlayer(), location) || denied(location, event.getPlayer(), "use", "build"))
+            if (crossesEditBoundary(event.getPlayer(), location)
+                || denied(location, event.getPlayer(), "use", "build")
+                || denied(location, event.getPlayer(), ENTITY_USE, null))
                 event.setCancelled(true);
         }, EventPriority.HIGH, true);
         listen(PlayerBucketFillEvent.class, event -> {

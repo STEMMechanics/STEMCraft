@@ -106,10 +106,11 @@ class AreaChatCommandTest {
             for (String target : List.of("area:" + uuid, "area:id:structure:" + uuid, "area:name:santas-village",
                     "area:type:village", "~", "manual-region")) {
                 var flags = tab(region, player, "flag " + target + " ");
-                assertTrue(flags.containsAll(Set.of("game-mode", "weather-lock", "item-drop")));
+                assertTrue(flags.containsAll(Set.of("game-mode", "weather-lock", "item-drop", "entity-use")));
                 assertFalse(flags.contains("gamemode"));
                 assertFalse(flags.contains("weather"));
                 assertEquals(Set.of("allow", "deny", "unset"), tab(region, player, "flag " + target + " item_drop "));
+                assertEquals(Set.of("allow", "deny", "unset"), tab(region, player, "flag " + target + " entity-use "));
                 assertEquals(Set.of("survival", "creative", "adventure", "spectator", "unset"),
                     tab(region, player, "flag " + target + " game-mode "));
                 assertEquals(Set.of("clear", "rain", "snow", "unset"), tab(region, player, "flag " + target + " weather-lock "));
