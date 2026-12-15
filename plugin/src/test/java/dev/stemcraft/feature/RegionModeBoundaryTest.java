@@ -14,6 +14,7 @@ import org.bukkit.event.Event;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.event.player.PlayerInteractEvent;
@@ -140,6 +141,32 @@ class RegionModeBoundaryTest {
         assertTrue(captured.allows(9, 65, 0));
         assertFalse(captured.allows(10, 65, 0));
         assertFalse(captured.allows(at(10)));
+    }
+
+    @Test
+    void spawnPolicyAllowsSummonsWithoutLettingNaturalOrCustomMobsThrough() throws Exception {
+        var workshop = new NamedRegions.Area("structure:workshop", "survival", "structure", "village", "Workshop",
+            0, 60, 0, 9, 70, 0, true, 0L, true);
+        when(named.areasAt(any())).thenAnswer(call -> workshop.contains(call.getArgument(0))
+            ? List.of(workshop) : List.of());
+        var flags = modeMap("areaFlags");
+        flags.put(workshop.id(), Map.of("mob-spawning", "deny", "natural-spawning", "deny", "command-spawning", "allow"));
+
+        checkSpawn(CreatureSpawnEvent.SpawnReason.NATURAL, 5, true);
+        checkSpawn(CreatureSpawnEvent.SpawnReason.COMMAND, 5, false);
+        checkSpawn(CreatureSpawnEvent.SpawnReason.CUSTOM, 5, true);
+        checkSpawn(CreatureSpawnEvent.SpawnReason.NATURAL, 10, false);
+
+        flags.put(workshop.id(), Map.of("mob-spawning", "deny"));
+        checkSpawn(CreatureSpawnEvent.SpawnReason.COMMAND, 5, true);
+    }
+
+    private void checkSpawn(CreatureSpawnEvent.SpawnReason reason, int x, boolean cancelled) {
+        var spawn = mock(CreatureSpawnEvent.class);
+        when(spawn.getLocation()).thenReturn(at(x));
+        when(spawn.getSpawnReason()).thenReturn(reason);
+        fire(CreatureSpawnEvent.class, spawn);
+        verify(spawn, times(cancelled ? 1 : 0)).setCancelled(true);
     }
 
     private void where(int x, GameMode mode) {
