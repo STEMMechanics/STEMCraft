@@ -52,6 +52,8 @@ import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.event.world.WorldLoadEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.PlayerInventory;
@@ -82,13 +84,13 @@ public final class RegionsFeature extends BaseFeature {
     private static final Pattern AREA_TYPE_PATTERN = Pattern.compile("^[a-z0-9][a-z0-9-]{0,63}$");
     private static final List<String> FLAGS = List.of(
         "build", "block-break", "block-place", "use", "chest-access", "pvp",
-        "mob-spawning", "damage-animals", "entry", "fall-damage", "fire-spread",
+        "mob-spawning", "natural-spawning", "command-spawning", "damage-animals", "entry", "fall-damage", "fire-spread",
         "tnt", "creeper-explosion", "other-explosion", "item-drop", "item-pickup",
-        "game-mode", "weather-lock"
+        "game-mode", "weather-lock", "time-lock"
     );
     private static final Set<String> STATE_FLAGS = Set.of(
         "build", "block-break", "block-place", "use", "chest-access", "pvp",
-        "mob-spawning", "damage-animals", "entry", "fall-damage", "fire-spread",
+        "mob-spawning", "natural-spawning", "command-spawning", "damage-animals", "entry", "fall-damage", "fire-spread",
         "tnt", "creeper-explosion", "other-explosion", "item-drop", "item-pickup"
     );
     private static final List<String> WEATHER_VALUES = List.of("clear", "rain", "snow");
@@ -129,6 +131,7 @@ public final class RegionsFeature extends BaseFeature {
     private final Map<UUID, RegionSession> playerSessions = new HashMap<>();
     private final Set<UUID> applyingGameMode = new HashSet<>();
     private final Set<UUID> weatherLockedPlayers = new HashSet<>();
+    private final RegionTimeLock regionTime = new RegionTimeLock();
     private final Map<UUID, WeatherType> appliedWeather = new HashMap<>();
     private final List<Listener> listeners = new ArrayList<>();
     private final List<Permission> permissions = new ArrayList<>();
@@ -165,7 +168,10 @@ public final class RegionsFeature extends BaseFeature {
         }
         listen(WorldLoadEvent.class, event -> attachWorld(event.getWorld()), EventPriority.NORMAL, true);
         listen(PlayerJoinEvent.class, event -> api.tasks().runLater(1L, () -> updatePlayerContext(event.getPlayer())), EventPriority.MONITOR, true);
-        listen(PlayerQuitEvent.class, event -> clearPlayerWeather(event.getPlayer()), EventPriority.MONITOR, true);
+        listen(PlayerQuitEvent.class, event -> {
+            clearPlayerWeather(event.getPlayer());
+            regionTime.clear(event.getPlayer());
+        }, EventPriority.MONITOR, true);
         listen(PlayerChangedWorldEvent.class, event -> api.tasks().runLater(1L, () -> updatePlayerContext(event.getPlayer())), EventPriority.MONITOR, true);
         listen(PlayerGameModeChangeEvent.class, event -> {
             if (!applyingGameMode.contains(event.getPlayer().getUniqueId()) && !event.isCancelled())
@@ -196,6 +202,7 @@ public final class RegionsFeature extends BaseFeature {
         for (Player player : Bukkit.getOnlinePlayers()) {
             restorePlayerGameMode(player);
             clearPlayerWeather(player);
+            regionTime.clear(player);
         }
         permissions.forEach(Bukkit.getPluginManager()::removePermission);
         permissions.clear();
@@ -376,6 +383,7 @@ public final class RegionsFeature extends BaseFeature {
         return switch (flag) {
             case "game-mode" -> List.of("survival", "creative", "adventure", "spectator", "unset");
             case "weather-lock" -> List.of("clear", "rain", "snow", "unset");
+            case "time-lock" -> List.of("day", "noon", "night", "midnight", "unset");
             default -> List.of();
         };
     }
@@ -392,28 +400,24 @@ public final class RegionsFeature extends BaseFeature {
             .ignoreArg(1) // Preserve area:id:... and area:type:... targets.
             .ignoreArg(2) // Preserve negative priorities as numbers, not command flags.
             .description("Create SCRegion protections and set region or area flags.")
-            .usage("/region <create|update|remove|list|info|here|flag|flags|priority|gamemode|weather|select|help>");
-        for (String action : List.of("create", "define", "claim", "here", "help"))
+            .usage("/region <list|here|info|flags|flag|create|update|priority|select|remove|help>");
+        for (String action : List.of("create", "here", "help"))
             builder.tabCompletion(action);
-        for (String action : List.of("update", "redefine", "remove", "delete", "priority", "select", "sel"))
+        for (String action : List.of("update", "remove", "priority", "select"))
             builder.tabCompletion(action, "{managed-region}");
-        for (String action : List.of("info", "flags", "flag", "gamemode", "game-mode", "weather", "weather-lock"))
+        for (String action : List.of("info", "flags", "flag"))
             builder.tabCompletion(action, "{managed-region-target}");
         return builder.tabCompletion("list", "{managed-region-page}")
             // Do not require a target to be in the suggestion list; exact IDs, explicit selectors
             // and current-location targets can all be entered directly.
             .tabCompletion("flag", "", "{managed-region-flag}")
             .tabCompletion("flag", "", "", "{managed-region-flag-value:$2}")
-            .tabCompletion("gamemode", "", "{managed-region-flag-value:game-mode}")
-            .tabCompletion("game-mode", "", "{managed-region-flag-value:game-mode}")
-            .tabCompletion("weather", "", "{managed-region-flag-value:weather-lock}")
-            .tabCompletion("weather-lock", "", "{managed-region-flag-value:weather-lock}")
             .tabCompletion("priority", "", "0")
             .tabCompletion("priority", "", "10")
             .tabCompletion("priority", "", "100");
     }
 
-    private void execute(CommandContext ctx) {
+    void execute(CommandContext ctx) {
         String action = ctx.getArg(0, "help").toLowerCase(Locale.ROOT);
         switch (action) {
             case "create", "define", "claim" -> create(ctx);
@@ -488,9 +492,12 @@ public final class RegionsFeature extends BaseFeature {
 
     private void showList(CommandContext ctx) {
         List<ManagedRegion> found = regions.values().stream().sorted(Comparator.comparing(region -> region.id)).toList();
-        if (found.isEmpty()) ctx.returnInfo("No player regions have been defined.");
+        if (found.isEmpty()) {
+            renderMenu(ctx, "Player regions", "region list", 1,
+                List.of(Component.text("No player regions.", NamedTextColor.GRAY)));
+            return;
+        }
         int page = ChatMenuUtil.getPageFromArgs(ctx.args(), 1, 1);
-        page = Math.min(page, Math.max(1, (found.size() + 7) / 8));
         ChatMenuUtil.render(ctx.getSender(), "Player regions", "region list", page, found.size(),
             (start, count, interactive) -> {
                 List<Component> rows = new ArrayList<>();
@@ -498,10 +505,12 @@ public final class RegionsFeature extends BaseFeature {
                     ManagedRegion region = found.get(i);
                     Component row = Component.text(region.id, NamedTextColor.GOLD)
                         .append(Component.text(" — " + region.worldName + " — priority " + region.priority, NamedTextColor.GRAY));
-                    if (interactive) row = row.append(Component.text(" "))
-                        .append(link("[Info]", ClickEvent.runCommand("/region info " + region.id), "View this region"))
-                        .append(Component.text(" "))
-                        .append(link("[Select]", ClickEvent.runCommand("/region select " + region.id), "Load its bounds into WorldEdit"));
+                    if (interactive) {
+                        row = row.append(Component.space())
+                            .append(link("[Info]", ClickEvent.runCommand("/region info " + region.id), "View this region"));
+                        if (isAdmin(ctx.getSender())) row = row.append(Component.space())
+                            .append(link("[Select]", ClickEvent.runCommand("/region select " + region.id), "Select its bounds in WorldEdit"));
+                    }
                     rows.add(row);
                 }
                 return rows;
@@ -514,35 +523,38 @@ public final class RegionsFeature extends BaseFeature {
             ctx.returnError("No region or area found for that target.");
             return;
         }
+        String token = targetLabelForCommand(target);
         String world = target.isManualRegion() ? target.region.worldName : areaWorld(target.areaId);
         String geometry = target.isManualRegion() ? bounds(target.region.geometry) : areaBounds(target.areaId);
-        Map<String, String> flags = readTargetFlags(target);
-        String title = target.isSpecificArea()
-            ? "Area: " + target.label + " [" + areaIdentifierLabel(target.areaId) + "]"
-            : "Region: " + target.label;
-        ChatMenuUtil.render(ctx.getSender(), Component.text(title, NamedTextColor.AQUA),
-            "region info " + targetLabelForCommand(target), 1, 5, (start, count, interactive) -> {
-                List<Component> lines = new ArrayList<>();
-                lines.add(Component.text("World: " + (world == null ? "all worlds" : world), NamedTextColor.GRAY));
-                if (geometry != null) lines.add(Component.text("Bounds: " + geometry, NamedTextColor.GRAY));
-                lines.add(Component.text("Priority: " + (target.isManualRegion() ? target.region.priority : "area default"), NamedTextColor.GRAY));
-                lines.add(Component.text("Flags: " + formatFlags(flags), NamedTextColor.GRAY));
-                if (interactive && canManage(ctx.getSender(), target)) {
-                    String token = targetLabelForCommand(target);
-                    Component actions = Component.text("Actions: ", NamedTextColor.GRAY)
-                        .append(link("[Set flag]", ClickEvent.suggestCommand("/region flag " + token + " "), "Choose a flag and value"));
-                    if (target.isManualRegion()) {
-                        actions = actions.append(Component.text(" "))
-                            .append(link("[Update bounds]", ClickEvent.suggestCommand("/region update " + target.region.id), "Select new bounds in WorldEdit first"));
-                    } else if (target.isSpecificArea() && dev.stemcraft.permission.PlayerCommandAccess.namedRegion(
-                        ctx.getSender(), List.of("rename"))) {
-                        actions = actions.append(Component.text(" "))
-                            .append(link("[Rename]", ClickEvent.suggestCommand("/area rename " + target.areaId + " "), "Enter a new display name"));
-                    }
-                    lines.add(actions);
-                } else lines.add(Component.empty());
-                return lines;
-            }, "Unknown region or area.");
+        int flagCount = readTargetFlags(target).size();
+        List<Component> rows = new ArrayList<>();
+        Component name = Component.text(target.label, NamedTextColor.GOLD);
+        if (target.isSpecificArea()) name = name.hoverEvent(HoverEvent.showText(Component.text("ID: " + target.areaId)));
+        rows.add(name);
+        if (world != null) rows.add(Component.text("World: " + world, NamedTextColor.GRAY));
+        if (geometry != null) rows.add(Component.text("Bounds: " + geometry, NamedTextColor.GRAY));
+        if (target.isManualRegion()) rows.add(Component.text("Priority: " + target.region.priority, NamedTextColor.GRAY));
+        Component flags = Component.text("Flags set: " + flagCount, NamedTextColor.GRAY);
+        if (ctx.isPlayer()) flags = flags.append(Component.space())
+            .append(link("[Flags]", ClickEvent.runCommand("/region flags " + token), "View or edit flags"));
+        rows.add(flags);
+        if (ctx.isPlayer() && canManage(ctx.getSender(), target)) {
+            Component actions = link("[Set flag]", ClickEvent.suggestCommand("/region flag " + token + " "), "Choose a flag and value");
+            if (target.isManualRegion()) {
+                actions = actions.append(Component.space())
+                    .append(link("[Select]", ClickEvent.runCommand("/region select " + token), "Select its bounds in WorldEdit"))
+                    .append(Component.space())
+                    .append(link("[Update]", ClickEvent.suggestCommand("/region update " + token), "Use your WorldEdit selection"))
+                    .append(Component.space())
+                    .append(link("[Priority]", ClickEvent.suggestCommand("/region priority " + token + " "), "Set overlap priority"));
+            } else if (target.isSpecificArea() && dev.stemcraft.permission.PlayerCommandAccess.namedRegion(
+                ctx.getSender(), List.of("rename"))) {
+                actions = actions.append(Component.space())
+                    .append(link("[Rename]", ClickEvent.suggestCommand("/area rename " + target.areaId + " "), "Enter a name"));
+            }
+            rows.add(actions);
+        }
+        renderMenu(ctx, "Region info", "region info " + token, 1, rows);
     }
 
     private void showCurrentContext(CommandContext ctx) {
@@ -557,47 +569,42 @@ public final class RegionsFeature extends BaseFeature {
             .toList();
         List<NamedRegions.Area> automaticAreas = areasAt(location);
 
-        ctx.info("Region context at " + location.getWorld().getName() + " "
-            + location.getBlockX() + ", " + location.getBlockY() + ", " + location.getBlockZ() + ":");
-        ctx.info("Containing targets:");
-        if (manualRegions.isEmpty() && automaticAreas.isEmpty()) ctx.info(" - none");
+        List<Component> rows = new ArrayList<>();
+        rows.add(Component.text(location.getWorld().getName() + " "
+            + location.getBlockX() + ", " + location.getBlockY() + ", " + location.getBlockZ(), NamedTextColor.GRAY));
+        rows.add(Component.text("At this spot", NamedTextColor.AQUA));
+        if (manualRegions.isEmpty() && automaticAreas.isEmpty()) {
+            rows.add(Component.text("No regions or areas.", NamedTextColor.GRAY));
+        }
         for (ManagedRegion region : manualRegions) {
-            ctx.info(" - Region " + region.id + " (priority " + region.priority + "); flags: "
-                + formatFlags(region.flags));
+            rows.add(Component.text(region.id + " (priority " + region.priority + ") ", NamedTextColor.GRAY)
+                .append(link("[Info]", ClickEvent.runCommand("/region info " + region.id), "View region")));
         }
         for (NamedRegions.Area area : automaticAreas) {
-            String typeFlags = formatFlags(areaTypeFlags.getOrDefault(area.type(), Map.of()));
-            ctx.info(" - Area " + area.name() + " [" + areaIdentifierLabel(area.id()) + "] ("
-                + area.kind() + " " + area.type() + "); flags: "
-                + formatFlags(areaFlags.getOrDefault(area.id(), Map.of()))
-                + "; type flags: " + typeFlags);
+            rows.add(Component.text(area.name() + " ", NamedTextColor.GRAY)
+                .append(link("[Info]", ClickEvent.runCommand("/region info area:id:" + area.id()), "View area: " + area.id())));
         }
 
-        ctx.info("Effective flags:");
+        rows.add(Component.text("Active flags", NamedTextColor.AQUA));
         int appliedFlags = 0;
         for (String flag : FLAGS) {
             String fallback = Set.of("block-break", "block-place", "use", "chest-access").contains(flag)
                 ? "build" : null;
             FlagRule rule = effectiveRule(location, flag, fallback);
             if (rule == null) continue;
-            String source = describeRuleSource(rule);
-            String inheritance = rule.flagSource.equals(flag) ? "" : " (inherited from " + rule.flagSource + ")";
-            ctx.info(" - " + flag + ": " + rule.value + inheritance + " — " + source);
+            String token = switch (rule.sourceRank) {
+                case 3 -> rule.targetId;
+                case 1 -> "area:type:" + rule.targetId;
+                default -> "area:id:" + rule.targetId;
+            };
+            String inherited = rule.flagSource.equals(flag) ? "" : "; inherited from " + rule.flagSource;
+            rows.add(Component.text(flag + ": " + rule.value + " ", NamedTextColor.GRAY)
+                .append(link("[Source]", ClickEvent.runCommand("/region flags " + token), "From " + token + inherited)));
             appliedFlags++;
         }
-        if (appliedFlags == 0) ctx.info(" - none");
-    }
-
-    private String describeRuleSource(FlagRule rule) {
-        if (rule.sourceRank == 3) return "region " + rule.targetId + " at priority " + rule.priority;
-        if (rule.sourceRank == 1) return "all named areas of type " + rule.targetId;
-        NamedRegions feature = namedAreas();
-        NamedRegions.Area area = feature == null ? null : feature.findAreaById(rule.targetId);
-        String label = area == null ? rule.targetId
-            : "area " + area.name() + " [" + areaIdentifierLabel(area.id()) + "]";
-        if (area != null && area.kind().equals("structure") && rule.priority > 0)
-            label += " (structure precedence)";
-        return label;
+        if (appliedFlags == 0) rows.add(Component.text("No active flags.", NamedTextColor.GRAY));
+        int page = ctx.getArg(0, "").equalsIgnoreCase("here") ? ChatMenuUtil.getPageFromArgs(ctx.args(), 1, 1) : 1;
+        renderMenu(ctx, "Region here", "region here", page, rows);
     }
 
     private void showFlags(CommandContext ctx) {
@@ -606,10 +613,30 @@ public final class RegionsFeature extends BaseFeature {
             ctx.returnError("Unknown region or area.");
             return;
         }
+        String token = targetLabelForCommand(target);
         Map<String, String> flags = readTargetFlags(target);
-        ctx.info("Flags for " + target.label + ":");
-        for (String flag : FLAGS) ctx.info(" - " + flag + ": " + flags.getOrDefault(flag, "unset"));
-        ctx.info("Set a flag with /region flag " + targetLabelForCommand(target) + " <flag> <value|unset>.");
+        List<Component> rows = new ArrayList<>();
+        Component heading = Component.text(target.label, NamedTextColor.GOLD);
+        if (ctx.isPlayer()) heading = heading.append(Component.space())
+            .append(link("[Info]", ClickEvent.runCommand("/region info " + token), "View this target"));
+        rows.add(heading);
+        // Active flags first, so settings are visible without paging through the unset defaults.
+        var ordered = new ArrayList<>(FLAGS);
+        ordered.sort(Comparator.comparing(flag -> !flags.containsKey(flag)));
+        for (String flag : ordered) {
+            Component row = Component.text(flag + ": " + flags.getOrDefault(flag, "unset"), NamedTextColor.GRAY);
+            if (ctx.isPlayer() && canManage(ctx.getSender(), target)) row = row.append(Component.space())
+                .append(link("[Edit]", ClickEvent.suggestCommand("/region flag " + token + " " + flag + " "),
+                    "Use " + acceptedValues(flag)));
+            rows.add(row);
+        }
+        int page = ctx.args().size() > 2 ? ChatMenuUtil.getPageFromArgs(ctx.args(), 2, 1) : 1;
+        renderMenu(ctx, "Region flags", "region flags " + token, page, rows);
+    }
+
+    private void renderMenu(CommandContext ctx, String title, String command, int page, List<Component> rows) {
+        ChatMenuUtil.render(ctx.getSender(), title, command, page, rows.size(),
+            (start, count, interactive) -> rows.subList(start, start + count), "Nothing to show.");
     }
 
     private Map<String, String> readTargetFlags(ResolvedTarget target) {
@@ -632,7 +659,7 @@ public final class RegionsFeature extends BaseFeature {
         }
         String flag = normalizeFlag(ctx.getArg(2, ""));
         if (!FLAGS.contains(flag)) {
-            ctx.returnError("Unknown flag. Available flags: " + String.join(", ", FLAGS) + ".");
+            ctx.returnError("Unknown flag. See /region flags " + targetLabelForCommand(target) + ".");
             return;
         }
         String value = normalizeValue(flag, ctx.getArg(3, ""));
@@ -868,15 +895,6 @@ public final class RegionsFeature extends BaseFeature {
             + " to " + area.maxX() + "," + area.maxY() + "," + area.maxZ();
     }
 
-    private String areaIdentifierLabel(String id) {
-        NamedRegions feature = namedAreas();
-        if (feature == null) return id;
-        NamedRegions.Area area = feature.findAreaById(id);
-        String uuid = area == null ? id : area.id().substring(area.id().lastIndexOf(':') + 1);
-        String slug = feature.areaSlug(id);
-        return slug == null ? uuid : uuid + " / " + slug;
-    }
-
     private String targetLabelForCommand(ResolvedTarget target) {
         if (target.region != null) return target.region.id;
         if (target.areaId != null) return "area:id:" + target.areaId;
@@ -899,6 +917,11 @@ public final class RegionsFeature extends BaseFeature {
                 default -> null;
             };
         }
+        if (flag.equals("time-lock")) {
+            if (value.equals("unset") || value.equals("none")) return "unset";
+            Long ticks = RegionTimeLock.parse(value);
+            return ticks == null ? null : Long.toString(ticks);
+        }
         if (flag.equals("weather-lock")) {
             return switch (value) {
                 case "clear", "rain", "snow" -> value;
@@ -913,6 +936,7 @@ public final class RegionsFeature extends BaseFeature {
         if (STATE_FLAGS.contains(flag)) return "allow, deny, or unset";
         if (flag.equals("game-mode")) return "survival, creative, adventure, spectator, or unset";
         if (flag.equals("weather-lock")) return "clear, rain, snow, or unset";
+        if (flag.equals("time-lock")) return "day, noon, night, midnight, 0–23999, or unset";
         return "a valid value";
     }
 
@@ -989,7 +1013,9 @@ public final class RegionsFeature extends BaseFeature {
                 && denied(player.getLocation(), player, "fall-damage", null)) event.setCancelled(true);
         }, EventPriority.HIGH, true);
         listen(CreatureSpawnEvent.class, event -> {
-            if (denied(event.getLocation(), null, "mob-spawning", null)) event.setCancelled(true);
+            String flag = spawnFlag(event.getSpawnReason());
+            String fallback = flag.equals("mob-spawning") ? null : "mob-spawning";
+            if (denied(event.getLocation(), null, flag, fallback)) event.setCancelled(true);
         }, EventPriority.HIGH, true);
         listen(BlockSpreadEvent.class, event -> {
             if (event.getNewState().getType().name().equals("FIRE")
@@ -1008,6 +1034,9 @@ public final class RegionsFeature extends BaseFeature {
         }, EventPriority.HIGH, true);
         listen(PlayerMoveEvent.class, this::onMoveProtection, EventPriority.HIGH, true);
         listen(PlayerMoveEvent.class, this::onMoveContext, EventPriority.MONITOR, true);
+        listen(PlayerTeleportEvent.class, this::onMoveContext, EventPriority.MONITOR, true);
+        listen(PlayerRespawnEvent.class, event -> api.tasks().runLater(1L, () -> updatePlayerContext(event.getPlayer())),
+            EventPriority.MONITOR, true);
     }
 
     private void onDamage(EntityDamageByEntityEvent event) {
@@ -1037,6 +1066,14 @@ public final class RegionsFeature extends BaseFeature {
         Location to = event.getTo();
         if (to == null || sameBlock(event.getFrom(), to)) return;
         api.tasks().runLater(1L, () -> updatePlayerContext(event.getPlayer()));
+    }
+
+    static String spawnFlag(CreatureSpawnEvent.SpawnReason reason) {
+        if (reason == CreatureSpawnEvent.SpawnReason.COMMAND) return "command-spawning";
+        // Handle legacy chunk-generation events while Paper still reports them.
+        if (reason == CreatureSpawnEvent.SpawnReason.NATURAL || reason.name().equals("CHUNK_GEN"))
+            return "natural-spawning";
+        return "mob-spawning";
     }
 
     private boolean sameBlock(Location from, Location to) {
@@ -1113,11 +1150,17 @@ public final class RegionsFeature extends BaseFeature {
         return tied.stream().min(Comparator.comparingLong(FlagRule::volume).thenComparing(FlagRule::targetId)).orElse(null);
     }
 
+    /** Whether the region at this location controls the player's visible clock. */
+    public boolean locksPlayerTime(Location location) {
+        return RegionTimeLock.parse(effectiveValue(location, "time-lock")) != null;
+    }
+
     private void updatePlayerContext(Player player) {
         if (!player.isOnline()) return;
         Location location = player.getLocation();
         applyGameModeRule(player, effectiveValue(location, "game-mode"));
         applyWeatherRule(player, effectiveValue(location, "weather-lock"));
+        regionTime.apply(player, RegionTimeLock.parse(effectiveValue(location, "time-lock")));
         if (inventoryDenied(player, player.getOpenInventory().getTopInventory()))
             player.closeInventory();
     }
@@ -1387,33 +1430,37 @@ public final class RegionsFeature extends BaseFeature {
             + " to " + max.getBlockX() + "," + max.getBlockY() + "," + max.getBlockZ();
     }
 
-    private String formatFlags(Map<String, String> flags) {
-        return flags.isEmpty() ? "none" : flags.entrySet().stream()
-            .map(entry -> entry.getKey() + "=" + entry.getValue()).sorted()
-            .reduce((left, right) -> left + ", " + right).orElse("none");
-    }
-
     private Component link(String label, ClickEvent<?> click, String hover) {
         return Component.text(label, NamedTextColor.GOLD).clickEvent(click)
             .hoverEvent(HoverEvent.showText(Component.text(hover)));
     }
 
     private void showHelp(CommandContext ctx) {
-        ctx.info("Region commands:");
-        ctx.info(" /region create <id> — protect your current WorldEdit selection");
-        ctx.info(" /region update <id> — replace a region's bounds with your selection");
-        ctx.info(" /region info — list everything affecting your current location");
-        ctx.info(" /region info <target> — inspect one region or area");
-        ctx.info(" /region here — same as /region info");
-        ctx.info(" /region flag <id|~|area:<uuid|slug|type>> <flag> <value> — set a flag");
-        ctx.info(" /region priority <id> <number> — set overlap priority");
-        ctx.info(" /region gamemode <target> <mode> — set a game-mode flag");
-        ctx.info(" /region weather <target> <clear|rain|snow> — lock a player's weather");
-        ctx.info(" /region select <id> — load region bounds into WorldEdit");
-        ctx.info(" /region remove <id> — delete a player-defined region");
-        ctx.info(" /region list [page] — browse player-defined regions");
-        ctx.info(" /region flags [target] — list flags on one region or area");
-        ctx.info("Values: allow, deny, unset; game-mode: survival, creative, adventure, spectator; weather-lock: clear, rain, snow.");
+        boolean player = ctx.isPlayer();
+        List<Component> rows = new ArrayList<>();
+        rows.add(helpRow(player, "List", "Browse saved regions", "list", false));
+        if (player) rows.add(helpRow(true, "Here", "See regions and active flags here", "here", false));
+        rows.add(helpRow(player, "Info", "Inspect a region or area", "info ", true));
+        rows.add(helpRow(player, "Flags", "View flags on a target", "flags ", true));
+        if (player && (isAdmin(ctx.getSender()) || ctx.getSender().hasPermission(CREATE_PERMISSION))) {
+            rows.add(helpRow(true, "Create", "Protect your WorldEdit selection", "create ", true));
+        }
+        if (isAdmin(ctx.getSender())) {
+            rows.add(helpRow(player, "Flag", "Change a setting", "flag ", true));
+            rows.add(helpRow(player, "Priority", "Set overlap priority", "priority ", true));
+            if (player) rows.add(helpRow(true, "Select", "Select a region in WorldEdit", "select ", true));
+            if (player) rows.add(helpRow(true, "Update", "Replace a region’s bounds", "update ", true));
+            rows.add(helpRow(player, "Remove", "Delete a saved region", "remove ", true));
+        }
+        int page = ctx.getArg(0, "").equalsIgnoreCase("help") ? ChatMenuUtil.getPageFromArgs(ctx.args(), 1, 1) : 1;
+        renderMenu(ctx, "Regions", "region help", page, rows);
+    }
+
+    private Component helpRow(boolean interactive, String label, String description, String command, boolean suggest) {
+        String target = "/region " + command;
+        Component action = interactive ? link("[" + label + "]", suggest ? ClickEvent.suggestCommand(target)
+            : ClickEvent.runCommand(target), description) : Component.text(target.trim(), NamedTextColor.GOLD);
+        return action.append(Component.text(" " + description, NamedTextColor.GRAY));
     }
 
     private String normalizeId(String id) {

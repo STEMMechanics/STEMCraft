@@ -20,6 +20,9 @@ public interface StemBotSession extends AutoCloseable {
     /** Follow the player, or stop and wait nearby. */
     void follow(boolean enabled);
 
+    /** Control whether this guide automatically turns its head toward its owner. */
+    default void trackPlayer(boolean enabled) { }
+
     /** Release control into a named action. On failure, retain the handle for retry or close. */
     boolean startAction(String action);
 

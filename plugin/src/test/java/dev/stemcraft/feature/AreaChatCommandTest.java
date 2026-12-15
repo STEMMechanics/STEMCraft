@@ -5,17 +5,22 @@ import dev.stemcraft.api.internal.InstanceHolder;
 import dev.stemcraft.service.command.CommandImpl;
 import dev.stemcraft.service.command.CommandBuilderImpl;
 import dev.stemcraft.service.tabcompletion.TabCompleteServiceImpl;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.junit.jupiter.api.Test;
 import org.mockbukkit.mockbukkit.MockBukkit;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
@@ -90,10 +95,9 @@ class AreaChatCommandTest {
             var region = ((CommandImpl) RegionsFeature.regionCommandBuilder(api)
                 .executor((unused, cmd, ctx) -> {}).register(plugin)).getRegisteredBukkitCommand();
 
-            assertEquals(Set.of("create", "define", "claim", "update", "redefine", "remove", "delete", "list",
-                "info", "here", "flag", "flags", "priority", "gamemode", "game-mode", "weather",
-                "weather-lock", "select", "sel", "help"), tab(region, player, ""));
-            for (String action : List.of("info", "flags", "flag", "gamemode", "weather")) {
+            assertEquals(Set.of("create", "update", "remove", "list", "info", "here",
+                "flag", "flags", "priority", "select", "help"), tab(region, player, ""));
+            for (String action : List.of("info", "flags", "flag")) {
                 assertEquals(Set.of("area:santas-village"), tab(region, player, action + " area:santas"));
                 assertEquals(Set.of("area:name:santas-village"), tab(region, player, action + " area:name:santas"));
                 assertEquals(Set.of("area:" + uuid), tab(region, player, action + " area:6c40"));
@@ -102,25 +106,89 @@ class AreaChatCommandTest {
             for (String target : List.of("area:" + uuid, "area:id:structure:" + uuid, "area:name:santas-village",
                     "area:type:village", "~", "manual-region")) {
                 var flags = tab(region, player, "flag " + target + " ");
-                assertEquals(18, flags.size());
                 assertTrue(flags.containsAll(Set.of("game-mode", "weather-lock", "item-drop")));
+                assertFalse(flags.contains("gamemode"));
+                assertFalse(flags.contains("weather"));
                 assertEquals(Set.of("allow", "deny", "unset"), tab(region, player, "flag " + target + " item_drop "));
                 assertEquals(Set.of("survival", "creative", "adventure", "spectator", "unset"),
                     tab(region, player, "flag " + target + " game-mode "));
                 assertEquals(Set.of("clear", "rain", "snow", "unset"), tab(region, player, "flag " + target + " weather-lock "));
                 assertTrue(tab(region, player, "flag " + target + " unknown ").isEmpty());
             }
-            assertEquals(Set.of("creative"), tab(region, player, "game-mode ~ cre"));
-            assertEquals(Set.of("rain"), tab(region, player, "weather-lock area:type:village r"));
+            assertTrue(tab(region, player, "game-mode ~ cre").isEmpty());
+            assertTrue(tab(region, player, "weather-lock area:type:village r").isEmpty());
             assertEquals(Set.of("0", "10", "100"), tab(region, player, "priority ~ "));
             assertEquals(Set.of("1"), tab(region, player, "list "));
-            for (String action : List.of("select", "update", "remove", "priority", "sel", "redefine", "delete"))
+            for (String action : List.of("select", "update", "remove", "priority"))
                 assertEquals(Set.of("~"), tab(region, player, action + " "));
             assertTrue(tab(region, server.getConsoleSender(), "flag ~").isEmpty());
         } finally {
             InstanceHolder.set(null);
             MockBukkit.unmock();
         }
+    }
+
+    @Test void regionMenusUseCanonicalLinksAndKeepExistingShortcutsWorking() {
+        var server = MockBukkit.mock();
+        try {
+            var plugin = MockBukkit.createMockPlugin();
+            var api = mock(STEMCraftAPI.class, RETURNS_DEEP_STUBS);
+            InstanceHolder.set(api);
+            when(api.commands().create("region")).thenReturn(new CommandBuilderImpl(api, "region"));
+
+            var named = new NamedRegions(api);
+            var feature = new RegionsFeature(api, () -> named);
+            var region = ((CommandImpl) RegionsFeature.regionCommandBuilder(api)
+                .executor((unused, cmd, ctx) -> feature.execute(ctx)).register(plugin)).getRegisteredBukkitCommand();
+            server.addSimpleWorld("test");
+            var admin = server.addPlayer("RegionAdmin");
+            admin.addAttachment(plugin, "stemcraft.region.admin", true);
+
+            region.execute(admin, "region", new String[0]);
+            var menu = takeMenu(admin);
+            assertTrue(menu.contains(ClickEvent.runCommand("/region here")));
+            assertTrue(menu.contains(ClickEvent.suggestCommand("/region flag ")));
+            assertFalse(menu.contains(ClickEvent.suggestCommand("/region gamemode ")));
+
+            region.execute(admin, "region", new String[]{"here"});
+            assertTrue(PlainTextComponentSerializer.plainText().serialize(admin.nextComponentMessage()).contains("Region here"));
+            takeMenu(admin);
+
+            String target = "area:type:village";
+            region.execute(admin, "region", new String[]{"gamemode", target, "creative"});
+            takeMenu(admin);
+            region.execute(admin, "region", new String[]{"flags", target});
+            boolean found = false;
+            for (Component row; (row = admin.nextComponentMessage()) != null;) {
+                if (!PlainTextComponentSerializer.plainText().serialize(row).startsWith("game-mode: creative")) continue;
+                var actions = new ArrayList<ClickEvent<?>>();
+                collectClicks(row, actions);
+                assertTrue(actions.contains(ClickEvent.suggestCommand("/region flag " + target + " game-mode ")));
+                found = true;
+            }
+            assertTrue(found, "Expected the old shortcut to set the canonical flag shown in the menu");
+
+            region.execute(admin, "region", new String[]{"flags", target});
+            assertTrue(takeMenu(admin).contains(ClickEvent.runCommand("/region flags " + target + " 2")));
+            var visitor = server.addPlayer("RegionVisitor");
+            visitor.setOp(false);
+            region.execute(visitor, "region", new String[]{"flags", target});
+            assertFalse(takeMenu(visitor).stream().anyMatch(click -> click.action() == ClickEvent.Action.SUGGEST_COMMAND));
+        } finally {
+            InstanceHolder.set(null);
+            MockBukkit.unmock();
+        }
+    }
+
+    private static List<ClickEvent<?>> takeMenu(org.mockbukkit.mockbukkit.entity.PlayerMock player) {
+        var actions = new ArrayList<ClickEvent<?>>();
+        for (Component row; (row = player.nextComponentMessage()) != null;) collectClicks(row, actions);
+        return actions;
+    }
+
+    private static void collectClicks(Component component, List<ClickEvent<?>> actions) {
+        if (component.clickEvent() != null) actions.add(component.clickEvent());
+        component.children().forEach(child -> collectClicks(child, actions));
     }
 
     private static Set<String> tab(Command command, CommandSender sender, String input) {

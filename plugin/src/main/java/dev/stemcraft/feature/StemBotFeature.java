@@ -262,6 +262,7 @@ public final class StemBotFeature extends BaseFeature implements StemBotService 
             return active()&&session.teleport(destination);
         }
         public void follow(boolean enabled) { if(active()) session.follow(enabled); }
+        @Override public void trackPlayer(boolean enabled) { if(active()) session.trackPlayer(enabled); }
         public boolean startAction(String action) {
             if(!owns()||!available()||!hasAction(action)) return false;
             if(!runAction(player,action,false)) return false;
@@ -472,7 +473,8 @@ public final class StemBotFeature extends BaseFeature implements StemBotService 
             });
             return;
         }
-        if(session!=null&&!session.chatEngaged()) return;
+        // The first-join listener owns replies even while its private guide is attaching.
+        if(verificationActive(event.getPlayer())||session!=null&&!session.chatEngaged()) return;
 
         privateChat.add(event);
         event.setCancelled(true);

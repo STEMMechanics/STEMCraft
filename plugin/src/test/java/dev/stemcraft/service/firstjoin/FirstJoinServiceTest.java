@@ -202,11 +202,17 @@ class FirstJoinServiceTest {
         delayed.remove().accept(mock(ScheduledTask.class)); // now able to attach
         verify(bot,times(2)).open(player);
         verify(guide).follow(false);
+        verify(guide).trackPlayer(false);
         assertTrue(delayed.isEmpty());
         org.mockito.ArgumentCaptor<java.util.function.Consumer<String>> replies=org.mockito.ArgumentCaptor.captor();
         verify(guide).listen(replies.capture());
         java.util.function.Consumer<String> reply=replies.getValue();
-        reply.accept("wrong");
+        String hint = "To show you’re not a bot, type your answer: 2 + 2 = ?";
+        when(messages.text(player,"FIRST_JOIN_CHAT_HINT","question","2 + 2 = ?")).thenReturn(hint);
+        reply.accept("hello");
+        reply.accept("help");
+        verify(guide).speak(hint);
+        verify(messages,org.mockito.Mockito.never()).info(player,"FIRST_JOIN_CHAT_HINT","question","2 + 2 = ?");
         verify(guide,org.mockito.Mockito.never()).startAction("first-hub");
         reply.accept("4");
         verify(guide).startAction("first-hub");
@@ -261,11 +267,21 @@ class FirstJoinServiceTest {
         service.handleJoin(player);
         assertTrue(service.deferAnnouncements(player, announce));
         for (String input : new String[]{"hi", "help", "bye"}) service.processChatResponse(player, input);
+        verify(messages).info(player,"FIRST_JOIN_CHAT_HINT","question","2 + 2 = ?");
         verify(announce, org.mockito.Mockito.never()).run();
         service.processChatResponse(player, "4");
         verify(announce).run();
         assertFalse(service.deferAnnouncements(player, announce));
         assertFalse(service.hasActiveSession(player.getUniqueId()));
+    }
+
+    @Test
+    void chatHintCanRepeatAfterCooldownWithoutUsingAnAttempt() {
+        var session = new FirstJoinSession(UUID.randomUUID(), new FirstJoinQuestion("2 + 2 = ?", 4), 3, 0, 120_000);
+        assertTrue(session.chatHintDue(1_000));
+        assertFalse(session.chatHintDue(5_999));
+        assertTrue(session.chatHintDue(6_000));
+        assertEquals(3, session.attemptsRemaining());
     }
 
     @Test

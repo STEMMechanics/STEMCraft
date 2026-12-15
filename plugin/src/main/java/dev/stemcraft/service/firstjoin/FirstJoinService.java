@@ -168,6 +168,7 @@ public class FirstJoinService extends BaseService {
             }
             guides.put(id, guide);
             guide.follow(false);
+            guide.trackPlayer(false);
             guide.listen(input -> processChatResponse(player, input));
         }, null, delay);
     }
@@ -194,7 +195,14 @@ public class FirstJoinService extends BaseService {
         FirstJoinEvaluationResult result = evaluateResponse(session, input, now);
         switch (result.outcome()) {
             case success -> completeFirstJoinCheck(player);
-            case nonNumeric -> api.messages().info(player, "FIRST_JOIN_REQUIRED", "question", session.prompt());
+            case nonNumeric -> {
+                if (session.chatHintDue(now)) {
+                    String hint = "FIRST_JOIN_CHAT_HINT";
+                    String localized = api.messages().text(player, hint, "question", session.prompt());
+                    if (hint.equals(localized)) hint = "FIRST_JOIN_REQUIRED";
+                    sendVerificationMessage(player, hint, "question", session.prompt());
+                }
+            }
             case incorrect -> {
                 updatePrompt(player, session, now);
                 sendVerificationMessage(player, "FIRST_JOIN_INCORRECT", "question", session.prompt());
