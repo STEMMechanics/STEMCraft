@@ -35,7 +35,7 @@ final class SkullSoundSnapshot {
     }
 
     static Optional<byte[]> capture(Skull skull) {
-        if (skull.getProfile()!=null || skull.hasOwner() || skull.customName()!=null
+        if (skull.getProfile()!=null || skull.customName()!=null
             || !skull.getPersistentDataContainer().isEmpty()) return Optional.empty();
         try {
             var key=skull.getNoteBlockSound();

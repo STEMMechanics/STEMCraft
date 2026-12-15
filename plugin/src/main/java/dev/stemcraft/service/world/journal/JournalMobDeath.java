@@ -120,7 +120,7 @@ final class JournalMobDeath {
             || !mob.getPersistentDataContainer().isEmpty() || !mob.getActivePotionEffects().isEmpty()
             || !mob.getScoreboardTags().isEmpty()) return null;
         if (mob instanceof org.bukkit.entity.Steerable ride && ride.hasSaddle()) return null;
-        if (mob instanceof Zombie zombie && (zombie.isBaby() || zombie.isConverting())) return null;
+        if (mob instanceof Zombie zombie && (!zombie.isAdult() || zombie.isConverting())) return null;
         if (mob instanceof org.bukkit.entity.Skeleton skeleton && skeleton.isConverting()) return null;
         var equipment=mob.getEquipment();
         if (equipment==null) return hostile ? null : List.of();
@@ -196,7 +196,9 @@ final class JournalMobDeath {
                 horse.getMaxDomestication(),horse.getJumpStrength(),speed.getValue(),health.getValue());
         }
         var fleece=mob instanceof org.bukkit.entity.Sheep sheep ? new SheepTraits(sheep.getColor(),sheep.isSheared()) : null;
-        return new Passive(ageable.getAge(),ageable.getAgeLock(),ageable.canBreed(),mob.customName(),mob.hasAI(),mob.getHealth(),traits,variant,fleece,genes,mount);
+        int age=ageable.getAge();
+        // For these passive mobs, Paper defines breeding readiness as an age of zero.
+        return new Passive(age,ageable.getAgeLock(),age==0,mob.customName(),mob.hasAI(),mob.getHealth(),traits,variant,fleece,genes,mount);
     }
 
     /** Recreate no pending fuse or custom blast configuration, and separately attest the charge bit. */

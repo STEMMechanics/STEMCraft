@@ -38,7 +38,10 @@ class ExternalEditFenceTest {
             assertNotNull(rollback);
             var chunk=workers.submit(() -> {
                 started.countDown();
-                try (var permit=fence.beginChunk(world)) { entered.countDown(); }
+                try (var permit=fence.beginChunk(world)) {
+                    assertNotNull(permit);
+                    entered.countDown();
+                }
             });
             try {
                 assertTrue(started.await(3,TimeUnit.SECONDS));
