@@ -35,8 +35,9 @@ final class JournalWaterOrigins {
 
     Origin flowOrigin(Cell source,Cell target,long now) {
         var origin=at(source,now);
-        var previous=at(target,now);
-        if (origin==null || !source.world().equals(target.world())) {
+        var previous=origins.get(target);
+        if (origin==null || !complete(origin.chain()) || !source.world().equals(target.world())) {
+            markGap(origins.get(source));
             markGap(previous);
             put(target,new Origin(null,null,now));
             return null;
@@ -58,12 +59,31 @@ final class JournalWaterOrigins {
     }
 
     void boundary(Cell source,Cell target,long now) {
-        var from=at(source,now);
-        var to=at(target,now);
+        var from=origins.get(source);
+        var to=origins.get(target);
         if (!Objects.equals(from==null ? null : from.chain(),to==null ? null : to.chain())) {
             markGap(from);
             markGap(to);
+            if (to!=null) put(target,new Origin(null,null,now));
         }
+    }
+
+    /** Prove that every water-bearing face neighbor belongs to this one observed source. */
+    boolean provesWetNeighborhood(Cell target,Origin origin,Iterable<Cell> wet,boolean loaded,long now) {
+        if (origin==null || origin.chain()==null) return false;
+        boolean unique=loaded && complete(origin.chain());
+        for (var cell:wet) {
+            var neighbor=origins.get(cell);
+            if (neighbor==null || !Objects.equals(neighbor.chain(),origin.chain())) {
+                unique=false;
+                markGap(neighbor);
+            }
+        }
+        if (!unique) {
+            markGap(origin);
+            put(target,new Origin(null,null,now));
+        }
+        return unique;
     }
 
     void forget(Cell cell) { markGap(origins.remove(cell)); }

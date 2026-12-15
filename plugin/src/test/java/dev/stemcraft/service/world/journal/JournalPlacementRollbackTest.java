@@ -41,6 +41,68 @@ class JournalPlacementRollbackTest {
         assertFalse(JournalPlacementRollback.reversible(row("burn","minecraft:chest","minecraft:air",true)));
     }
 
+    @Test void mixedDamageRequiresCanonicalStatesAndKeepsDropRulesSeparate() {
+        for (String state:List.of("minecraft:oxidized_copper","minecraft:waxed_cut_copper","minecraft:tuff_bricks",
+            "minecraft:blue_glazed_terracotta[facing=north]","minecraft:basalt[axis=x]",
+            "minecraft:bamboo_slab[type=top,waterlogged=false]","minecraft:oak_slab[type=double,waterlogged=false]")) {
+            assertTrue(JournalPlacementRollback.blocksOnly(row("explosion",state,"minecraft:air",true)),state);
+            assertTrue(JournalPlacementRollback.blocksOnly(row("break",state,"minecraft:air",true)),state);
+        }
+        for (String state:List.of("minecraft:blue_glazed_terracotta[facing=up]","minecraft:chest",
+            "minecraft:oak_slab[type=top,waterlogged=true]","minecraft:stone_slab[type=bottom]",
+            "minecraft:oak_stairs","minecraft:gravel","minecraft:sponge","minecraft:wet_sponge","minecraft:redstone_ore[lit=true]"))
+            assertFalse(JournalPlacementRollback.blocksOnly(row("explosion",state,"minecraft:air",true)),state);
+        assertFalse(JournalSurvivalBreak.expectedDrop("minecraft:oak_slab[type=double,waterlogged=false]","minecraft:oak_slab"));
+    }
+
+    @Test void buildingStatesAreExactAndDoNotEnableUnwitnessedOrInventoryEdits() {
+        String log="minecraft:stripped_cherry_log[axis=z]", wool="minecraft:light_blue_wool";
+        assertTrue(JournalPlacementRollback.plainPlacement(row("place","minecraft:air",log,true)));
+        assertTrue(JournalPlacementRollback.undoable(row("journal-rollback",wool,log,false)));
+        assertFalse(JournalPlacementRollback.isPlain(wool)); // No widening of piston, water or drop rules.
+        assertFalse(JournalPlacementRollback.reversible(row("break",wool,"minecraft:air",true)));
+        for (String action:List.of("worldedit","fawe")) {
+            assertTrue(JournalPlacementRollback.reversible(row(action,wool,log,true)));
+            assertFalse(JournalPlacementRollback.reversible(row(action,wool,log,false)));
+            assertFalse(JournalPlacementRollback.reversible(new JournalStore.Entry(1,1,ID,1,"Alex","CREATIVE",action,
+                new JournalStore.Change(4,60,4,wool,log,new byte[]{1},null,true))));
+            for (String unsupported:List.of("minecraft:chest","minecraft:red_concrete_powder","minecraft:blue_bed",
+                "custom:red_wool","minecraft:oak_log","minecraft:oak_log[axis=q]","minecraft:red_wool[extra=true]",
+                "minecraft:oak_leaves","minecraft:water[level=1]","minecraft:redstone_block")) {
+                assertFalse(JournalPlacementRollback.reversible(row(action,wool,unsupported,true)),unsupported);
+                assertFalse(JournalPlacementRollback.reversible(row(action,unsupported,log,true)),unsupported);
+            }
+        }
+    }
+
+    @Test void explicitBlockRepairExcludesInventoriesAndNeverEnablesImplicitSurvivalRollback() {
+        String log="minecraft:birch_log[axis=x]",air="minecraft:air";
+        for (String action:List.of("break","explosion",JournalEmptyChest.NO_DROPS_EXPLOSION)) {
+            var eligible=row(action,log,air,true);
+            assertTrue(JournalPlacementRollback.blocksOnly(eligible));
+            assertFalse(JournalPlacementRollback.reversible(eligible));
+            assertFalse(JournalPlacementRollback.blocksOnly(row(action,log,air,false)));
+            assertFalse(JournalPlacementRollback.blocksOnly(row(action,log,"minecraft:stone",true)));
+            assertFalse(JournalPlacementRollback.blocksOnly(row(action,"minecraft:chest",air,true)));
+            assertFalse(JournalPlacementRollback.blocksOnly(new JournalStore.Entry(1,1,ID,1,"Alex","SURVIVAL",action,
+                new JournalStore.Change(4,60,4,log,air,new byte[]{42},null,true))));
+        }
+        var witness=new JournalStore.Entry(1,1,ID,1,"Alex","SURVIVAL",JournalSurvivalBreak.ACTION,
+            new JournalStore.Change(4,60,4,log,air,null,null,true),UUID.randomUUID());
+        assertTrue(JournalPlacementRollback.blocksOnly(witness));
+        assertFalse(JournalPlacementRollback.blocksOnly(row(JournalSurvivalBreak.ACTION,log,air,true)));
+        assertFalse(JournalPlacementRollback.blocksOnly(row("container-transfer",log,air,true)));
+        assertTrue(JournalPlacementRollback.undoable(row(JournalPlacementRollback.BLOCK_ONLY_ACTION,log,air,false)));
+        assertFalse(JournalPlacementRollback.undoable(row("journal-survival-break-rollback",log,air,false)));
+    }
+
+    @Test void explicitUndoOnlyAcceptsCompletedPlainBlockRollbacks() {
+        assertTrue(JournalPlacementRollback.undoable(row("journal-rollback","minecraft:stone","minecraft:air",false)));
+        assertFalse(JournalPlacementRollback.undoable(row("place","minecraft:stone","minecraft:air",true)));
+        assertFalse(JournalPlacementRollback.undoable(row("journal-rollback","minecraft:water[level=0]","minecraft:air",false)));
+        assertFalse(JournalPlacementRollback.undoable(row("journal-rollback","minecraft:chest","minecraft:air",false)));
+    }
+
     @Test void plainPlacementRefusesUnloadedAndUnsafeNeighborsWithoutWorldWrites() {
         var world = mock(World.class);
         var air = mock(Block.class);

@@ -1,5 +1,6 @@
 package dev.stemcraft.service.world.journal;
 
+import dev.stemcraft.integration.worldedit.WorldEditTileSnapshot;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.ArrayList;
@@ -36,7 +37,7 @@ final class JournalInventoryState {
     }
 
     static boolean hasInventory(String value) {
-        return value.indexOf(SEPARATOR) >= 0;
+        return value.indexOf(SEPARATOR) >= 0 && !WorldEditTileSnapshot.isTypedTile(decode(value).items());
     }
 
     private static ItemStack[] items(String value) {

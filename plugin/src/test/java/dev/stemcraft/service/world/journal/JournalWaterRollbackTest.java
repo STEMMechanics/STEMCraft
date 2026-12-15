@@ -16,6 +16,54 @@ class JournalWaterRollbackTest {
         LEVEL2="minecraft:water[level=2]",LEVEL3="minecraft:water[level=3]";
     private static final Cell ROOT=new Cell(WORLD,5,65,6),FLOW=new Cell(WORLD,6,65,6);
 
+    @Test void onlyTheSameSlabShapeCanBeDrained() {
+        String dry="minecraft:oak_slab[type=top,waterlogged=false]";
+        String wet="minecraft:oak_slab[type=top,waterlogged=true]";
+        assertTrue(JournalWaterRollback.dryFixture(dry));
+        assertTrue(JournalWaterRollback.wetFixture(wet));
+        assertTrue(JournalWaterRollback.drainedFixture(wet,dry));
+        assertFalse(JournalWaterRollback.drainedFixture(wet,dry.replace("top","bottom")));
+        assertFalse(JournalWaterRollback.wetFixture(wet.replace("top","double")));
+        assertFalse(JournalWaterRollback.wetFixture("minecraft:chest[facing=north,type=single,waterlogged=true]"));
+    }
+
+    @Test void onlyTheSameStraightStairCanBeDrainedWithItsRecordedFlow() {
+        String dry="minecraft:oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]";
+        String wet=dry.replace("false","true");
+        assertTrue(JournalWaterRollback.drainedFixture(wet,dry));
+        assertFalse(JournalWaterRollback.drainedFixture(wet,dry.replace("north","south")));
+        assertFalse(JournalWaterRollback.drainedFixture(wet,dry.replace("bottom","top")));
+        assertFalse(JournalWaterRollback.wetFixture(wet.replace("straight","inner_left")));
+        var rows=List.of(row(1,CAUSE,"bucket-empty",ROOT,dry,wet),row(2,CAUSE,"flow",FLOW,AIR,LEVEL2));
+        var live=Map.of(ROOT,wet,FLOW,LEVEL2);
+        assertEquals(List.of(new Change(ROOT,wet,dry),new Change(FLOW,LEVEL2,AIR)),
+            JournalWaterRollback.plan(rows,rows,CAUSE,live::get).changes());
+    }
+
+    @Test void directionalWallTorchesRestoreExactFacingButReclaimTheirActualItem() {
+        String wall="minecraft:wall_torch[facing=west]";
+        assertEquals(org.bukkit.Material.TORCH,JournalWaterRollback.washoutDrop(wall));
+        assertEquals(org.bukkit.Material.SOUL_TORCH,JournalWaterRollback.washoutDrop(
+            "minecraft:soul_wall_torch[facing=north]"));
+        assertNull(JournalWaterRollback.washoutDrop("minecraft:redstone_wall_torch[facing=west,lit=true]"));
+        assertNull(JournalWaterRollback.washoutDrop("minecraft:wall_torch[facing=up]"));
+        var proved=new JournalStore.Entry(2,2,WORLD,102,null,null,JournalWaterRollback.WASHOUT_DROP,
+            new JournalStore.Change(FLOW.x(),FLOW.y(),FLOW.z(),wall,LEVEL3,null,null,true),CAUSE);
+        var rows=List.of(row(1,CAUSE,"bucket-empty",ROOT,AIR,SOURCE),proved);
+        assertEquals(List.of(new Change(ROOT,SOURCE,AIR),new Change(FLOW,LEVEL3,wall)),
+            JournalWaterRollback.plan(rows,rows,CAUSE,Map.of(ROOT,SOURCE,FLOW,LEVEL3)::get).changes());
+    }
+
+    @Test void onlyStatelessSupportedWashoutsCanRecreateAOneItemBlock() {
+        assertTrue(JournalWaterRollback.washable("minecraft:torch"));
+        assertTrue(JournalWaterRollback.washable("minecraft:soul_torch"));
+        assertTrue(JournalWaterRollback.washable("minecraft:poppy"));
+        assertTrue(JournalWaterRollback.washable("minecraft:oxeye_daisy"));
+        assertFalse(JournalWaterRollback.washable("minecraft:oak_sign[rotation=2,waterlogged=false]"));
+        assertFalse(JournalWaterRollback.washable("minecraft:wheat[age=3]"));
+        assertFalse(JournalWaterRollback.washable("minecraft:chest"));
+    }
+
     @Test void rollsSourceSpreadAndIntermediateLevelsBackToSameOriginalDryState() {
         var rows=spill();
         var plan=JournalWaterRollback.plan(rows,rows,CAUSE,Map.of(ROOT,SOURCE,FLOW,LEVEL2)::get);
@@ -45,6 +93,18 @@ class JournalWaterRollbackTest {
         var orphan=List.of(row(2,CAUSE,"flow",FLOW,AIR,LEVEL2));
         assertThrows(IllegalArgumentException.class,
             () -> JournalWaterRollback.plan(orphan,orphan,CAUSE,Map.of(FLOW,LEVEL2)::get));
+    }
+
+    @Test void verifiedNoDropWashoutDrainsBeforeRestoringTheFloorTorch() {
+        String torch="minecraft:torch";
+        var proved=new JournalStore.Entry(2,2,WORLD,102,null,null,JournalWaterRollback.WASHOUT,
+            new JournalStore.Change(FLOW.x(),FLOW.y(),FLOW.z(),torch,LEVEL3,null,null,true),CAUSE);
+        var rows=List.of(row(1,CAUSE,"bucket-empty",ROOT,AIR,SOURCE),proved,row(3,CAUSE,"fluid-level",FLOW,LEVEL3,LEVEL2));
+        var plan=JournalWaterRollback.plan(rows,rows,CAUSE,Map.of(ROOT,SOURCE,FLOW,LEVEL2)::get);
+        assertEquals(List.of(new Change(ROOT,SOURCE,AIR),new Change(FLOW,LEVEL2,torch)),plan.changes());
+        var unproved=List.of(rows.getFirst(),row(2,CAUSE,JournalWaterRollback.WASHOUT,FLOW,torch,LEVEL3),rows.getLast());
+        assertThrows(IllegalArgumentException.class,
+            () -> JournalWaterRollback.plan(unproved,unproved,CAUSE,Map.of(ROOT,SOURCE,FLOW,LEVEL2)::get));
     }
 
     private static List<JournalStore.Entry> spill() {

@@ -30,6 +30,18 @@ final class JournalIncidentRollback implements JournalRollbackExecutor.WorldAcce
         return action.startsWith("fire-") || action.startsWith("vine-");
     }
 
+    // Match the complete captured state, including colour, slab half and log axis.
+    private static boolean fireRestorable(String data) {
+        if (JournalPlacementRollback.isPlain(data)) return true;
+        if (!JournalBuildingBlocks.supported(data) || data.startsWith("minecraft:crimson_")
+            || data.startsWith("minecraft:warped_")) return false;
+        return data.endsWith("_wool") || data.endsWith("_planks") || data.contains("_log[")
+            || data.contains("_wood[") || data.startsWith("minecraft:bamboo_")
+            || data.startsWith("minecraft:stripped_bamboo_") || data.startsWith("minecraft:hay_block[")
+            || data.equals("minecraft:bookshelf")
+            || data.contains("_slab[") && JournalBuildingBlocks.supported(data.substring(0,data.indexOf("_slab["))+"_planks");
+    }
+
     private static boolean validTransition(JournalIncidentOrigins.Kind kind,String action,String before,String after) {
         boolean empty=JournalWaterRollback.air(before);
         if (kind==JournalIncidentOrigins.Kind.VINES) {
@@ -43,7 +55,7 @@ final class JournalIncidentRollback implements JournalRollbackExecutor.WorldAcce
         return switch (action) {
             case "fire-root" -> empty && fire(after);
             case "fire-spread" -> (empty || fire(before)) && fire(after);
-            case "fire-burn" -> JournalPlacementRollback.isPlain(before) && (fire(after) || JournalWaterRollback.air(after));
+            case "fire-burn" -> fireRestorable(before) && (fire(after) || JournalWaterRollback.air(after));
             case "fire-fade" -> fire(before) && JournalWaterRollback.air(after);
             default -> false;
         };
@@ -83,7 +95,7 @@ final class JournalIncidentRollback implements JournalRollbackExecutor.WorldAcce
         var changes=new ArrayList<Change>();
         for (var change:plan.changes()) {
             if (!JournalWaterRollback.air(change.replacement()) && !(kind==JournalIncidentOrigins.Kind.FIRE
-                && JournalPlacementRollback.isPlain(change.replacement()))) throw incomplete();
+                && fireRestorable(change.replacement()))) throw incomplete();
             changes.add(new Change(change.cell(),raw.get(change.cell()),change.replacement()));
         }
         // Extinguish first, then restore solids. For vines, remove top before descendants.
@@ -147,23 +159,21 @@ final class JournalIncidentRollback implements JournalRollbackExecutor.WorldAcce
         if (block(c)==null) return false;
         if (JournalWaterRollback.air(change.replacement()))
             return kind==JournalIncidentOrigins.Kind.VINES ? vine(change.expected()) : fire(change.expected());
-        return kind==JournalIncidentOrigins.Kind.FIRE && JournalPlacementRollback.isPlain(change.replacement())
+        return kind==JournalIncidentOrigins.Kind.FIRE && fireRestorable(change.replacement())
             && (fire(change.expected()) || JournalWaterRollback.air(change.expected()))
             && world.getNearbyEntities(new BoundingBox(c.x(),c.y(),c.z(),c.x()+1,c.y()+1,c.z()+1)).isEmpty();
     }
     @Override public void write(Cell cell,String replacement) {
         var block=block(cell);
         if (block==null || !(JournalWaterRollback.air(replacement) || kind==JournalIncidentOrigins.Kind.FIRE
-            && JournalPlacementRollback.isPlain(replacement))) throw incomplete();
+            && fireRestorable(replacement))) throw incomplete();
         block.setBlockData(Bukkit.createBlockData(replacement),false);
     }
     void apply(STEMCraftAPI api,JournalStore store,Plan plan,Set<Cell> footprint,String actor,UUID player,String mode) {
         if (!Bukkit.isPrimaryThread() || Bukkit.isTickingWorlds() || api.worlds().changes(world).isRecording()
             || !closedBoundary(kind,footprint,this::boundaryState)) throw incomplete();
-        var durable=new JournalRollbackIntents(api,world.getUID(),(connection,committed) -> store.append(connection,
-            world.getUID(),System.currentTimeMillis(),actor,player,mode,"journal-"+kind.command+"-rollback",
-            committed.changes().stream().map(c -> new JournalStore.Change(c.cell().x(),c.cell().y(),c.cell().z(),
-                c.expected(),c.replacement(),null,null,false)).toList()));
+        var durable=new JournalEnvironmentSettlement(api,store,world,this,
+            kind==JournalIncidentOrigins.Kind.FIRE ? JournalEnvironmentSettlement.Kind.FIRE : JournalEnvironmentSettlement.Kind.VINES,actor,player,mode,List.of());
         JournalRollbackExecutor.apply(UUID.randomUUID(),plan,this,durable,JournalIncidentOrigins.MAX_CELLS);
     }
 }

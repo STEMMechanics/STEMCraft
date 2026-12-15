@@ -41,25 +41,38 @@ class JournalRollbackIntentsTest {
                 statement.execute("CREATE TABLE audit_test(n INTEGER NOT NULL)");
             }
 
+            var drops=List.of(new JournalRollbackIntents.Drop(UUID.randomUUID(),1,64,8,new byte[]{1,2}));
             var failed = new JournalRollbackIntents(api,world,(c, recorded) -> {
                 try (var statement = c.createStatement()) { statement.execute("INSERT INTO audit_test VALUES(1)"); }
                 throw new SQLException("Simulated audit failure");
-            });
+            },drops);
+            var store=new JournalStore(api);
+            store.start();
+            assertNull(store.recovery(world));
             failed.prepare(intent,plan);
+            var evidence=store.recovery(world);
+            assertEquals(intent,evidence.id());
+            assertEquals(List.of(new JournalStore.RecoveryCell(1,64,8,"minecraft:stone","minecraft:air")),evidence.cells());
+            assertEquals(1,evidence.drops());
+            assertNull(store.recovery(UUID.randomUUID()));
             assertEquals(1,count(connection,"world_journal_recovery"));
             assertEquals(1,count(connection,"world_journal_recovery_cells"));
+            assertEquals(1,count(connection,"world_journal_recovery_drops"));
             assertThrows(IllegalStateException.class,() -> failed.prepare(UUID.randomUUID(),plan));
             assertThrows(IllegalStateException.class,() -> failed.finish(intent,plan));
             assertEquals(0,count(connection,"audit_test"));
             assertEquals(1,count(connection,"world_journal_recovery_cells"));
 
+            assertEquals(1,count(connection,"world_journal_recovery_drops"));
             var completed = new JournalRollbackIntents(api,world,(c, recorded) -> {
                 try (var statement = c.createStatement()) { statement.execute("INSERT INTO audit_test VALUES(2)"); }
-            });
+            },drops);
             completed.finish(intent,plan);
             assertEquals(1,count(connection,"audit_test"));
             assertEquals(0,count(connection,"world_journal_recovery"));
             assertEquals(0,count(connection,"world_journal_recovery_cells"));
+            assertEquals(0,count(connection,"world_journal_recovery_drops"));
+            assertNull(store.recovery(world));
         }
     }
 

@@ -52,5 +52,31 @@ class JournalWaterOriginsTest {
         assertFalse(trace.complete(source.chain()));
     }
 
+    @Test void separateSourcesRemainEligibleButTouchingFlowPoisonsBoth() {
+        var trace=new JournalWaterOrigins();
+        var a=trace.bucket(cell(1),ALEX,10);
+        var b=trace.bucket(cell(10),EVE,11);
+        assertEquals(a,trace.flowOrigin(cell(1),cell(2),500));
+        assertTrue(trace.provesWetNeighborhood(cell(2),a,java.util.List.of(cell(1)),true,500));
+        assertTrue(trace.complete(a.chain()));
+        assertTrue(trace.complete(b.chain()));
+        assertFalse(trace.provesWetNeighborhood(cell(2),a,java.util.List.of(cell(1),cell(10)),true,501));
+        assertFalse(trace.complete(a.chain()));
+        assertFalse(trace.complete(b.chain()));
+        assertNull(trace.flowOrigin(cell(1),cell(2),502));
+    }
+
+    @Test void staleAndUnloadedBoundariesAreNotEvidenceOfASeparateSpill() {
+        var trace=new JournalWaterOrigins();
+        var old=trace.bucket(cell(5),ALEX,10);
+        var recent=trace.bucket(cell(6),EVE,121_000);
+        trace.boundary(cell(5),cell(6),121_001);
+        assertFalse(trace.complete(old.chain()));
+        assertFalse(trace.complete(recent.chain()));
+        var third=trace.bucket(cell(8),EVE,121_002);
+        assertFalse(trace.provesWetNeighborhood(cell(7),third,java.util.List.of(cell(8)),false,121_003));
+        assertFalse(trace.complete(third.chain()));
+    }
+
     private static Cell cell(int x) { return new Cell(WORLD,x,62,3); }
 }

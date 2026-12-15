@@ -49,6 +49,10 @@ final class JournalRollbackExecutor {
     }
 
     static void apply(UUID intent, Plan plan, WorldAccess world, Journal journal, int limit) {
+        apply(intent,plan,world,journal,limit,() -> {});
+    }
+
+    static void apply(UUID intent,Plan plan,WorldAccess world,Journal journal,int limit,Runnable beforeWrites) {
         Objects.requireNonNull(intent, "intent");
         if (limit<1 || limit>JournalWaterRollback.MAX_CELLS || plan.changes().isEmpty() || plan.changes().size()>limit)
             throw new IllegalArgumentException("Rollback requires 1–" + limit + " verified changes.");
@@ -65,6 +69,7 @@ final class JournalRollbackExecutor {
         // Do not mutate the world unless the before/after evidence is durable.
         journal.prepare(intent, plan);
         try {
+            beforeWrites.run();
             for (var change : plan.changes()) {
                 if (!valid(change, world)) throw new IllegalStateException("Live state changed during rollback.");
                 world.write(change.cell(), change.replacement());

@@ -21,6 +21,31 @@ class JournalIncidentRollbackTest {
         assertTrue(JournalIncidentRollback.samePreview(earlier,plan));
     }
 
+    @Test void restoresOnlyCanonicalBurnedLogAxisAfterSpreadAndFade() {
+        String log="minecraft:oak_log[axis=z]";
+        var rows=List.of(row(1,ROOT,"fire-root",AIR,FIRE0,CAUSE),row(2,CHILD,"fire-burn",log,FIRE0,CAUSE),
+            row(3,CHILD,"fire-fade",FIRE9,AIR,CAUSE));
+        var live=Map.of(ROOT,FIRE9,CHILD,AIR);
+        var plan=JournalIncidentRollback.plan(FIRE,CAUSE,live.keySet(),rows,rows,live::get);
+        assertEquals(List.of(new Change(ROOT,FIRE9,AIR),new Change(CHILD,AIR,log)),plan.changes());
+        for (String invalid : List.of("minecraft:oak_log[axis=z,waterlogged=true]",
+            "minecraft:crimson_stem[axis=z]","custom:oak_log[axis=z]")) {
+            var bad=List.of(rows.getFirst(),row(2,CHILD,"fire-burn",invalid,AIR,CAUSE));
+            assertThrows(IllegalArgumentException.class,() ->
+                JournalIncidentRollback.plan(FIRE,CAUSE,live.keySet(),bad,bad,live::get));
+        }
+    }
+
+    @Test void burnedColoursAndDryWoodSlabsRetainTheirState() {
+        for (String fuel:List.of("minecraft:orange_wool","minecraft:bookshelf",
+            "minecraft:oak_slab[type=top,waterlogged=false]")) {
+            var rows=List.of(row(1,ROOT,"fire-root",AIR,FIRE0,CAUSE),row(2,CHILD,"fire-burn",fuel,AIR,CAUSE));
+            var live=Map.of(ROOT,FIRE9,CHILD,AIR);
+            var plan=JournalIncidentRollback.plan(FIRE,CAUSE,live.keySet(),rows,rows,live::get);
+            assertEquals(new Change(CHILD,AIR,fuel),plan.changes().getLast());
+        }
+    }
+
     @Test void exactVineFacesAndNaturalGrowthUseOneTree() {
         var extra="minecraft:vine[east=true,north=true]";
         var rows=List.of(row(1,ROOT,"vine-root",AIR,VINE,CAUSE),row(2,CHILD,"vine-spread",AIR,VINE,CAUSE),
