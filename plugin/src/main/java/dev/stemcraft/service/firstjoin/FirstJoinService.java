@@ -9,7 +9,6 @@ import dev.stemcraft.api.service.stembot.StemBotSession;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
-import org.bukkit.Location;
 import org.bukkit.NamespacedKey;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
@@ -21,7 +20,6 @@ import org.jetbrains.annotations.Nullable;
 
 import java.time.Instant;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
@@ -39,7 +37,6 @@ public class FirstJoinService extends BaseService {
     private int maximumAttempts;
     private int minimumNumber;
     private int maximumNumber;
-    private double movementTolerance;
     private String bypassPermission;
     private String stemBotAction;
     private NamespacedKey verifiedKey;
@@ -58,7 +55,7 @@ public class FirstJoinService extends BaseService {
         reloadSettings();
         ensureStorage();
         new FirstJoinListener(plugin, api, this).register();
-        timeoutTask = Bukkit.getGlobalRegionScheduler().runAtFixedRate(plugin, task -> expireTimedOutSessions(), 20L, 20L);
+        timeoutTask = Bukkit.getGlobalRegionScheduler().runAtFixedRate(plugin, task -> updateSessions(), 20L, 20L);
         api.playerResets().register(new PlayerResetHandler() {
             public @NotNull String id() { return "first-join-state"; }
             public @NotNull Set<PlayerResetScope> scopes() { return Set.of(PlayerResetScope.COMPLETE); }
@@ -88,11 +85,10 @@ public class FirstJoinService extends BaseService {
 
     private void reloadSettings() {
         enabled = getConfigSection().getBoolean("enabled", true);
-        timeoutSeconds = getConfigSection().getInt("timeout-seconds", 60);
+        timeoutSeconds = getConfigSection().getInt("timeout-seconds", 120);
         maximumAttempts = getConfigSection().getInt("maximum-attempts", 3);
         minimumNumber = getConfigSection().getInt("minimum-number", 1);
-        maximumNumber = getConfigSection().getInt("maximum-number", 20);
-        movementTolerance = getConfigSection().getDouble("movement-tolerance", 0.5d);
+        maximumNumber = getConfigSection().getInt("maximum-number", 5);
         String verifiedKeyId = getConfigSection().getString("verified-key", "human_verified");
         bypassPermission = getConfigSection().getString("bypass-permission", "stemcraft.firstjoin.bypass");
         stemBotAction = getConfigSection().getString("stembot-action", "").trim();
@@ -137,8 +133,10 @@ public class FirstJoinService extends BaseService {
         }
 
         FirstJoinSession session = createSession(player);
+        removeSession(player.getUniqueId());
         sessions.put(player.getUniqueId(), session);
         resumeWelcome(player);
+        sendFirstJoinPrompt(player, session);
     }
 
     /** Reattach the guide after a world transition, retaining the question and deadline. */
@@ -147,13 +145,38 @@ public class FirstJoinService extends BaseService {
         if(!hasActiveSession(player.getUniqueId())||session==null) return;
         StemBotSession previous=guides.remove(player.getUniqueId());
         if(previous!=null) previous.close();
-        var bot=api.stemBot();
-        if(bot!=null) bot.open(player).ifPresent(guide->{
-            guides.put(player.getUniqueId(),guide);
-            guide.follow(true);
-            guide.listen(input -> processChatResponse(player,input));
-        });
-        sendFirstJoinPrompt(player,session);
+        updatePrompt(player, session, System.currentTimeMillis());
+        long revision = session.moveGuide();
+        if (api.stemBot() == null) return;
+        // Join routing and chunk loads can still be underway on the join/world-change tick.
+        scheduleGuide(player, session, revision, 5L, 4);
+    }
+
+    private void scheduleGuide(Player player, FirstJoinSession session, long revision, long delay, int attempts) {
+        player.getScheduler().runDelayed(plugin, task -> {
+            UUID id = player.getUniqueId();
+            if (sessions.get(id) != session || !session.matchesGuide(revision) || !player.isOnline()
+                    || session.isExpired(System.currentTimeMillis())) return;
+            var bot = api.stemBot();
+            if (bot == null || !bot.available()) return;
+            var opened = bot.open(player);
+            StemBotSession guide = opened.orElse(null);
+            if (guide == null || !guide.active()) {
+                if (guide != null) guide.close();
+                if (attempts > 1) scheduleGuide(player, session, revision, 20L, attempts - 1);
+                return;
+            }
+            guides.put(id, guide);
+            guide.follow(false);
+            guide.listen(input -> processChatResponse(player, input));
+        }, null, delay);
+    }
+
+    public boolean deferAnnouncements(Player player, Runnable action) {
+        FirstJoinSession session = sessions.get(player.getUniqueId());
+        if (session == null) return false;
+        session.deferAnnouncements(action);
+        return true;
     }
 
     public boolean guideHandlesChat(UUID playerId) {
@@ -167,54 +190,19 @@ public class FirstJoinService extends BaseService {
             return;
         }
 
-        if (session.isExpired(System.currentTimeMillis())) {
-            timeoutPlayer(player);
-            return;
-        }
-
-        FirstJoinEvaluationResult result = evaluateResponse(session, input, System.currentTimeMillis());
+        long now = System.currentTimeMillis();
+        FirstJoinEvaluationResult result = evaluateResponse(session, input, now);
         switch (result.outcome()) {
             case success -> completeFirstJoinCheck(player);
+            case nonNumeric -> api.messages().info(player, "FIRST_JOIN_REQUIRED", "question", session.prompt());
             case incorrect -> {
+                updatePrompt(player, session, now);
                 sendVerificationMessage(player, "FIRST_JOIN_INCORRECT", "question", session.prompt());
-                sendVerificationMessage(player, "FIRST_JOIN_ATTEMPTS_LEFT", "attempts", session.attemptsRemaining());
+                api.messages().info(player, "FIRST_JOIN_ATTEMPTS_LEFT", "attempts", session.attemptsRemaining());
             }
             case failure -> failPlayer(player);
             case expired -> timeoutPlayer(player);
         }
-    }
-
-    public void handleMove(org.bukkit.event.player.PlayerMoveEvent event) {
-        Player player = event.getPlayer();
-        FirstJoinSession session = sessions.get(player.getUniqueId());
-        if (session == null) {
-            return;
-        }
-
-        StemBotSession guide=guides.get(player.getUniqueId());
-        if(guide!=null&&guide.active()) {
-            // If the guide disappears, freeze at the latest location rather than the join point.
-            session.updateInitialLocation(event.getTo());
-            return;
-        }
-
-        Location to = event.getTo();
-
-        Location initial = session.initialLocation();
-        if (!Objects.equals(initial.getWorld(), to.getWorld())) {
-            event.setTo(withDirection(initial, to));
-            return;
-        }
-
-        double dx = to.getX() - initial.getX();
-        double dy = to.getY() - initial.getY();
-        double dz = to.getZ() - initial.getZ();
-        double distanceSquared = (dx * dx) + (dy * dy) + (dz * dz);
-        if (distanceSquared <= (movementTolerance * movementTolerance)) {
-            return;
-        }
-
-        event.setTo(withDirection(initial, to));
     }
 
     public void cancelIfActive(@NotNull Player player, @NotNull Cancellable event) {
@@ -229,7 +217,7 @@ public class FirstJoinService extends BaseService {
         FirstJoinSession session=sessions.get(player.getUniqueId());
         if(!hasActiveSession(player.getUniqueId())||session==null) return;
         event.setCancelled(true);
-        sendVerificationMessage(player,"FIRST_JOIN_COMMAND_BLOCKED");
+        api.messages().info(player,"FIRST_JOIN_COMMAND_BLOCKED");
         sendVerificationMessage(player,"FIRST_JOIN_REQUIRED","question",session.prompt());
     }
 
@@ -237,19 +225,6 @@ public class FirstJoinService extends BaseService {
         StemBotSession guide=guides.get(player.getUniqueId());
         if(guide!=null&&guide.speak(api.messages().text(player,key,placeholders))) return;
         api.messages().info(player,key,placeholders);
-    }
-
-    public void handleTeleport(@NotNull Player player, @Nullable Location to) {
-        if (to == null) {
-            return;
-        }
-
-        FirstJoinSession session = sessions.get(player.getUniqueId());
-        if (session == null) {
-            return;
-        }
-
-        session.updateInitialLocation(to);
     }
 
     public @Nullable Player resolvePlayerDamager(@NotNull EntityDamageByEntityEvent event) {
@@ -267,7 +242,11 @@ public class FirstJoinService extends BaseService {
     }
 
     public void removeSession(@NotNull UUID playerId) {
-        sessions.remove(playerId);
+        FirstJoinSession session = sessions.remove(playerId);
+        if (session != null) {
+            Player player = Bukkit.getPlayer(playerId);
+            if (player != null) session.hideBar(player);
+        }
         StemBotSession guide=guides.remove(playerId);
         if(guide!=null) guide.close();
     }
@@ -346,7 +325,8 @@ public class FirstJoinService extends BaseService {
         }
 
         Integer parsed = parseInt(input);
-        if (parsed != null && parsed == session.expectedAnswer()) {
+        if (parsed == null) return new FirstJoinEvaluationResult(FirstJoinOutcome.nonNumeric);
+        if (parsed == session.expectedAnswer()) {
             return new FirstJoinEvaluationResult(FirstJoinOutcome.success);
         }
 
@@ -362,7 +342,8 @@ public class FirstJoinService extends BaseService {
     private void completeFirstJoinCheck(@NotNull Player player) {
         markVerified(player.getUniqueId(), player.getName(), player);
         sendVerificationMessage(player, "FIRST_JOIN_SUCCESS");
-        sessions.remove(player.getUniqueId());
+        FirstJoinSession completed = sessions.remove(player.getUniqueId());
+        completed.hideBar(player);
         StemBotSession guide=guides.remove(player.getUniqueId());
         var bot=api.stemBot();
         if(stemBotAction==null||stemBotAction.isBlank()) {
@@ -375,6 +356,7 @@ public class FirstJoinService extends BaseService {
             if(guide!=null) guide.close();
             plugin.getLogger().warning("First-join STEMBot action is unavailable: " + stemBotAction);
         }
+        completed.releaseAnnouncements();
         plugin.getLogger().info("First-join check passed for " + player.getName() + " [" + player.getUniqueId() + "]");
     }
 
@@ -391,21 +373,13 @@ public class FirstJoinService extends BaseService {
     }
 
     private void sendFirstJoinPrompt(@NotNull Player player, @NotNull FirstJoinSession session) {
-        sendVerificationMessage(player, "FIRST_JOIN_WELCOME");
+        api.messages().info(player, "FIRST_JOIN_WELCOME");
         sendVerificationMessage(player, "FIRST_JOIN_REQUIRED", "question", session.prompt());
-        sendVerificationMessage(player, "FIRST_JOIN_PRIVATE");
     }
 
     private FirstJoinSession createSession(@NotNull Player player) {
-        FirstJoinQuestion question = generateQuestion();
-        return new FirstJoinSession(
-            player.getUniqueId(),
-            question.answer(),
-            maximumAttempts,
-            System.currentTimeMillis() + (Math.max(1, timeoutSeconds) * 1000L),
-            player.getLocation(),
-            question.prompt()
-        );
+        return new FirstJoinSession(player.getUniqueId(), generateQuestion(), maximumAttempts,
+                System.currentTimeMillis(), Math.max(1, timeoutSeconds) * 1000L);
     }
 
     private boolean bypassesFirstJoinCheck(@NotNull Player player) {
@@ -449,20 +423,37 @@ public class FirstJoinService extends BaseService {
         player.getPersistentDataContainer().set(verifiedKey, PersistentDataType.BYTE, (byte) 1);
     }
 
-    private void expireTimedOutSessions() {
-        long now = System.currentTimeMillis();
+    private void updateSessions() {
         for (FirstJoinSession session : sessions.values()) {
-            if (!session.isExpired(now)) {
-                continue;
-            }
-
             Player player = Bukkit.getPlayer(session.playerId());
             if (player == null || !player.isOnline()) {
                 removeSession(session.playerId());
                 continue;
             }
+            player.getScheduler().run(plugin, task -> updatePrompt(player, session, System.currentTimeMillis()), null);
+        }
+    }
 
-            player.getScheduler().run(plugin, task -> timeoutPlayer(player), () -> removeSession(session.playerId()));
+    void updatePrompt(Player player, FirstJoinSession session, long now) {
+        // A queued tick may arrive after a successful answer, quit or reconnect.
+        if (sessions.get(player.getUniqueId()) != session || !player.isOnline()) return;
+        if (session.isExpired(now)) {
+            timeoutPlayer(player);
+            return;
+        }
+        long remaining = session.expiresAt() - now;
+        long seconds = (remaining + 999L) / 1000L;
+        String label = api.messages().text(player, "FIRST_JOIN_BAR",
+                "question", session.prompt(), "seconds", seconds);
+        // Existing locale packs may predate the countdown and reminder.
+        if ("FIRST_JOIN_BAR".equals(label)) {
+            label = "Answer in chat: " + session.prompt() + "   |   " + seconds + "s left";
+        }
+        session.updateBar(player, Component.text(label), remaining);
+        if (session.reminderDue(remaining)) {
+            String reminder = api.messages().text(player, "FIRST_JOIN_REMINDER", "question", session.prompt());
+            String key = "FIRST_JOIN_REMINDER".equals(reminder) ? "FIRST_JOIN_REQUIRED" : "FIRST_JOIN_REMINDER";
+            api.messages().info(player, key, "question", session.prompt());
         }
     }
 
@@ -481,13 +472,6 @@ public class FirstJoinService extends BaseService {
         }
     }
 
-    private @NotNull Location withDirection(@NotNull Location base, @NotNull Location directionSource) {
-        Location reset = base.clone();
-        reset.setYaw(directionSource.getYaw());
-        reset.setPitch(directionSource.getPitch());
-        return reset;
-    }
-
     private @NotNull String displayName(@NotNull OfflinePlayer player) {
         String name = player.getName();
         return name == null || name.isBlank() ? player.getUniqueId().toString() : name;
@@ -499,6 +483,7 @@ public class FirstJoinService extends BaseService {
     enum FirstJoinOutcome {
         success,
         incorrect,
+        nonNumeric,
         failure,
         expired
     }

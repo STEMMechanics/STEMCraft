@@ -115,6 +115,26 @@ class StemBotHelpTest {
         MockBukkit.unmock();
     }
 
+    @Test void missingGroundWarnsManualSummonsButNotAutomaticGuides() {
+        var newcomer = mock(org.bukkit.entity.Player.class);
+        when(newcomer.getUniqueId()).thenReturn(UUID.randomUUID());
+        when(newcomer.isOnline()).thenReturn(true);
+        when(newcomer.getLocation()).thenReturn(new org.bukkit.Location(null,0,64,0));
+
+        var guide = feature.open(newcomer).orElseThrow();
+        assertFalse(guide.active());
+        guide.close();
+        verify(newcomer,never()).sendMessage(any(net.kyori.adventure.text.Component.class));
+
+        feature.startAction(newcomer,"directions");
+        verify(newcomer,never()).sendMessage(any(net.kyori.adventure.text.Component.class));
+
+        feature.summon(newcomer,"directions");
+        verify(newcomer).sendMessage(net.kyori.adventure.text.Component.text(
+            "Give me a little clear ground nearby, then summon STEMBot again.",
+            net.kyori.adventure.text.format.NamedTextColor.YELLOW));
+    }
+
     @Test void helpCompletionReplacesBukkitSuggestionsWithConfiguredTopics() {
         assertEquals(List.of("close","mail","wilderness"),complete(player,"/help ",true));
         assertEquals(List.of("wilderness"),complete(player,"/HELP WI",true));

@@ -4,6 +4,8 @@ import dev.stemcraft.STEMCraft;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.service.database.DatabaseService;
 import dev.stemcraft.api.service.message.MessageService;
+import io.papermc.paper.threadedregions.scheduler.EntityScheduler;
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Player;
 import org.bukkit.persistence.PersistentDataType;
@@ -16,8 +18,10 @@ import org.mockbukkit.mockbukkit.entity.PlayerMock;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.Queue;
 import java.util.Random;
+import java.util.function.Consumer;
 import java.util.UUID;
 import java.util.logging.Logger;
 
@@ -27,7 +31,9 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -51,6 +57,7 @@ class FirstJoinServiceTest {
         when(plugin.getLogger()).thenReturn(Logger.getLogger("firstjoin-test"));
         when(api.database()).thenReturn(database);
         when(api.messages()).thenReturn(messages);
+        when(messages.text(any(),anyString(),any(Object[].class))).thenReturn("Welcome question");
     }
 
     @AfterEach
@@ -84,7 +91,7 @@ class FirstJoinServiceTest {
     @Test
     void correctResponseReturnsSuccess() throws Exception {
         FirstJoinService service = createService(new Random(1L));
-        FirstJoinSession session = new FirstJoinSession(UUID.randomUUID(), 13, 3, System.currentTimeMillis() + 1_000L, server.addPlayer().getLocation(), "8 + 5 = ?");
+        FirstJoinSession session = new FirstJoinSession(UUID.randomUUID(), new FirstJoinQuestion("8 + 5 = ?", 13), 3, System.currentTimeMillis(), 1_000L);
 
         FirstJoinService.FirstJoinEvaluationResult result = service.evaluateResponse(session, "13", System.currentTimeMillis());
 
@@ -95,7 +102,7 @@ class FirstJoinServiceTest {
     @Test
     void incorrectResponseReducesAttemptsAndGeneratesNewQuestion() throws Exception {
         FirstJoinService service = createService(new FixedRandom(true, 1, 1));
-        FirstJoinSession session = new FirstJoinSession(UUID.randomUUID(), 9, 3, System.currentTimeMillis() + 1_000L, server.addPlayer().getLocation(), "5 + 4 = ?");
+        FirstJoinSession session = new FirstJoinSession(UUID.randomUUID(), new FirstJoinQuestion("5 + 4 = ?", 9), 3, System.currentTimeMillis(), 1_000L);
 
         FirstJoinService.FirstJoinEvaluationResult result = service.evaluateResponse(session, "7", System.currentTimeMillis());
 
@@ -107,7 +114,7 @@ class FirstJoinServiceTest {
     @Test
     void expiredSessionReturnsExpired() throws Exception {
         FirstJoinService service = createService(new Random(1L));
-        FirstJoinSession session = new FirstJoinSession(UUID.randomUUID(), 4, 3, System.currentTimeMillis() - 100L, server.addPlayer().getLocation(), "2 + 2 = ?");
+        FirstJoinSession session = new FirstJoinSession(UUID.randomUUID(), new FirstJoinQuestion("2 + 2 = ?", 4), 3, System.currentTimeMillis() - 2_000L, 100L);
 
         FirstJoinService.FirstJoinEvaluationResult result = service.evaluateResponse(session, "4", System.currentTimeMillis());
 
@@ -142,7 +149,7 @@ class FirstJoinServiceTest {
         sessionsField.setAccessible(true);
         @SuppressWarnings("unchecked")
         var sessions = (java.util.Map<UUID, FirstJoinSession>) sessionsField.get(service);
-        sessions.put(player.getUniqueId(), new FirstJoinSession(player.getUniqueId(), 2, 3, Instant.now().toEpochMilli() + 1000L, player.getLocation(), "1 + 1 = ?"));
+        sessions.put(player.getUniqueId(), new FirstJoinSession(player.getUniqueId(), new FirstJoinQuestion("1 + 1 = ?", 2), 3, System.currentTimeMillis(), 1000L));
 
         service.resetFirstJoinStatus(player, "console");
 
@@ -169,22 +176,33 @@ class FirstJoinServiceTest {
     }
 
     @Test
-    void botPresentsWelcomeAndTransitionsOnlyAfterCorrectAnswer() throws Exception {
+    void guideAppearsAfterQuietRetryAndTransitionsOnlyAfterCorrectAnswer() throws Exception {
         FirstJoinService service=createService(new FixedRandom(true,1,1));
-        PlayerMock player=server.addPlayer("NewPlayer");
+        PlayerMock player=spy(server.addPlayer("NewPlayer"));
+        var delayed = captureGuideAttempts(player);
         var bot=mock(dev.stemcraft.api.service.stembot.StemBotService.class);
         var guide=mock(dev.stemcraft.api.service.stembot.StemBotSession.class);
-        when(bot.open(player)).thenReturn(java.util.Optional.of(guide));
+        when(bot.available()).thenReturn(true);
+        var waiting = mock(dev.stemcraft.api.service.stembot.StemBotSession.class);
+        when(bot.open(player)).thenReturn(java.util.Optional.of(waiting)).thenReturn(java.util.Optional.of(guide));
         when(api.stemBot()).thenReturn(bot);
-        when(messages.text(any(),anyString(),any(Object[].class))).thenReturn("Welcome question");
         when(guide.speak(any())).thenReturn(true);
         when(guide.active()).thenReturn(true);
         when(bot.hasAction("first-hub")).thenReturn(true);
         when(guide.startAction("first-hub")).thenReturn(true);
         service.handleJoin(player);
+        verify(bot,org.mockito.Mockito.never()).open(player);
+        verify(messages).info(player,"FIRST_JOIN_REQUIRED","question","2 + 2 = ?");
+        service.resumeWelcome(player);
+        delayed.remove().accept(mock(ScheduledTask.class)); // obsolete attempt before hub routing
+        verify(bot,org.mockito.Mockito.never()).open(player);
+        delayed.remove().accept(mock(ScheduledTask.class)); // no loaded spawn spot yet
         verify(bot).open(player);
-        verify(guide).follow(true);
-        verify(guide,times(3)).speak("Welcome question");
+        verify(waiting).close();
+        delayed.remove().accept(mock(ScheduledTask.class)); // now able to attach
+        verify(bot,times(2)).open(player);
+        verify(guide).follow(false);
+        assertTrue(delayed.isEmpty());
         org.mockito.ArgumentCaptor<java.util.function.Consumer<String>> replies=org.mockito.ArgumentCaptor.captor();
         verify(guide).listen(replies.capture());
         java.util.function.Consumer<String> reply=replies.getValue();
@@ -206,47 +224,103 @@ class FirstJoinServiceTest {
     }
 
     @Test
-    void movementRequiresAnActiveVerificationActorAndCleanupClosesIt() throws Exception {
-        FirstJoinService service=createService(new FixedRandom(true,1,1));
-        PlayerMock player=server.addPlayer("NewPlayer");
+    void countdownUpdatesOnePrivateBarAndHidesItOnCleanup() {
+        Player player = mock(Player.class);
+        var session = new FirstJoinSession(UUID.randomUUID(), new FirstJoinQuestion("2 + 2 = ?", 4),
+                3, 0, 120_000);
+        var label = net.kyori.adventure.text.Component.text("2 + 2 = ?");
+        session.updateBar(player, label, 120_000);
+        session.updateBar(player, label, 30_000);
+        org.mockito.ArgumentCaptor<net.kyori.adventure.bossbar.BossBar> shown = org.mockito.ArgumentCaptor.captor();
+        verify(player).showBossBar(shown.capture());
+        assertEquals(0.25f, shown.getValue().progress());
+        assertEquals(label, shown.getValue().name());
+        session.hideBar(player);
+        verify(player).hideBossBar(shown.getValue());
+    }
+
+    @Test
+    void fallbackKeepsTheQuestionVisibleWithoutRepeatingChatOnWorldChange() throws Exception {
+        FirstJoinService service = createService(new FixedRandom(true, 1, 1));
+        PlayerMock player = server.addPlayer("NewPlayer");
         service.handleJoin(player);
-        var from=player.getLocation();
-        var to=from.clone().add(5,0,0);
-        var withoutBot=mock(org.bukkit.event.player.PlayerMoveEvent.class);
-        when(withoutBot.getPlayer()).thenReturn(player);
-        when(withoutBot.getTo()).thenReturn(to);
-        service.handleMove(withoutBot);
-        verify(withoutBot).setTo(from);
-        var bot=mock(dev.stemcraft.api.service.stembot.StemBotService.class);
-        var guide=mock(dev.stemcraft.api.service.stembot.StemBotSession.class);
-        when(bot.open(player)).thenReturn(java.util.Optional.of(guide));
-        when(api.stemBot()).thenReturn(bot);
-        when(guide.active()).thenReturn(true);
-        when(bot.hasAction("first-hub")).thenReturn(true);
-        when(guide.startAction("first-hub")).thenReturn(true);
         service.resumeWelcome(player);
-        var withBot=mock(org.bukkit.event.player.PlayerMoveEvent.class);
-        when(withBot.getPlayer()).thenReturn(player);
-        when(withBot.getTo()).thenReturn(to);
-        service.handleMove(withBot);
-        verify(withBot,org.mockito.Mockito.never()).setTo(any());
+        verify(messages).info(player, "FIRST_JOIN_WELCOME");
+        verify(messages).info(player, "FIRST_JOIN_REQUIRED", "question", "2 + 2 = ?");
+        assertTrue(service.hasActiveSession(player.getUniqueId()));
         service.removeSession(player.getUniqueId());
-        verify(guide).close();
+        assertFalse(service.hasActiveSession(player.getUniqueId()));
+    }
+
+    @Test
+    void chatIsNotAnAttemptAndJoinAnnouncementsWaitForSuccess() throws Exception {
+        FirstJoinService service = createService(new FixedRandom(true, 1, 1));
+        setField(service, "stemBotAction", "");
+        PlayerMock player = server.addPlayer("NewPlayer");
+        Runnable announce = mock(Runnable.class);
+        service.handleJoin(player);
+        assertTrue(service.deferAnnouncements(player, announce));
+        for (String input : new String[]{"hi", "help", "bye"}) service.processChatResponse(player, input);
+        verify(announce, org.mockito.Mockito.never()).run();
+        service.processChatResponse(player, "4");
+        verify(announce).run();
+        assertFalse(service.deferAnnouncements(player, announce));
+        assertFalse(service.hasActiveSession(player.getUniqueId()));
+    }
+
+    @Test
+    void reminderIsSentOnceAndAStaleTimeoutCannotKickAReconnectedPlayer() throws Exception {
+        FirstJoinService service = createService(new FixedRandom(true, 1, 1));
+        PlayerMock player = server.addPlayer("NewPlayer");
+        service.handleJoin(player);
+        Field field = FirstJoinService.class.getDeclaredField("sessions");
+        field.setAccessible(true);
+        FirstJoinSession session = (FirstJoinSession) ((java.util.Map<?, ?>)field.get(service)).get(player.getUniqueId());
+        service.updatePrompt(player, session, session.expiresAt() - 30_001);
+        verify(messages, org.mockito.Mockito.never()).info(player, "FIRST_JOIN_REMINDER", "question", "2 + 2 = ?");
+        service.updatePrompt(player, session, session.expiresAt() - 30_000);
+        service.updatePrompt(player, session, session.expiresAt() - 1_000);
+        verify(messages).info(player, "FIRST_JOIN_REMINDER", "question", "2 + 2 = ?");
+        Runnable old = mock(Runnable.class);
+        service.deferAnnouncements(player, old);
+        service.removeSession(player.getUniqueId());
+        service.handleJoin(player);
+        service.updatePrompt(player, session, session.expiresAt());
+        assertTrue(player.isOnline());
+        service.processChatResponse(player, "4");
+        verify(old, org.mockito.Mockito.never()).run();
     }
 
     @Test
     void missingCompletionActionClosesGuideWithoutBlockingVerification() throws Exception {
         FirstJoinService service=createService(new FixedRandom(true,1,1));
-        PlayerMock player=server.addPlayer("NewPlayer");
+        PlayerMock player=spy(server.addPlayer("NewPlayer"));
+        var delayed = captureGuideAttempts(player);
         var bot=mock(dev.stemcraft.api.service.stembot.StemBotService.class);
         var guide=mock(dev.stemcraft.api.service.stembot.StemBotSession.class);
         when(api.stemBot()).thenReturn(bot);
+        when(bot.available()).thenReturn(true);
+        when(guide.active()).thenReturn(true);
         when(bot.open(player)).thenReturn(java.util.Optional.of(guide));
         service.handleJoin(player);
+        delayed.remove().accept(mock(ScheduledTask.class));
         service.processChatResponse(player,"4");
         assertFalse(service.hasActiveSession(player.getUniqueId()));
         verify(guide).close();
         verify(guide,org.mockito.Mockito.never()).startAction(anyString());
+    }
+
+    private Queue<Consumer<ScheduledTask>> captureGuideAttempts(Player player) {
+        Queue<Consumer<ScheduledTask>> tasks = new ArrayDeque<>();
+        EntityScheduler scheduler = mock(EntityScheduler.class);
+        doReturn(scheduler).when(player).getScheduler();
+        when(scheduler.runDelayed(org.mockito.ArgumentMatchers.eq(plugin), any(),
+                org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.anyLong()))
+            .thenAnswer(call -> {
+                tasks.add(call.getArgument(1));
+                return mock(ScheduledTask.class);
+            });
+        return tasks;
     }
 
     private FirstJoinService createService(Random random) throws Exception {
@@ -255,7 +329,6 @@ class FirstJoinServiceTest {
         setField(service, "maximumNumber", 20);
         setField(service, "maximumAttempts", 3);
         setField(service, "timeoutSeconds", 60);
-        setField(service, "movementTolerance", 0.5d);
         setField(service, "bypassPermission", "stemcraft.firstjoin.bypass");
         setField(service, "enabled", true);
         setField(service, "stemBotAction", "first-hub");
