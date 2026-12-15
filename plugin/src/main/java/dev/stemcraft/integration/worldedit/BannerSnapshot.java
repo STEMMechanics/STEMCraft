@@ -1,8 +1,9 @@
 package dev.stemcraft.integration.worldedit;
 
+import io.papermc.paper.registry.RegistryAccess;
+import io.papermc.paper.registry.RegistryKey;
 import org.bukkit.DyeColor;
 import org.bukkit.NamespacedKey;
-import org.bukkit.Registry;
 import org.bukkit.block.Banner;
 import org.bukkit.block.banner.Pattern;
 
@@ -68,8 +69,9 @@ final class BannerSnapshot {
     static Optional<byte[]> capture(Banner banner) {
         if (banner.customName()!=null || !banner.getPersistentDataContainer().isEmpty()) return Optional.empty();
         try {
+            var registry=RegistryAccess.registryAccess().getRegistry(RegistryKey.BANNER_PATTERN);
             return Optional.of(encode(banner.getPatterns().stream().map(pattern -> new Layer(
-                Registry.BANNER_PATTERN.getKeyOrThrow(pattern.getPattern()).toString(),pattern.getColor())).toList()));
+                registry.getKeyOrThrow(pattern.getPattern()).toString(),pattern.getColor())).toList()));
         } catch (IllegalArgumentException | IllegalStateException unsupported) {
             return Optional.empty();
         }
@@ -77,8 +79,9 @@ final class BannerSnapshot {
 
     static void restore(Banner banner,byte[] data) {
         if (capture(banner).isEmpty()) throw new IllegalStateException("The banner has unsupported data.");
+        var registry=RegistryAccess.registryAccess().getRegistry(RegistryKey.BANNER_PATTERN);
         var patterns=decode(data).stream().map(layer -> new Pattern(layer.dye(),
-            Registry.BANNER_PATTERN.getOrThrow(NamespacedKey.fromString(layer.pattern())))).toList();
+            registry.getOrThrow(NamespacedKey.fromString(layer.pattern())))).toList();
         banner.setPatterns(patterns);
         if (!banner.update(false,false)) throw new IllegalStateException("Could not apply the banner snapshot.");
     }

@@ -119,7 +119,7 @@ public final class WorldEditJournalBridge implements AutoCloseable {
             try {
                 var original=getExtent().getFullBlock(pos);
                 before=original.toImmutableState().getAsString();
-                tiles=original.hasNbtData() || value.toBaseBlock().hasNbtData() || WorldEditTileSnapshot.candidate(before)
+                tiles=original.getNbt()!=null || value.toBaseBlock().getNbt()!=null || WorldEditTileSnapshot.candidate(before)
                     || WorldEditTileSnapshot.candidate(value.toImmutableState().getAsString());
                 if (tiles) beforeTile=WorldEditTileSnapshot.at(world,pos.x(),pos.y(),pos.z()).orElse(null);
             }

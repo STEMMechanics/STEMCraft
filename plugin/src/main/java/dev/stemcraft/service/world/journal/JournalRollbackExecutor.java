@@ -1,5 +1,6 @@
 package dev.stemcraft.service.world.journal;
 
+import java.io.Serial;
 import java.util.HashSet;
 import java.util.Objects;
 import java.util.UUID;
@@ -30,6 +31,8 @@ final class JournalRollbackExecutor {
     }
 
     static final class InterruptedRollback extends IllegalStateException {
+        @Serial private static final long serialVersionUID = 1L;
+
         InterruptedRollback(UUID intent, RuntimeException cause) {
             super("Rollback interrupted. Save recovery reference " + intent
                 + " and check the world before running another rollback.", cause);

@@ -2054,7 +2054,7 @@ public final class NamedRegions extends BaseFeature {
         );
     }
 
-    private Component actionLink(String label,ClickEvent click,String hover) {
+    private Component actionLink(String label,ClickEvent<?> click,String hover) {
         return Component.text(label,NamedTextColor.GOLD)
             .clickEvent(click)
             .hoverEvent(HoverEvent.showText(Component.text(hover)));
