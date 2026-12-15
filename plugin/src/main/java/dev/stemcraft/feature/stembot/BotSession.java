@@ -77,6 +77,7 @@ public final class BotSession {
     private boolean playerBehind;
     private volatile boolean controlled;
     private boolean following;
+    private boolean trackingPlayer=true;
     private boolean waitForPlayer;
     private int followTicks;
     private volatile boolean closed;
@@ -124,6 +125,10 @@ public final class BotSession {
         playerBehind=false;
         following=enabled;
         actor.cancel();
+    }
+
+    public void trackPlayer(boolean enabled) {
+        if(controlled()) trackingPlayer=enabled;
     }
 
     public boolean move(Location destination,boolean waitForPlayer) {
@@ -293,7 +298,7 @@ public final class BotSession {
                 return;
             }
             if(waitMode==WaitMode.STUCK) return;
-            actor.lookAt(owner);
+            if(trackingPlayer) actor.lookAt(owner);
             followTicks-=5;
             if(following&&actor.location().distanceSquared(owner)>9) {
                 if(followTicks<=0) {

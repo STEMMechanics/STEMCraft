@@ -227,6 +227,21 @@ class BotSessionTest {
         });
     }
 
+    @Test void controlledGuideCanWaitWithoutTrackingThePlayersHead() throws Exception {
+        controlSession();
+        session.follow(false);
+        session.trackPlayer(false);
+        session.tick(here.clone().add(2, 0, 2));
+        session.tick(here.clone().add(1, 2, 3));
+        verify(actor,never()).lookAt(any());
+        verify(actor,never()).move(any(),anyDouble());
+
+        session.trackPlayer(true);
+        Location owner = here.clone().add(2, 0, 2);
+        session.tick(owner);
+        verify(actor).lookAt(owner);
+    }
+
     @Test void controlledMoveCanWaitForPlayerOrProceedIndependently() throws Exception {
         controlSession();
         Location target=here.clone().add(30,0,0);

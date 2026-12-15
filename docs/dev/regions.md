@@ -11,19 +11,20 @@ Flags set through <code>/region</code> can target either kind of shape. They app
 
 | Command | Purpose |
 | --- | --- |
+| <code>/region</code> | Open the command menu with clickable links |
 | <code>/region create &lt;id&gt;</code> | Save the current WorldEdit selection as a protected region |
 | <code>/region update &lt;id&gt;</code> | Replace its bounds with your current WorldEdit selection |
 | <code>/region info</code> | List every region and named area containing you, plus effective flags and their source |
 | <code>/region info &lt;target&gt;</code> | Inspect one region or area, including bounds, priority, and clickable actions |
-| <code>/region here</code> | Alias for the current-location report |
+| <code>/region here [page]</code> | Browse regions, areas, and active flags at your location |
 | <code>/region list [page]</code> | Browse saved regions |
 | <code>/region select &lt;id&gt;</code> | Load the region bounds into your WorldEdit selection |
 | <code>/region flag &lt;target&gt; &lt;flag&gt; &lt;value&gt;</code> | Set a protection or context flag |
-| <code>/region flags [target]</code> | Show flags set directly on a target |
+| <code>/region flags [target] [page]</code> | Browse a target’s flags, with set flags first and edit links for admins |
 | <code>/region priority &lt;id&gt; &lt;number&gt;</code> | Set overlap priority for a player-defined region |
 | <code>/region remove &lt;id&gt;</code> | Delete a player-defined region |
 
-<code>define</code> and <code>redefine</code> remain aliases for <code>create</code> and <code>update</code>. Region IDs are lowercase and must match <code>[a-z0-9][a-z0-9_.-]{0,39}</code>. They are unique across all worlds. Creating a region requires <code>stemcraft.region.create</code>; <code>stemcraft.region.admin</code> grants server-wide create, update, flag, priority, selection, and removal access. Console can administer regions.
+Only canonical commands and flag names are suggested. Existing shortcuts and aliases still work. Region IDs are lowercase and must match <code>[a-z0-9][a-z0-9_.-]{0,39}</code>. They are unique across all worlds. Creating a region requires <code>stemcraft.region.create</code>; <code>stemcraft.region.admin</code> grants server-wide create, update, flag, priority, selection, and removal access. Console can administer regions.
 
 New regions start with <code>build=deny</code>, which applies to everyone. Set <code>build allow</code> to open building and container access, or set more specific flags to control each action. There is no per-owner region quota; <code>regions.max-region-volume</code> limits the selection size for non-admin creators.
 
@@ -50,12 +51,15 @@ State flags accept <code>allow</code>, <code>deny</code>, or <code>unset</code> 
 | <code>block-break</code> | Blocks block breaking |
 | <code>block-place</code> | Blocks block placement |
 | <code>use</code> | Blocks block and entity interaction |
+| <code>entity-use</code> | Blocks right-clicking entities inside the target |
 | <code>chest-access</code> | Blocks access to shared containers, not the player’s personal inventory or Creative menu |
 | <code>item-drop</code> | Blocks players dropping items |
 | <code>item-pickup</code> | Blocks players picking up dropped items |
 | <code>pvp</code> | Blocks player-versus-player damage |
 | <code>damage-animals</code> | Blocks player damage to animals |
-| <code>mob-spawning</code> | Blocks creature spawning |
+| <code>mob-spawning</code> | Blocks creature spawning unless the winning rule specifically allows that spawn reason |
+| <code>natural-spawning</code> | Blocks spawns reported as natural or generated with a new chunk |
+| <code>command-spawning</code> | Blocks command spawns such as vanilla <code>/summon</code> |
 | <code>entry</code> | Blocks players entering the target |
 | <code>fall-damage</code> | Blocks fall damage to players |
 | <code>fire-spread</code> | Blocks fire spreading |
@@ -66,5 +70,22 @@ State flags accept <code>allow</code>, <code>deny</code>, or <code>unset</code> 
 <code>/region flag &lt;target&gt; game-mode &lt;survival|creative|adventure|spectator|unset&gt;</code> changes players' mode while they are in the target, then restores the mode they had before entering. The existing game-mode inventory feature switches to that mode's separate inventory profile.
 
 <code>/region flag &lt;target&gt; weather-lock &lt;clear|rain|snow|unset&gt;</code> sets weather for each player in the target and restores their normal world weather after they leave. <code>snow</code> locks the local weather to downfall; Minecraft renders snowfall only in biomes where snow is supported. This does not change world weather or world mechanics.
+
+<code>/region flag &lt;target&gt; time-lock &lt;day|noon|night|midnight|0–23999|unset&gt;</code> fixes the time only for players inside the target. This changes the appearance of the sky, not world time or mechanics. On exit, the player's previous clock setting is restored.
+
+To stop natural spawns in a workshop region but still let players with existing summon permission use the command:
+
+```text
+/region flag workshop natural-spawning deny
+/region flag workshop command-spawning allow
+```
+
+The more specific spawn reason takes precedence over <code>mob-spawning</code> within the same target. In overlaps, normal source and region priority still apply first. Other spawns (for example eggs, spawners and plugin API calls marked <code>CUSTOM</code>) continue using <code>mob-spawning</code>. These flags do not grant command permissions or bypass an existing world or plugin restriction.
+
+To allow Creative participants to right-click villagers or NPCs without giving them a permission, use <code>/region flag workshop entity-use allow</code>. The player and entity must both be at locations where this flag resolves to <code>allow</code>. This lifts only STEMCraft's Creative entity-use restriction: region <code>use</code> rules, build restrictions, mode boundaries, and other plugins can still deny the click. It does not grant chest access, item drops, or any LuckPerms permission. Set it to <code>unset</code> to remove the local exception.
+
+### Creative interaction API
+
+Regions registers its exception through <code>api.protections()</code>, the same API available to minigames and other plugins. Register a namespaced predicate with <code>registerCreativeEntityInteractionExemption(key, (player, target) -&gt; ...)</code>. Evaluate your own game or location rules for each click and unregister the key when your feature disables. Returning <code>true</code> skips only the Creative entity-interaction restriction; it never uncancels an event or changes a player's permissions.
 
 For a creative workshop, set <code>game-mode creative</code>, <code>item-drop deny</code>, <code>item-pickup deny</code>, and <code>chest-access deny</code>. Set <code>build allow</code> as needed for building activities. The separate game-mode inventory profile prevents creative inventory changes from becoming survival inventory changes.

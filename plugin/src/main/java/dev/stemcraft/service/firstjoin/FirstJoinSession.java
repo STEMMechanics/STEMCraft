@@ -8,6 +8,7 @@ import org.jetbrains.annotations.NotNull;
 import java.util.UUID;
 
 public final class FirstJoinSession {
+    private static final long CHAT_HINT_COOLDOWN_MILLIS = 5_000L;
     private final UUID playerId;
     private int expectedAnswer;
     private int attemptsRemaining;
@@ -19,6 +20,7 @@ public final class FirstJoinSession {
     private String prompt;
     private Runnable announcements;
     private long guideRevision;
+    private long nextChatHintAt;
 
     FirstJoinSession(UUID playerId, FirstJoinQuestion question, int attempts, long now, long duration) {
         this.playerId = playerId;
@@ -46,6 +48,12 @@ public final class FirstJoinSession {
     boolean reminderDue(long remainingMillis) {
         if (reminded || remainingMillis > Math.min(30_000L, duration / 2)) return false;
         reminded = true;
+        return true;
+    }
+
+    boolean chatHintDue(long nowMillis) {
+        if (nowMillis < nextChatHintAt) return false;
+        nextChatHintAt = nowMillis + CHAT_HINT_COOLDOWN_MILLIS;
         return true;
     }
 

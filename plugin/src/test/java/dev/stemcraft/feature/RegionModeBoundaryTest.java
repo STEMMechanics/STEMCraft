@@ -2,21 +2,28 @@ package dev.stemcraft.feature;
 
 import com.sk89q.worldedit.math.BlockVector3;
 import com.sk89q.worldedit.regions.CuboidRegion;
+import dev.stemcraft.STEMCraft;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.model.SCRegion;
 import dev.stemcraft.api.service.event.EventHandler;
+import dev.stemcraft.service.ProtectionServiceImpl;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
+import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Event;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerInteractEntityEvent;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.Inventory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -140,6 +147,83 @@ class RegionModeBoundaryTest {
         assertTrue(captured.allows(9, 65, 0));
         assertFalse(captured.allows(10, 65, 0));
         assertFalse(captured.allows(at(10)));
+    }
+
+    @Test
+    void spawnPolicyAllowsSummonsWithoutLettingNaturalOrCustomMobsThrough() throws Exception {
+        var workshop = new NamedRegions.Area("structure:workshop", "survival", "structure", "village", "Workshop",
+            0, 60, 0, 9, 70, 0, true, 0L, true);
+        when(named.areasAt(any())).thenAnswer(call -> workshop.contains(call.getArgument(0))
+            ? List.of(workshop) : List.of());
+        var flags = modeMap("areaFlags");
+        flags.put(workshop.id(), Map.of("mob-spawning", "deny", "natural-spawning", "deny", "command-spawning", "allow"));
+
+        checkSpawn(CreatureSpawnEvent.SpawnReason.NATURAL, 5, true);
+        checkSpawn(CreatureSpawnEvent.SpawnReason.COMMAND, 5, false);
+        checkSpawn(CreatureSpawnEvent.SpawnReason.CUSTOM, 5, true);
+        checkSpawn(CreatureSpawnEvent.SpawnReason.NATURAL, 10, false);
+
+        flags.put(workshop.id(), Map.of("mob-spawning", "deny"));
+        checkSpawn(CreatureSpawnEvent.SpawnReason.COMMAND, 5, true);
+    }
+
+    private void checkSpawn(CreatureSpawnEvent.SpawnReason reason, int x, boolean cancelled) {
+        var spawn = mock(CreatureSpawnEvent.class);
+        when(spawn.getLocation()).thenReturn(at(x));
+        when(spawn.getSpawnReason()).thenReturn(reason);
+        fire(CreatureSpawnEvent.class, spawn);
+        verify(spawn, times(cancelled ? 1 : 0)).setCancelled(true);
+    }
+
+    @Test
+    void creativeEntityUseIsScopedToTheRegionAndDoesNotOverrideOtherProtection() throws Exception {
+        var workshop = new NamedRegions.Area("structure:workshop", "survival", "structure", "village", "Workshop",
+            0, 60, 0, 9, 70, 0, true, 0L, true);
+        when(named.areasAt(any())).thenAnswer(call -> workshop.contains(call.getArgument(0))
+            ? List.of(workshop) : List.of());
+        var flags = modeMap("areaFlags");
+
+        when(api.protections()).thenReturn(new ProtectionServiceImpl(mock(STEMCraft.class), api));
+        regions.registerCreativeEntityExemption();
+
+        // Capture the two listeners, then run them in their registered order.
+        @SuppressWarnings("unchecked")
+        var regionHandler = (EventHandler<PlayerInteractEntityEvent>) handlers.get(PlayerInteractEntityEvent.class);
+        new RestrictCreative(api).onEnable();
+
+        assertTrue(entityClick(5, 5, regionHandler, false).isCancelled());
+        flags.put(workshop.id(), Map.of("entity-use", "allow"));
+        assertFalse(entityClick(5, 5, regionHandler, false).isCancelled());
+        assertTrue(entityClick(5, 10, regionHandler, false).isCancelled());
+        assertTrue(entityClick(10, 5, regionHandler, false).isCancelled());
+        assertTrue(entityClick(5, 5, regionHandler, true).isCancelled());
+
+        flags.put(workshop.id(), Map.of("entity-use", "allow", "use", "deny"));
+        assertTrue(entityClick(5, 5, regionHandler, false).isCancelled());
+
+        flags.put(workshop.id(), Map.of("entity-use", "deny"));
+        var minigame = NamespacedKey.fromString("test:minigame");
+        api.protections().registerCreativeEntityInteractionExemption(minigame, (actor, entity) -> true);
+        assertFalse(entityClick(10, 10, regionHandler, false).isCancelled());
+        assertTrue(entityClick(5, 5, regionHandler, false).isCancelled());
+        api.protections().unregisterCreativeEntityInteractionExemption(minigame);
+        assertTrue(entityClick(10, 10, regionHandler, false).isCancelled());
+
+        when(player.hasPermission("stemcraft.creative.override.interact")).thenReturn(true);
+        assertTrue(entityClick(5, 5, regionHandler, false).isCancelled());
+        assertFalse(entityClick(10, 10, regionHandler, false).isCancelled());
+    }
+
+    private PlayerInteractEntityEvent entityClick(int originX, int targetX,
+            EventHandler<PlayerInteractEntityEvent> regionHandler, boolean alreadyCancelled) {
+        where(originX, GameMode.CREATIVE);
+        var target = mock(Entity.class);
+        when(target.getLocation()).thenReturn(at(targetX));
+        var event = new PlayerInteractEntityEvent(player, target, EquipmentSlot.HAND);
+        event.setCancelled(alreadyCancelled);
+        fire(PlayerInteractEntityEvent.class, event);
+        if (!event.isCancelled()) regionHandler.handle(event);
+        return event;
     }
 
     private void where(int x, GameMode mode) {

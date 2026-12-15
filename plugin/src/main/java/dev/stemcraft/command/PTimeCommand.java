@@ -24,6 +24,7 @@ import dev.stemcraft.STEMCraft;
 import dev.stemcraft.api.STEMCraftAPI;
 import dev.stemcraft.api.command.Command;
 import dev.stemcraft.api.command.CommandContext;
+import dev.stemcraft.feature.RegionsFeature;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 
@@ -77,6 +78,11 @@ public class PTimeCommand extends BaseCommand {
         String mode = ctx.getArg(0).toLowerCase(Locale.ROOT);
         Player target = resolveTarget(cmd, ctx);
         if (target == null) return;
+        var regions = plugin.feature(RegionsFeature.class);
+        if (regions != null && regions.locksPlayerTime(target.getLocation())) {
+            cmd.error(ctx.getSender(), "PTIME_REGION_LOCKED");
+            return;
+        }
 
         switch (mode) {
             case "day" -> {

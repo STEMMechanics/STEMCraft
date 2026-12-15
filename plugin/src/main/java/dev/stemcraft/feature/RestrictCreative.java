@@ -122,19 +122,24 @@ public class RestrictCreative extends BaseFeature {
         super(api);
     }
 
+    private void onEntityInteract(PlayerInteractEntityEvent event) {
+        Player player = event.getPlayer();
+        if (event.isCancelled() || player.getGameMode() != GameMode.CREATIVE
+                || player.hasPermission(PERMISSION_INTERACT)) return;
+
+        // This service can opt out of our restriction, but cannot undo another cancellation.
+        if (api.protections().isCreativeEntityInteractionExempt(player, event.getRightClicked())) return;
+
+        api.messages().error(player, "RESTRICT_CREATIVE_NO_INTERACT");
+        event.setCancelled(true);
+    }
+
     /**
      * Called when the feature is being enabled.
      */
     @Override
     public void onEnable() {
-        api.events().register(PlayerInteractEntityEvent.class, event -> {
-            Player player = event.getPlayer();
-            if (player.getGameMode() == GameMode.CREATIVE
-                    && !event.getPlayer().hasPermission(PERMISSION_INTERACT)) {
-                api.messages().error(player, "RESTRICT_CREATIVE_NO_INTERACT");
-                event.setCancelled(true);
-            }
-        });
+        api.events().register(PlayerInteractEntityEvent.class, this::onEntityInteract, EventPriority.NORMAL, true);
 
         api.events().register(InventoryClickEvent.class, event -> {
             if (event.getWhoClicked() instanceof Player player) {

@@ -63,6 +63,8 @@ class StemBotPrivacyTest {
     }
 
     @Test void disengagedSessionsLeavePublicChatUntouchedAndReengagedSessionsCaptureIt() {
+        feature=spy(feature);
+        doReturn(false).when(feature).verificationActive(owner);
         BotSession session=mock(BotSession.class);
         sessions.put(owner.getUniqueId(),session);
         AsyncChatEvent event=mock(AsyncChatEvent.class);
@@ -80,6 +82,21 @@ class StemBotPrivacyTest {
         assertTrue(viewers.isEmpty());
         when(session.chatEngaged()).thenReturn(false);
         assertTrue(feature.isPrivateChat(event),"An already-captured reply must remain private after walking away");
+    }
+
+    @Test void ordinaryBotDoesNotConsumeChatWhileTheQuizOwnsIt() {
+        feature=spy(feature);
+        doReturn(true).when(feature).verificationActive(owner);
+        BotSession session=mock(BotSession.class);
+        when(session.chatEngaged()).thenReturn(true);
+        sessions.put(owner.getUniqueId(),session);
+        AsyncChatEvent event=mock(AsyncChatEvent.class);
+        when(event.getPlayer()).thenReturn(owner);
+
+        feature.chat(event);
+
+        verify(tasks,never()).nextTick(any());
+        verify(session,never()).input(anyString());
     }
 
     @Test void controlledChatRequiresListenerAndDiscardsQueuedRepliesAfterStop() {
@@ -192,6 +209,8 @@ class StemBotPrivacyTest {
     }
 
     @Test void resummonIsSilentAndWaitsForDepartureWithoutDuplicatingRequests() throws Exception {
+        feature=spy(feature);
+        doReturn(false).when(feature).verificationActive(owner);
         BotSession session=mock(BotSession.class);
         BotActor actor=mock(BotActor.class);
         sessions.put(owner.getUniqueId(),session);
@@ -285,6 +304,8 @@ class StemBotPrivacyTest {
         assertEquals(net.kyori.adventure.text.format.NamedTextColor.GRAY,formatted.color());
     }
     @Test void capturesAndClearsAudienceBeforeDispatchAndRemembersClosedSessionsChat() {
+        feature=spy(feature);
+        doReturn(false).when(feature).verificationActive(owner);
         BotSession session=mock(BotSession.class);sessions.put(owner.getUniqueId(),session);
         when(session.closed()).thenReturn(true);
         when(session.chatEngaged()).thenReturn(true);
